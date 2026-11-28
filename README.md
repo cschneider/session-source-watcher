@@ -1,5 +1,7 @@
 # Session source watcher
 
+![A radar sweeps over pull requests, builds, chat and issues. One blip, PR #42, sends a message to an AI session, which spent no tokens while waiting.](docs/assets/hero.svg)
+
 **Your AI session keeps an eye on the work it is waiting for, and spends tokens
 only when something actually happens.**
 
