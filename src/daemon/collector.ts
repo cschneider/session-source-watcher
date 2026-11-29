@@ -14,6 +14,8 @@ const LEASE_MS = 2 * READ_DEADLINE_MS;
 const MAX_BACKOFF_MS = 30 * 60_000;
 const MAX_READS_PER_ACCOUNT = 4;
 const AUTH_RETRY_MS = 24 * 3_600_000;
+/** A candidate status is confirmed by a read this soon, not after a full cadence. */
+export const STATUS_CONFIRM_MS = 20_000;
 
 interface Captured {
   id: string;
@@ -365,6 +367,7 @@ export class Collector {
       if (!result.error && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1000, Math.min(...dueTimes)));
       const after = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
       if (after.state === "final-sweep") nextRun = now;
+      else if (!result.error && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
       this.store.run(
         `UPDATE collection_groups SET cache_json = ?, failures = ?, health = ?, last_error = ?, next_run_at = ?, lease_owner = NULL, lease_until = NULL
          WHERE id = ?`,

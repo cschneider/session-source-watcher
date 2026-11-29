@@ -44,6 +44,14 @@ export function commandOf(args: unknown): string {
   return typeof command === "string" ? command : "";
 }
 
+/**
+ * The command with gh wrapper arguments removed, so `helper gh --repo-dir . -- api ...` reads as
+ * `gh api ...`: a wrapper's own options end with `--` before the gh arguments.
+ */
+export function unwrapGh(command: string): string {
+  return command.replace(/\bgh(?:\s+--?[\w-]+(?:[= ](?!-)[^\s;&|]+)?)*\s+--\s+/g, "gh ");
+}
+
 function isMutatingGh(command: string): boolean {
   if (/\bgh\s+pr\s+(comment|review)\b/.test(command)) return true;
   if (/\bgh\s+api\b/.test(command) && /(-X|--method)\s*(POST|PATCH|PUT)\b/i.test(command)) return true;
@@ -59,9 +67,13 @@ export function extractWrites(toolName: string, toolArgs: unknown, resultText: s
   const writes: ObservedWrite[] = [];
 
   if (SHELL_TOOLS.has(name)) {
-    const command = commandOf(toolArgs);
+    const command = unwrapGh(commandOf(toolArgs));
     if (isMutatingGh(command)) {
-      writes.push(...fromUrls(resultText, watched));
+      const created = fromUrls(resultText, watched);
+      writes.push(...created);
+      // A review comment or reply also creates a review, named only by its ID in the response.
+      const review = /"pull_request_review_id"\s*:\s*(\d+)/.exec(resultText)?.[1];
+      if (review) for (const write of created) writes.push({ source: write.source, item: `review:${review}`, change: "create" });
       // gh api responses for edits carry the updated comment as JSON.
       if (/(-X|--method)\s*PATCH\b/i.test(command)) {
         for (const match of resultText.matchAll(/"html_url"\s*:\s*"([^"]+)"[\s\S]*?"updated_at"\s*:\s*"([^"]+)"/g)) {
@@ -181,7 +193,7 @@ export function pushWrites(repo: string, branch: string, sha: string, sources: r
     .map((source) => ({ source: source.url, item: "head", change: "push" as const, version: sha.toLowerCase() }));
 }
 
-const STATE_COMMANDS = /\bgh\s+(?:--\s+)?pr\s+(merge|close|reopen|ready)\b/;
+const STATE_COMMANDS = /\bgh\s+pr\s+(merge|close|reopen|ready)\b/;
 
 /**
  * `gh pr merge|close|reopen|ready` change a pull request's state. The pull request is named by a

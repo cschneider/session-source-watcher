@@ -310,7 +310,8 @@ After each read that leaves every unit of a source complete, the collector
 computes its status from the known items. The first status is a baseline. A
 different `state` replaces the current one only when two such reads agree, so
 a partial read, a value the provider is still computing (the source returns
-`undefined`) or a brief flip never reports a change. A replacement creates one
+`undefined`) or a brief flip never reports a change. The confirming read is
+scheduled 20 seconds after the first, not a full cadence later. A replacement creates one
 `transition` observation on the `status` item in the `state` category, with
 the source's urgency for the new status; the message shows the previous and
 new label and the summary. Label, summary and icon refresh without an event.

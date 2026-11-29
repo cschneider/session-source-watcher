@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { sessionContext } from "../src/adapters/copilot/guide.js";
 import { TOOLS } from "../src/adapters/copilot/tools.js";
 import { PacketTracker } from "../src/adapters/copilot/tracker.js";
-import { extractWrites, pushCommands, pushWrites, remoteRepo, type WatchedSource } from "../src/adapters/copilot/writes.js";
+import { extractWrites, pushCommands, unwrapGh, pushWrites, remoteRepo, type WatchedSource } from "../src/adapters/copilot/writes.js";
 import { ulid } from "../src/core/ids.js";
 
 const watched: WatchedSource[] = [{ key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7", headRef: "fix-cache", headRepo: "octo/app" }];
@@ -13,6 +13,27 @@ describe("extractWrites", () => {
   it("recognizes a comment created with gh pr comment", () => {
     const writes = extractWrites("bash", { command: "gh pr comment 7 --body done" }, "https://github.com/octo/app/pull/7#issuecomment-123\n", watched);
     assert.deepEqual(writes, [{ source: "https://github.com/octo/app/pull/7", item: "comment:123", change: "create" }]);
+  });
+
+  it("recognizes gh called through a wrapper that ends its own options with --", () => {
+    assert.equal(unwrapGh("python3 helper.py gh --repo-dir . -- api repos/o/r/pulls/7/comments/1/replies -f body=x"), "python3 helper.py gh api repos/o/r/pulls/7/comments/1/replies -f body=x");
+    assert.equal(unwrapGh("gh pr view 7"), "gh pr view 7", "plain gh is unchanged");
+    const reply = extractWrites(
+      "bash",
+      { command: "python3 helper.py gh --repo github.com/octo/app -- api repos/octo/app/pulls/7/comments/1/replies -f body=done --jq .html_url" },
+      "https://github.com/octo/app/pull/7#discussion_r55\n",
+      watched,
+    );
+    assert.deepEqual(reply, [{ source: "https://github.com/octo/app/pull/7", item: "review-comment:55", change: "create" }]);
+    const full = extractWrites(
+      "bash",
+      { command: "gh api repos/octo/app/pulls/7/comments/1/replies -f body=done" },
+      '{"id":56,"pull_request_review_id":901,"html_url":"https://github.com/octo/app/pull/7#discussion_r56"}',
+      watched,
+    );
+    assert.deepEqual(full.map((w) => w.item).sort(), ["review-comment:56", "review:901"], "the reply's review too");
+    const comment = extractWrites("bash", { command: "python3 helper.py gh --repo-dir . -- pr comment 7 --body x" }, "https://github.com/octo/app/pull/7#issuecomment-9", watched);
+    assert.equal(comment[0]?.item, "comment:9");
   });
 
   it("recognizes a review", () => {

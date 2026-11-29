@@ -411,6 +411,20 @@ describe("source status", () => {
   };
   const statusEvents = async () => (await adapter.request<PendingView>("watch.pending")).events.filter((e) => e.summary["what"] === "status");
 
+  it("confirms a candidate status with a read soon after, not a full cadence later", async () => {
+    h.source.statusOf = status;
+    h.source.items = [{ ...state("waiting"), summary: { what: "state", detail: "waiting", urgency: "passive" } }];
+    await addWatch();
+    await cycle();
+    h.source.items = [{ ...state("ready"), summary: { what: "state", detail: "ready", urgency: "passive" } }];
+    h.clock.advance(61_000);
+    await cycle();
+    h.clock.advance(21_000);
+    await cycle();
+    const view = (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal(view.status?.state, "ready");
+  });
+
   it("takes the first status as baseline and reports a change seen by two complete reads", async () => {
     h.source.statusOf = status;
     h.source.items = [{ ...state("waiting"), summary: { what: "state", detail: "waiting", urgency: "passive" } }];

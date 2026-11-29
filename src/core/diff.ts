@@ -77,7 +77,10 @@ export function diffRead(
       const print = fingerprint(item.projection);
       const prior = items.get(item.key) ?? known.get(item.key);
       if (prior && !prior.removed && prior.fingerprint === print) {
-        if (prior.missingCount > 0) items.set(item.key, { ...toWrite(prior), missingCount: 0 });
+        // Unchanged: no observation, but keep the stored summary current, so fields added by a
+        // newer adapter version (such as a pull request's head repository) reach existing watches.
+        const summaryChanged = "summary" in prior && stableStringify(prior.summary) !== stableStringify(item.summary);
+        if (prior.missingCount > 0 || summaryChanged) items.set(item.key, { ...toWrite(prior), summary: item.summary, missingCount: 0 });
         continue;
       }
       const revision = (prior?.revision ?? 0) + 1;
