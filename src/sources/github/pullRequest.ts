@@ -244,6 +244,8 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     // Bots delete their own progress comments; a deleted comment needs no action.
     if (kind === "removed" && category === "comments") return "passive";
     switch (category) {
+      case "commits":
+        return "immediate";
       case "reviews":
         // A comment-only review without text, as GitHub creates for each thread reply,
         // carries nothing beyond its inline comments, which are reported themselves.

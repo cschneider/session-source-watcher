@@ -184,11 +184,11 @@ message summarizing everything that changed in the meantime.
 
 ## The session's own changes
 
-When the agent comments on a pull request or pushes a commit, the next read
-shows that change. The adapter does not inspect tool calls; the daemon rates
-changes made by the account it reads with as `low`, so they wait up to 30
-minutes or travel with the next more urgent change instead of waking the
-session at once. A comment that mentions `@copilot` keeps its urgency. See
+The adapter does not inspect tool calls; the daemon rates most changes made
+by the account it reads with as `low`, so they wait up to 30 minutes or travel
+with the next more urgent change. PR commits and merges, and comments mentioning
+`@copilot`, keep their configured urgency; commits and merges are immediate by
+default after they are observed. See
 [importance and the identity rule](../design/watcher.md#importance-and-the-identity-rule).
 
 ## Watch list in the Copilot app

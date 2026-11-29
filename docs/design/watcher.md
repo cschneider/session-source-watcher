@@ -360,8 +360,8 @@ Actors: comments and reviews carry their author. For a new head commit the
 source reads the head repository's activity
 (`GET /repos/{head_owner}/{head_repo}/activity?ref=refs/heads/{head_ref}&activity_type=push`)
 and uses the actor of the push whose `after` is the new head as the actor of
-the `head` item, so a push by the watching account is rated by the
-[identity rule](#importance-and-the-identity-rule). A commit's author is not
+the `head` item. PR commits keep their configured urgency even when the
+pusher is the watching account. A commit's author is not
 used: whoever creates a commit chooses its author email, so it cannot prove
 who pushed. Without a matching push the head has no actor. An unchanged head
 is not looked up again.
@@ -486,8 +486,8 @@ hold:
    filters pass.
 
 The event's urgency comes from the subscription policy per category. Defaults
-for pull requests: `reviews`, failing checks and `state` transitions are
-`immediate`; comments and new commits are `batched`; passing checks are
+for pull requests: `reviews`, new commits, failing checks and `state` transitions are
+`immediate`; comments are `batched`; passing checks are
 `passive`. Without a policy for the category, the identity rule below then
 rates the source's own changes `low`.
 
@@ -504,14 +504,14 @@ Urgency levels, from most to least urgent:
 
 A change whose actor equals the account the watcher reads with, compared
 case-insensitively, becomes `low`. Because the session and the user share that
-account, this covers the session's own comments, reviews, merges and pushes as
-well as the user's own actions in the browser. Own changes are delivered, only
-later. Exceptions:
+account, this covers the session's own comments and reviews as well as the
+user's own actions in the browser. Exceptions:
 
+- PR commits and merges retain their configured urgency, immediate by default;
 - a comment whose text mentions `@copilot` keeps its urgency, so instructions
   the user types on the pull request arrive quickly;
-- the rule applies after the subscription's policy: a policy sets how urgent a
-  category is in general, and own changes in it are still `low`;
+- for other changes, the rule applies after the subscription's policy: a policy
+  sets how urgent a category is in general, and own changes in it are still `low`;
 - `passive` stays `passive`.
 
 Two sessions watching the same pull request read with the same account, so

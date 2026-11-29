@@ -25,10 +25,12 @@ interface Captured {
 /**
  * Changes made with the account the watcher reads with are usually the session's own (or the
  * user's, who shares that account): they reach the session late, with the next more urgent change
- * or within half an hour. A comment that addresses the agent stays as urgent as it was.
+ * or within half an hour. PR commits and merges, and comments addressing the agent, keep their urgency.
  */
-export function ownChange(observation: { actor?: string | undefined; summary: Record<string, string | number> }, account: string, urgency: Urgency): Urgency {
+export function ownChange(observation: { category: string; actor?: string | undefined; summary: Record<string, string | number> }, account: string, urgency: Urgency, sourceType: string): Urgency {
   if (urgency === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency;
+  if (sourceType === "github.pull_request" && (observation.category === "commits" ||
+    (observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged"))) return urgency;
   if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency;
   return "low";
 }
@@ -327,6 +329,7 @@ export class Collector {
             observation,
             group.account,
             policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind),
+            group.source_type,
           );
           // A newer change supersedes passive events of the same item that were never sent.
           this.store.run(
