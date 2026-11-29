@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { diffRead, type KnownItemState } from "../src/core/diff.js";
+import { olderRelease } from "../src/core/version.js";
 import { ulid } from "../src/core/ids.js";
 import { renderPacket, safeLink, sanitize, type RenderEvent } from "../src/core/render.js";
 import { safeIcon, safeStatus } from "../src/core/source.js";
@@ -14,6 +15,17 @@ function item(key: string, projection: Record<string, unknown>, extra: Partial<O
 function apply(known: Map<string, KnownItemState>, writes: ReturnType<typeof diffRead>["items"]): void {
   for (const write of writes) known.set(write.key, { ...write });
 }
+
+describe("olderRelease", () => {
+  it("compares releases and leaves development builds alone", () => {
+    assert.equal(olderRelease("0.1.8", "0.1.10"), true);
+    assert.equal(olderRelease("0.1.10", "0.1.9"), false);
+    assert.equal(olderRelease("0.1.9", "0.1.9"), false);
+    assert.equal(olderRelease(undefined, "0.1.10"), true, "a daemon that does not report its release is older");
+    assert.equal(olderRelease("dev", "0.1.10"), false);
+    assert.equal(olderRelease("0.1.8", "dev"), false);
+  });
+});
 
 describe("diffRead", () => {
   it("records a baseline without observations", () => {

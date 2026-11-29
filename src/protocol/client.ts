@@ -19,6 +19,8 @@ export interface ConnectOptions {
 export interface Welcome {
   protocol: number;
   connectionId: string;
+  /** Release of the daemon; absent before 0.1.10. */
+  release?: string;
 }
 
 function openSocket(path: string): Promise<Connection> {

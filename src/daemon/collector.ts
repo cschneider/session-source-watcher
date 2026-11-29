@@ -5,7 +5,7 @@ import { ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
 import { safeStatus, type Checkpoint, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
 import { json, type Store } from "../store/store.js";
-import { writeMatches, type App } from "./app.js";
+import { OWN_WRITE_READ_MS, writeMatches, type App } from "./app.js";
 import type { Logger } from "./log.js";
 import type { CheckpointRow, GroupRow, ItemRow, SubscriptionRow } from "./rows.js";
 
@@ -140,7 +140,7 @@ export class Collector {
       result = { units: {}, cache: json(group.cache_json, {}), error: { kind: "server", message: error instanceof Error ? error.message : String(error) } };
     }
     try {
-      const affected = this.commit(group, adapter, captured, result, cadenceS);
+      const affected = this.commit(group, adapter, captured, result, cadenceS, now);
       for (const bindingId of affected) this.app.emit("events", bindingId);
     } catch (error) {
       this.log.error(`commit failed for ${group.source_key}: ${error instanceof Error ? error.message : String(error)}`);
@@ -219,7 +219,7 @@ export class Collector {
   }
 
   /** Apply one read atomically. Returns the bindings that received events. */
-  commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number): Set<string> {
+  commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number, startedAt = this.clock.now()): Set<string> {
     const now = this.clock.now();
     const affected = new Set<string>();
     this.store.tx(() => {
@@ -366,6 +366,13 @@ export class Collector {
         .map((r) => r.next_due_at);
       if (!result.error && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1000, Math.min(...dueTimes)));
       const after = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
+      // An own write reported while this read ran still gets its quick follow-up read.
+      const ownWrite = this.store.get<{ at: number | null }>(
+        "SELECT min(reported_at) AS at FROM expected_writes WHERE group_id = ? AND reported_at >= ? AND consumed_by IS NULL",
+        group.id,
+        startedAt,
+      )?.at;
+      if (!result.error && ownWrite) nextRun = Math.min(nextRun, Math.max(now, ownWrite + OWN_WRITE_READ_MS));
       if (after.state === "final-sweep") nextRun = now;
       else if (!result.error && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
       this.store.run(
