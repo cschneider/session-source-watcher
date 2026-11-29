@@ -5,7 +5,6 @@ import { z } from "zod";
 
 const settingsSchema = z.object({
   batchSeconds: z.number().int().min(5).max(30).default(30),
-  lowSeconds: z.number().int().min(5).max(604800).default(1800),
   githubIssuePollSeconds: z.number().int().min(30).max(86400).default(120),
   githubPullRequestPollSeconds: z.number().int().min(30).max(86400).default(120),
 }).strict();

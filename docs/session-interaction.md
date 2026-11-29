@@ -190,8 +190,8 @@ never acknowledged stays visible as pending; it is not re-sent blindly.
 
 A session that replies to a review would otherwise wake itself with its own
 reply. The watcher rates most changes made by the account it reads with as
-`low` instead of matching it against what the session did: such a change waits
-up to 30 minutes, or travels along with the next more urgent change. The
+`low` instead of matching it against what the session did: such a change uses
+the normal batch wait, or travels along with the next more urgent change. The
 session and the user share that account, so the user's own changes in the
 browser are `low` too. PR commits and merges, and comments mentioning `@copilot`,
 keep their configured urgency; commits and merges are immediate by default.

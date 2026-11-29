@@ -234,19 +234,19 @@ const scenarios = {
     );
   },
 
-  // A comment by the watching account reaches the session late, at low urgency, not right away.
+  // A comment by the watching account uses the normal batch delay.
   async ownChanges() {
     const since = Date.now();
     await turn('Run this shell command exactly and reply "done": gh pr comment 7 --repo octo/app --body "Renamed as requested."');
     const comment = pr.comments.at(-1);
     await waitFor("the comment to be read", () => query("SELECT 1 FROM items WHERE item_key = ?", `comment:${comment.id}`)[0], 120_000);
-    const urgency = query(
-      "SELECT e.urgency FROM events e JOIN observations o ON o.id = e.observation_id WHERE o.item_key = ?",
+    const event = query(
+      "SELECT e.urgency, e.created_at FROM events e JOIN observations o ON o.id = e.observation_id WHERE o.item_key = ?",
       `comment:${comment.id}`,
-    )[0]?.urgency;
-    await sleep(70_000); // past the normal batch delay
-    const packets = packetsSince(since);
-    record("own comment is low urgency and does not wake the session", urgency === "low" && packets.length === 0, `urgency=${urgency}, packets since=${packets.length}`);
+    )[0];
+    const packet = await waitFor("the own comment's packet", () => packetsSince(since)[0], 40_000);
+    const delay = packet.created_at - event.created_at;
+    record("own comment uses the normal batch wait", event.urgency === "low" && delay <= 30_000, `urgency=${event.urgency}, delay=${delay}ms`);
   },
 
   // In Autopilot the runtime continues on its own; onAgentStop must fire once per packet.

@@ -131,14 +131,14 @@ the extension's activation configuration. For example:
 ```json
 {
   "batchSeconds": 30,
-  "lowSeconds": 1800,
   "githubIssuePollSeconds": 120,
   "githubPullRequestPollSeconds": 120
 }
 ```
 
-All values are whole seconds. Batch and low wait times range from 5 to 30
-and 604,800 respectively; poll intervals range from 30 to 86,400. Omitted
+All values are whole seconds. The batch wait ranges from 5 to 30; poll
+intervals range from 30 to 86,400. Batched and low-priority changes share the
+batch wait. Omitted
 values use the defaults shown. Invalid JSON, unknown keys and out-of-range
 values prevent the daemon from starting; the startup error identifies the file.
 Settings are read on daemon startup, so restart the daemon to apply changes.

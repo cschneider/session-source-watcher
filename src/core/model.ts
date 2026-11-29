@@ -2,7 +2,7 @@
 
 /**
  * How soon a change reaches the session. immediate: right away, with everything pending.
- * batched: within 30 seconds by default. low: within half an hour by default, or earlier with a more urgent change.
+ * batched and low: within 30 seconds by default, or earlier with a more urgent change.
  * passive: never on its own; the source's status summarizes it.
  */
 export type Urgency = "immediate" | "batched" | "low" | "passive";

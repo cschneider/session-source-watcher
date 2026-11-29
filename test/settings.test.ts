@@ -13,12 +13,12 @@ it("loads defaults and validates per-user settings", () => {
   const path = join(dir, "settings.json");
   try {
     assert.deepEqual(readSettings(dir), {
-      batchSeconds: 30, lowSeconds: 1800, githubIssuePollSeconds: 120, githubPullRequestPollSeconds: 120,
+      batchSeconds: 30, githubIssuePollSeconds: 120, githubPullRequestPollSeconds: 120,
     });
     writeFileSync(path, JSON.stringify({ batchSeconds: 10, githubIssuePollSeconds: 300 }));
     assert.equal(readSettings(dir).batchSeconds, 10);
     assert.equal(readSettings(dir).githubIssuePollSeconds, 300);
-    for (const invalid of ["{", '{"batchSeconds":4}', '{"batchSeconds":31}', '{"lowSeconds":0}', '{"githubIssuePollSeconds":29}', '{"githubPullRequestPollSeconds":"30"}', '{"unknown":1}']) {
+    for (const invalid of ["{", '{"batchSeconds":4}', '{"batchSeconds":31}', '{"lowSeconds":15}', '{"githubIssuePollSeconds":29}', '{"githubPullRequestPollSeconds":"30"}', '{"unknown":1}']) {
       writeFileSync(path, invalid);
       assert.throws(() => readSettings(dir), /Invalid watcher settings/);
     }
@@ -74,11 +74,11 @@ it("applies configured cadence to shared existing watches after restart without 
   }
 });
 
-it("uses configured batch and low-priority wait times", async () => {
+it("uses the configured batch wait for both batched and low-priority changes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ssw-settings-"));
   const clock = new FakeClock();
   const source = new FakeSource();
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ batchSeconds: 10, lowSeconds: 15 }));
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ batchSeconds: 10 }));
   const h = await startHarness({ dir, clock, source });
   const adapter = await FakeAdapter.connect(h.paths);
   try {
@@ -102,7 +102,7 @@ it("uses configured batch and low-priority wait times", async () => {
     await h.daemon.collect();
     await h.daemon.deliver();
     assert.equal(adapter.delivered.length, 1);
-    clock.advance(9_999);
+    clock.advance(4_999);
     await h.daemon.deliver();
     assert.equal(adapter.delivered.length, 1);
     clock.advance(1);

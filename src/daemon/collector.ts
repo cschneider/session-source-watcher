@@ -24,8 +24,8 @@ interface Captured {
 
 /**
  * Changes made with the account the watcher reads with are usually the session's own (or the
- * user's, who shares that account): they reach the session late, with the next more urgent change
- * or within half an hour. PR commits and merges, and comments addressing the agent, keep their urgency.
+ * user's, who shares that account): they are batched unless another change sends them sooner.
+ * PR commits and merges, and comments addressing the agent, keep their urgency.
  */
 export function ownChange(observation: { category: string; actor?: string | undefined; summary: Record<string, string | number> }, account: string, urgency: Urgency, sourceType: string): Urgency {
   if (urgency === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency;
