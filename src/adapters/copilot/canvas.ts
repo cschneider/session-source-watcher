@@ -24,6 +24,8 @@ h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8
 @media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
+.ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
+@media(hover:none){.ibtn.pause{opacity:.6}}
 .ibtn.remove{opacity:0}.row:hover .ibtn.remove,.row:focus-within .ibtn.remove{opacity:.6}.ibtn.remove:hover,.ibtn.remove:focus-visible{opacity:1}
 .chevron .icon{transition:transform .15s}.chevron.open .icon{transform:rotate(180deg)}.removed{margin:2px 0;font-size:12px}
 button.link{border:none;background:none;color:#0969da;padding:0 0 0 8px;margin:0;font-weight:600}

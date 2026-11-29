@@ -157,6 +157,9 @@ try {
   const view = await stateResponse.json();
   assert.equal(view.watches.length, 2);
   assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
+  assert.match(html, /\.ibtn\.pause\{opacity:0\}/, "pause is hidden by default");
+  assert.match(html, /\.row:hover \.ibtn\.pause,\.row:focus-within \.ibtn\.pause/, "pause appears on hover or keyboard focus");
+  assert.match(html, /@media\(hover:none\)\{\.ibtn\.pause\{opacity:\.6\}\}/, "pause stays available on touch devices");
   assert.match(html, /\.row:hover \.ibtn\.remove/, "remove shows on hover");
   assert.match(html, /function removeDoneButton/, "finished watches can be removed together");
   issueComments = [{
