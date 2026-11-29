@@ -143,10 +143,12 @@ which changes are worth one. The rules that held up in real use:
   with its final status. Agents should not remove such watches.
 - **Make own-write detection robust to quiet output.** Commands can run with
   `-q` or with their output filtered. When the result does not name the
-  written version, report the write from the command itself (for a push, the
-  target branch) without a version; the daemon then matches only the next
-  change of that item, and only for a few minutes. State changes the session
-  makes, such as merging or closing, are own writes too.
+  written version, resolve it from the command and local state rather than
+  guessing: for a push, the remote's repository and `git rev-parse` of the
+  pushed ref, matched against the watched head repository and branch. Never
+  suppress "the next change" of an item on a hint alone; a concurrent push by
+  someone else would be hidden. State changes the session makes, such as
+  merging or closing, are own writes too and match only the next transition.
 
 ### Status and icon
 

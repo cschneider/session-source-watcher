@@ -158,6 +158,8 @@ export interface WatchView {
   coverage: string;
   pending: number;
   headRef?: string | undefined;
+  /** owner/repo of the head branch, which differs from the pull request's repository for forks. */
+  headRepo?: string | undefined;
   /** Display state reported by the source, validated by the daemon. */
   status?: SourceStatus | undefined;
   /** Icon of the current status, or of the source type before the first read. */

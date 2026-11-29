@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -12,6 +12,7 @@ import type { Connection } from "../protocol/connection.js";
 import type { PendingView, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
+import { mappedAccount } from "../sources/github/api.js";
 
 const USAGE = `Usage: ssw <command> [options]
 
@@ -26,6 +27,8 @@ Commands:
   remove <watch> [--session <id>]      Remove a watch; agents cannot re-add it
   pending [--session <id>]             Pending, unconfirmed and escalated changes
   resolve <event> [--session <id>]     Close an escalated or unacknowledged change
+  accounts [set <scope> <login> | clear <scope>]
+                                       GitHub CLI account per host or host/owner
   enable                               Let Copilot sessions use the watcher
   disable                              Stop new Copilot sessions from using the watcher
   doctor                               Check credentials, socket and daemon
@@ -118,6 +121,33 @@ function check(label: string, ok: boolean, detail: string): boolean {
   return ok;
 }
 
+/** Show or change github-accounts.json, which selects the GitHub CLI account per host or owner. */
+function accounts(args: string[]): void {
+  const paths = resolvePaths();
+  const file = join(paths.stateDir, "github-accounts.json");
+  let map: Record<string, string> = {};
+  try {
+    map = (JSON.parse(readFileSync(file, "utf8")) as { accounts?: Record<string, string> }).accounts ?? {};
+  } catch {
+    map = {};
+  }
+  const [action, scope, login] = args;
+  if (action === "set" || action === "clear") {
+    if (!scope || !/^[\w.-]+(\/[\w.-]+){0,2}$/.test(scope)) throw new Error("Scope must be host, host/owner or host/owner/repo, e.g. github.com/my-org");
+    if (action === "set") {
+      if (!login || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(login)) throw new Error("Usage: ssw accounts set <scope> <login>");
+      map[scope.toLowerCase()] = login;
+    } else delete map[scope.toLowerCase()];
+    mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${JSON.stringify({ accounts: map }, null, 2)}\n`, { mode: 0o600 });
+  } else if (action !== undefined) {
+    throw new Error("Usage: ssw accounts [set <scope> <login> | clear <scope>]");
+  }
+  const entries = Object.entries(map);
+  if (!entries.length) console.log("No account mappings; each host uses the GitHub CLI's active account.");
+  for (const [key, value] of entries.sort()) console.log(`${key}  ${value}`);
+}
+
 async function doctor(): Promise<void> {
   const paths = resolvePaths();
   let healthy = true;
@@ -131,23 +161,43 @@ async function doctor(): Promise<void> {
   } catch {
     check("State directory", true, `${paths.stateDir} (created on first start)`);
   }
-  const token = await new Promise<boolean>((resolve) =>
-    execFile("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 10_000 }, (error, stdout) => resolve(!error && !!stdout.trim())),
-  );
-  healthy &&= check("GitHub CLI credentials", token || !!process.env["SSW_GITHUB_TOKEN"], token ? "gh auth token works for github.com" : 'run "gh auth login"');
+  // Check every host and account in use: github.com, hosts of watched sources and mapped accounts.
+  const targets = new Map<string, string | undefined>([["github.com", mappedAccount("github.com", undefined)]]);
+  try {
+    const map = (JSON.parse(readFileSync(join(paths.stateDir, "github-accounts.json"), "utf8")) as { accounts?: Record<string, string> }).accounts ?? {};
+    for (const [scope, login] of Object.entries(map)) targets.set(`${scope.split("/")[0]}|${login}`, login);
+  } catch {
+    // No mappings.
+  }
+  let status: { watches: number; sessions: number; collectors: Array<{ source: string; health: string; error: string | null }> } | undefined;
   try {
     const { connection } = await connectDaemon({ role: "cli", client: "ssw-doctor", startTimeoutMs: 1 });
-    const status = (await connection.request<Record<string, unknown>>("status")) as {
-      watches: number;
-      sessions: number;
-      collectors: Array<{ source: string; health: string; error: string | null }>;
-    };
+    status = (await connection.request<Record<string, unknown>>("status")) as typeof status;
     connection.close();
+  } catch {
+    status = undefined;
+  }
+  for (const collector of status?.collectors ?? []) {
+    const host = /^([\w.-]+\.[a-z]{2,})\//i.exec(collector.source)?.[1];
+    if (host && ![...targets.keys()].some((key) => key.split("|")[0] === host)) targets.set(host, mappedAccount(host, undefined));
+  }
+  for (const [key, login] of targets) {
+    const host = key.split("|")[0]!;
+    const ok = !!process.env["SSW_GITHUB_TOKEN"] || (await new Promise<boolean>((resolve) =>
+      execFile("gh", ["auth", "token", "--hostname", host, ...(login ? ["--user", login] : [])], { timeout: 10_000 }, (error, stdout) => resolve(!error && !!stdout.trim())),
+    ));
+    const who = login ? `${login} on ${host}` : host;
+    const required = host !== "github.com" || !!login;
+    if (ok) check("GitHub CLI credentials", true, `gh auth token works for ${who}`);
+    else if (required) healthy &&= check("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host}"`);
+    else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests)`);
+  }
+  if (status) {
     check("Daemon", true, `${status.watches} active watches, ${status.sessions} connected sessions`);
     for (const collector of status.collectors) {
       healthy &&= check(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
     }
-  } catch {
+  } else {
     check("Daemon", true, `not running; it starts on demand (socket ${paths.socket})`);
   }
   if (!healthy) process.exitCode = 1;
@@ -228,6 +278,8 @@ async function main(argv: string[]): Promise<void> {
       return runDaemon(!!values.detach, !values["no-idle-exit"]);
     case "doctor":
       return doctor();
+    case "accounts":
+      return accounts(positionals.slice(1));
     case "enable":
     case "disable":
       setActivation(resolvePaths(), command === "enable");

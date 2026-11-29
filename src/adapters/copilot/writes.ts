@@ -5,6 +5,8 @@ export interface WatchedSource {
   key: string;
   url: string;
   headRef?: string | undefined;
+  /** owner/repo of the head branch; a push matches only this repository. */
+  headRepo?: string | undefined;
 }
 
 export interface ObservedWrite {
@@ -14,7 +16,7 @@ export interface ObservedWrite {
   version?: string;
 }
 
-const SHELL_TOOLS = new Set(["bash", "shell", "powershell", "zsh", "sh"]);
+export const SHELL_TOOLS = new Set(["bash", "shell", "powershell", "zsh", "sh"]);
 
 function prKey(owner: string, repo: string, number: string, host = "github.com"): string {
   return `${host}/${owner}/${repo}#${number}`.toLowerCase();
@@ -35,7 +37,7 @@ function fromUrls(text: string, watched: Map<string, WatchedSource>): ObservedWr
   return writes;
 }
 
-function commandOf(args: unknown): string {
+export function commandOf(args: unknown): string {
   if (typeof args === "string") return args;
   const record = args as Record<string, unknown> | null;
   const command = record?.["command"] ?? record?.["cmd"] ?? record?.["script"];
@@ -68,25 +70,6 @@ export function extractWrites(toolName: string, toolArgs: unknown, resultText: s
       }
     }
     writes.push(...stateWrites(command, resultText, sources));
-    if (/\bgit\s+push\b/.test(command)) {
-      const reported = new Set<string>();
-      for (const match of resultText.matchAll(/\b([0-9a-f]{7,40})\.\.\.?([0-9a-f]{7,40})\s+(\S+)\s+->\s+(\S+)/g)) {
-        const branch = match[4]!;
-        for (const source of sources) {
-          if (source.headRef && source.headRef === branch) {
-            writes.push({ source: source.url, item: "head", change: "push", version: match[2]! });
-            reported.add(branch);
-          }
-        }
-      }
-      // Quiet pushes print no commit IDs; the target branch then comes from the command.
-      for (const branch of pushTargets(command)) {
-        if (reported.has(branch)) continue;
-        for (const source of sources) {
-          if (source.headRef && source.headRef === branch) writes.push({ source: source.url, item: "head", change: "push" });
-        }
-      }
-    }
     return dedupe(writes);
   }
 
@@ -116,20 +99,72 @@ function dedupe(writes: ObservedWrite[]): ObservedWrite[] {
   });
 }
 
-/** Branches named as push targets in a command, such as `git push origin a` or `git push url HEAD:refs/heads/a`. */
-export function pushTargets(command: string): string[] {
-  const targets: string[] = [];
+/** A `git push` found in a shell command, to be resolved with git in its directory. */
+export interface PushCommand {
+  /** Directory the push ran in: a preceding absolute `cd` or `git -C`, if any. */
+  dir?: string;
+  /** Remote name or URL. */
+  remote: string;
+  /** Local ref that was pushed, such as HEAD or a branch. */
+  src: string;
+  /** Destination branch. */
+  dst: string;
+}
+
+/**
+ * Pushes in a command that name a remote and a refspec. Dry runs, deletions and pushes without
+ * an explicit refspec are skipped: what they wrote cannot be known reliably.
+ */
+export function pushCommands(command: string): PushCommand[] {
+  const pushes: PushCommand[] = [];
+  let dir: string | undefined;
   for (const segment of command.split(/&&|\|\||;|\|/)) {
-    const words = segment.trim().split(/\s+/);
-    const at = words.findIndex((word, i) => word === "push" && words[i - 1] === "git");
-    if (at < 0) continue;
-    const args = words.slice(at + 1).filter((word) => !word.startsWith("-"));
-    for (const spec of args.slice(1)) {
-      const target = (spec.includes(":") ? spec.slice(spec.lastIndexOf(":") + 1) : spec).replace(/^\+/, "").replace(/^refs\/heads\//, "");
-      if (target && target !== "HEAD") targets.push(target);
+    const words = segment.trim().split(/\s+/).filter(Boolean);
+    if (words[0] === "cd") {
+      dir = words[1] && words[1].startsWith("/") ? words[1].replace(/^["']|["']$/g, "") : undefined;
+      continue;
+    }
+    const git = words.indexOf("git");
+    if (git < 0) continue;
+    let at = git + 1;
+    let segmentDir = dir;
+    while (words[at] === "-C" && words[at + 1]) {
+      segmentDir = words[at + 1]!.startsWith("/") ? words[at + 1]!.replace(/^["']|["']$/g, "") : undefined;
+      at += 2;
+    }
+    if (words[at] !== "push") continue;
+    const rest = words.slice(at + 1);
+    if (rest.some((word) => /^(-n|--dry-run|-d|--delete|--mirror|--all|--tags)$/.test(word))) continue;
+    const args = rest.filter((word) => !word.startsWith("-") && !/^\d?>/.test(word) && !word.startsWith("2>"));
+    const [remote, ...specs] = args;
+    if (!remote || !specs.length) continue;
+    for (const spec of specs) {
+      const clean = spec.replace(/^\+/, "");
+      const [src, dst] = clean.includes(":") ? [clean.slice(0, clean.lastIndexOf(":")), clean.slice(clean.lastIndexOf(":") + 1)] : [clean, clean];
+      const branch = dst.replace(/^refs\/heads\//, "");
+      if (!src || !branch || branch === "HEAD" || branch.startsWith("refs/")) continue;
+      pushes.push({ ...(segmentDir ? { dir: segmentDir } : {}), remote, src, dst: branch });
     }
   }
-  return targets;
+  return pushes;
+}
+
+/** host/owner/repo of a git remote URL such as git@github.com:o/r.git or https://github.com/o/r. */
+export function remoteRepo(url: string): string | undefined {
+  const match = /^(?:[\w+.-]+:\/\/)?(?:[^@/]+@)?([\w.-]+)(?::\d+)?[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return match ? `${match[1]}/${match[2]}/${match[3]}`.toLowerCase() : undefined;
+}
+
+/** A resolved push matches watched pull requests whose head repository and branch it updated. */
+export function pushWrites(repo: string, branch: string, sha: string, sources: readonly WatchedSource[]): ObservedWrite[] {
+  if (!/^[0-9a-f]{7,40}$/i.test(sha)) return [];
+  return sources
+    .filter((source) => {
+      if (source.headRef !== branch || !source.headRepo) return false;
+      const host = source.key.split("/")[0]!;
+      return `${host}/${source.headRepo}`.toLowerCase() === repo;
+    })
+    .map((source) => ({ source: source.url, item: "head", change: "push" as const, version: sha.toLowerCase() }));
 }
 
 const STATE_COMMANDS = /\bgh\s+(?:--\s+)?pr\s+(merge|close|reopen|ready)\b/;

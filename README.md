@@ -203,6 +203,7 @@ npx ssw list --session <id>        # a session's watches, with origin and covera
 npx ssw pending --session <id>     # pending, unconfirmed and escalated changes
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
+npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
 npx ssw disable                    # new sessions start without the watcher
 npx ssw enable                     # turn it back on
 ```

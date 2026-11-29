@@ -27,8 +27,8 @@ export const AGENT_DEFAULT_EXPIRY_MS = 7 * 24 * 3_600_000;
 export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
 export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
 export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
-/** A push without a commit ID, or a state change, only explains a change observed soon after it. */
-export const UNVERSIONED_PUSH_TTL_MS = 3 * 60_000;
+/** A state change such as a merge only explains a transition observed soon after it. */
+export const STATE_WRITE_TTL_MS = 3 * 60_000;
 
 export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
@@ -500,6 +500,7 @@ export class App {
     )!.n;
     const pr = this.store.get<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
     const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
+    const headRepo = pr ? String(json<Record<string, unknown>>(pr.summary_json, {})["headRepo"] ?? "") || undefined : undefined;
     const lastRead = checkpoints.reduce<number | null>((max, row) => (row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max), null);
     const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
     // The status kept by the collector, which only changes after complete reads.
@@ -527,6 +528,7 @@ export class App {
       coverage: coverageText(checkpoints),
       pending,
       headRef,
+      headRepo,
       ...(status ? { status } : {}),
       icon: status?.icon.length ? [...status.icon] : icon,
     };
@@ -697,7 +699,7 @@ export class App {
           write.change,
           write.version,
           now,
-          now + (!write.version && (write.change === "push" || write.change === "state") ? UNVERSIONED_PUSH_TTL_MS : EXPECTED_WRITE_TTL_MS),
+          now + (!write.version && write.change === "state" ? STATE_WRITE_TTL_MS : EXPECTED_WRITE_TTL_MS),
         );
         recorded++;
         // The poll may already have seen the write: suppress a matching event not yet sent.
@@ -762,9 +764,8 @@ export function writeMatches(change: string, version: string | null | undefined,
       // A merge, close, reopen or ready-for-review explains the next state transition.
       return kind === "transition";
     case "push":
-      // A quiet push names the branch but not the commit: it explains the next head change.
-      if (!version) return kind === "updated";
-      return !!observed && version.length >= 7 && observed.startsWith(version);
+      // Only the pushed commit itself is explained; a push of unknown commit explains nothing.
+      return !!version && !!observed && version.length >= 7 && observed.startsWith(version);
     default:
       return false;
   }

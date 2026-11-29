@@ -12,13 +12,14 @@ import { CanvasServer } from "./canvas.js";
 import { sessionContext } from "./guide.js";
 import { TOOLS } from "./tools.js";
 import { PacketTracker } from "./tracker.js";
-import { extractWrites, type WatchedSource } from "./writes.js";
+import { execFile } from "node:child_process";
+import { SHELL_TOOLS, commandOf, extractWrites, pushCommands, pushWrites, remoteRepo, type ObservedWrite, type WatchedSource } from "./writes.js";
 
 const paths = resolvePaths();
 const here = dirname(fileURLToPath(import.meta.url));
 const tracker = new PacketTracker();
 /** Commands that may write to a watched source even when the first extraction found nothing. */
-const MAYBE_WRITE = /\bgit\s+push\b|\bgh\b[^"]*\bpr\s+(merge|close|reopen|ready|comment|review)\b/;
+const MAYBE_WRITE = /\bgit\s+(?:-C\s+\S+\s+)*push\b|\bgh\b[^"]*\bpr\s+(merge|close|reopen|ready|comment|review)\b/;
 const MUTATING = new Set(["watch.add", "watch.update", "watch.pause", "watch.resume", "watch.remove"]);
 
 let session: JoinedSession | undefined;
@@ -103,15 +104,60 @@ async function reconcile(params: ReconcileParams): Promise<ProgressReply> {
   }
 }
 
+function git(dir: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile("git", ["-C", dir, ...args], { timeout: 5000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim()))),
+  );
+}
+
+/** Resolves the pushes in a command to the repository, branch and commit they wrote. */
+async function resolvePushes(command: string, resultText: string, cwd: string): Promise<ObservedWrite[]> {
+  // A rejected or failed push wrote nothing.
+  if (/\[rejected\]|^fatal:|^error: failed to push/m.test(resultText)) return [];
+  const writes: ObservedWrite[] = [];
+  for (const push of pushCommands(command)) {
+    const dir = push.dir ?? cwd;
+    try {
+      const url = /[:/]/.test(push.remote) ? push.remote : await git(dir, ["remote", "get-url", "--push", push.remote]);
+      const repo = remoteRepo(url);
+      if (!repo) continue;
+      const sha = await git(dir, ["rev-parse", "--verify", `${push.src}^{commit}`]);
+      writes.push(...pushWrites(repo, push.dst, sha, watched));
+    } catch (error) {
+      debug("resolvePushes", { push, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return writes;
+}
+
 async function refreshWatched(connection: Connection): Promise<void> {
   try {
     const { watches } = await connection.request<{ watches: WatchView[] }>("watch.list", {});
     watched = watches
       .filter((watch) => watch.state !== "removed")
-      .map((watch) => ({ key: watch.source.key, url: watch.source.url, headRef: watch.headRef }));
+      .map((watch) => ({ key: watch.source.key, url: watch.source.url, headRef: watch.headRef, headRepo: watch.headRepo }));
   } catch {
     // Keep the previous list.
   }
+}
+
+// Reconnects with bounded backoff until connected or stopping, so a daemon outage longer than
+// one start attempt does not leave the session without notifications.
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectDelay = 2000;
+function scheduleReconnect(): void {
+  if (stopping || reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    connect().then(
+      () => (reconnectDelay = 2000),
+      () => {
+        reconnectDelay = Math.min(reconnectDelay * 2, 60_000);
+        scheduleReconnect();
+      },
+    );
+  }, reconnectDelay);
+  reconnectTimer.unref?.();
 }
 
 async function connect(): Promise<Connection> {
@@ -135,7 +181,7 @@ async function connect(): Promise<Connection> {
       agent = connection;
       connection.onClose(() => {
         agent = undefined;
-        if (!stopping) setTimeout(() => void connect().catch(() => {}), 2000).unref?.();
+        scheduleReconnect();
       });
       await refreshWatched(connection);
       return connection;
@@ -186,11 +232,26 @@ const tools = TOOLS.map((spec) => ({
 
 // The watch list for the user, served locally; actions here carry user authority.
 let ui: Connection | undefined;
+let uiConnecting: Promise<Connection> | undefined;
 async function uiConnection(): Promise<Connection> {
   if (ui && !ui.isClosed) return ui;
-  await connect();
-  ui = (await connectDaemon({ role: "ui", client: "copilot-canvas", daemonCommand: daemonCommand() })).connection;
-  return ui;
+  // One connection attempt at a time; overlapping panel polls share it.
+  uiConnecting ??= (async () => {
+    try {
+      await connect();
+      const { connection } = await connectDaemon({ role: "ui", client: "copilot-canvas", daemonCommand: daemonCommand() });
+      if (stopping) {
+        connection.close();
+        throw new Error("The extension is stopping.");
+      }
+      ui?.close();
+      ui = connection;
+      return connection;
+    } finally {
+      uiConnecting = undefined;
+    }
+  })();
+  return uiConnecting;
 }
 const canvasServer = new CanvasServer({
   async state() {
@@ -265,29 +326,27 @@ session = await joinSession({
       }
     },
     onPostToolUse: (input) => {
-      const writes = extractWrites(input.toolName, input.toolArgs, input.toolResult?.textResultForLlm ?? "", watched);
-      debug("onPostToolUse", {
-        toolName: input.toolName,
-        toolArgs: input.toolArgs,
-        resultType: input.toolResult?.resultType,
-        resultText: (input.toolResult?.textResultForLlm ?? "").slice(0, 500),
-        writes,
-      });
-      const report = (found: typeof writes) => connect().then((connection) => connection.request("writes.report", { writes: found }));
-      if (writes.length) {
-        void report(writes).catch(() => {});
-      } else if (MAYBE_WRITE.test(JSON.stringify(input.toolArgs ?? ""))) {
-        // The local watch list can predate the first read of a source (for example its head branch);
-        // refresh it once before concluding that a push or state change touched nothing watched.
-        void connect()
-          .then(async (connection) => {
-            await refreshWatched(connection);
-            const retry = extractWrites(input.toolName, input.toolArgs, input.toolResult?.textResultForLlm ?? "", watched);
-            debug("onPostToolUse.retry", { writes: retry });
-            if (retry.length) await report(retry);
-          })
-          .catch(() => {});
+      const resultText = input.toolResult?.textResultForLlm ?? "";
+      const report = (found: ObservedWrite[]) => connect().then((connection) => connection.request("writes.report", { writes: found }));
+      if (!MAYBE_WRITE.test(JSON.stringify(input.toolArgs ?? ""))) {
+        const writes = extractWrites(input.toolName, input.toolArgs, resultText, watched);
+        debug("onPostToolUse", { toolName: input.toolName, writes });
+        if (writes.length) void report(writes).catch(() => {});
+        return;
       }
+      // A push or state change: refresh the watch list first, since it can predate the first read of
+      // a source (for example its head branch), then resolve pushes with git in their directory.
+      void connect()
+        .then(async (connection) => {
+          await refreshWatched(connection);
+          const writes = extractWrites(input.toolName, input.toolArgs, resultText, watched);
+          if (SHELL_TOOLS.has(input.toolName.toLowerCase())) {
+            writes.push(...(await resolvePushes(commandOf(input.toolArgs), resultText, input.workingDirectory)));
+          }
+          debug("onPostToolUse", { toolName: input.toolName, resultText: resultText.slice(0, 500), writes });
+          if (writes.length) await report(writes);
+        })
+        .catch(() => {});
     },
     onAgentStop: (input) => {
       debug("onAgentStop", { input });
@@ -303,10 +362,14 @@ session.on((event) => {
     debug("event", { type: traced.type, agentId: traced.agentId, source: traced.data?.["source"], clientTurnId: traced.data?.["clientTurnId"] });
   }
 });
-void connect().catch((error: unknown) => void log(`could not reach the daemon: ${error instanceof Error ? error.message : String(error)}`, "warning"));
+void connect().catch((error: unknown) => {
+  void log(`could not reach the daemon: ${error instanceof Error ? error.message : String(error)}`, "warning");
+  scheduleReconnect();
+});
 
 const shutdown = () => {
   stopping = true;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
   canvasServer.stop();
   agent?.close();
   ui?.close();

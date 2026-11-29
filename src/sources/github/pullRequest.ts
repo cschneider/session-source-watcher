@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createHash } from "node:crypto";
 import type { Urgency } from "../../core/model.js";
 import type { IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError } from "./api.js";
@@ -48,6 +49,15 @@ function login(value: unknown): string {
   return str((value as Json | null)?.["login"]);
 }
 
+/**
+ * A body for change detection: the text itself, plus a hash of the complete text when it is
+ * longer than what is stored, so an edit past the stored prefix is still a change.
+ */
+function body(value: unknown): { body: string; bodyHash?: string } {
+  const full = str(value);
+  return full.length > TEXT_LIMIT ? { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash("sha256").update(full).digest("hex") } : { body: full };
+}
+
 function text(value: unknown): string {
   return str(value).slice(0, TEXT_LIMIT);
 }
@@ -91,7 +101,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
   }
 
   resolveAccount(locator: PullRequestLocator): Promise<string> {
-    return this.api.login(locator.host);
+    return this.api.login(locator.host, locator.owner);
   }
 
   readonly icon = PR_ICONS.open;
@@ -310,6 +320,8 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
           actor: merged ? login(pr["merged_by"]) : "",
           url: htmlUrl,
           settled: 1,
+          // Repository of the head branch (a fork for cross-repository pull requests), for own-push matching.
+          headRepo: str((head?.["repo"] as Json | null)?.["full_name"]),
         },
       },
       this.readinessItem(pr, state, htmlUrl, previous),
@@ -386,7 +398,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         key: `review:${str(review["id"])}`,
         category: "reviews",
         version: str(review["id"]),
-        projection: { state, submittedAt: str(review["submitted_at"]), body: text(review["body"]) },
+        projection: { state, submittedAt: str(review["submitted_at"]), ...body(review["body"]) },
         actor: login(review["user"]),
         occurredAt: time(review["submitted_at"]),
         summary: {
@@ -426,7 +438,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         key: `${prefix}:${str(comment["id"])}`,
         category: "comments",
         version: updatedAt,
-        projection: { body: text(comment["body"]), author: login(comment["user"]), path: filePath, line: line ?? null },
+        projection: { ...body(comment["body"]), author: login(comment["user"]), path: filePath, line: line ?? null },
         actor: login(comment["user"]),
         occurredAt: time(updatedAt),
         summary: {

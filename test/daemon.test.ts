@@ -392,9 +392,8 @@ describe("coverageText", () => {
 });
 
 describe("writeMatches", () => {
-  it("matches a quiet push to the next head change and a versioned push only to its commit", () => {
-    assert.equal(writeMatches("push", undefined, "updated", "abc1234def"), true);
-    assert.equal(writeMatches("push", undefined, "created", "abc1234def"), false);
+  it("matches a push only to the commit it wrote", () => {
+    assert.equal(writeMatches("push", undefined, "updated", "abc1234def"), false, "a push of unknown commit explains nothing");
     assert.equal(writeMatches("push", "abc1234", "updated", "abc1234def"), true);
     assert.equal(writeMatches("push", "fff0000", "updated", "abc1234def"), false);
     assert.equal(writeMatches("state", undefined, "transition", "2027-01-04T10:00:00Z"), true);

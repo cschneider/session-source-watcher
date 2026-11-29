@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Checkpoint, KnownItem, ReadInput, ReadResult } from "../src/core/source.js";
-import { GitHubApi } from "../src/sources/github/api.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GitHubApi, mappedAccount } from "../src/sources/github/api.js";
 import { GitHubPullRequestSource, parsePullRequestUrl, type PullRequestLocator } from "../src/sources/github/pullRequest.js";
 
 interface Route {
@@ -113,6 +116,16 @@ beforeEach(() => {
 });
 
 describe("GitHub pull-request source", () => {
+  it("maps owners to gh accounts, preferring the owner over the host", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "ssw-accounts-")), "github-accounts.json");
+    writeFileSync(file, JSON.stringify({ accounts: { "github.com": "work", "github.com/Octo": "personal", "ghe.example.com": "bad name;" } }));
+    assert.equal(mappedAccount("github.com", "octo", file), "personal");
+    assert.equal(mappedAccount("github.com", "other", file), "work");
+    assert.equal(mappedAccount("github.com", undefined, file), "work");
+    assert.equal(mappedAccount("ghe.example.com", "octo", file), undefined, "invalid logins are ignored");
+    assert.equal(mappedAccount("github.com", "octo", join(tmpdir(), "missing-ssw.json")), undefined);
+  });
+
   it("canonicalizes pull request URLs", () => {
     const s = source();
     assert.equal(s.canonicalize("https://github.com/Octo/App/pull/7").key, "github.com/octo/app#7");
@@ -132,6 +145,25 @@ describe("GitHub pull-request source", () => {
     assert.equal(result.units["checks"]?.outcome === "full" && result.units["checks"].scope, `check:${sha}:`);
     assert.equal(itemsOf(result, "statuses")[0]?.summary["intermediate"], 1);
     assert.equal(result.rateLimit?.limit, 5000);
+  });
+
+  it("distinguishes long comments that differ only past the stored text", async () => {
+    const long = (tail: string) => [{ id: 22, body: "x".repeat(2500) + tail, updated_at: "2027-01-04T09:41:00Z", user: { login: "rev" }, html_url: "https://github.com/octo/app/pull/7#issuecomment-22" }];
+    routes.set(`${repo}/issues/7/comments`, { body: long("a") });
+    const first = itemsOf(await source().read(input()), "comments.issue")[0]!;
+    routes.set(`${repo}/issues/7/comments`, { body: long("b") });
+    const second = itemsOf(await source().read(input()), "comments.issue")[0]!;
+    assert.notDeepEqual(first.projection, second.projection, "a change past the limit is a change");
+    routes.set(`${repo}/issues/7/comments`, { body: [{ id: 21, body: "LGTM", updated_at: "2027-01-04T09:40:00Z", user: { login: "rev" }, html_url: "https://github.com/octo/app/pull/7#issuecomment-21" }] });
+    const plain = itemsOf(await source().read(input()), "comments.issue")[0]!;
+    assert.equal("bodyHash" in plain.projection, false, "short comments keep their projection unchanged");
+  });
+
+  it("names the head repository in the pull request summary", async () => {
+    routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha, ref: "fix", repo: { full_name: "fork/app" } } }), etag: '"prf"' });
+    const item = itemsOf(await source().read(input()), "state").find((i) => i.key === "pr")!;
+    assert.equal(item.summary["headRepo"], "fork/app");
+    assert.equal("headRepo" in item.projection, false, "not part of the change projection");
   });
 
   it("uses ETags and reads reviews only when hinted or due", async () => {
