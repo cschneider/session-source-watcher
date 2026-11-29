@@ -336,7 +336,7 @@ the bundled daemon, a scripted GitHub API and a fake `gh`. See
 | `send` into an idle session starts a turn | Verified in the CLI (`test:live`, scenario `idle`) |
 | `clientTurnId` for enqueued messages and after a restart | Verified (`idle`, `restart`) |
 | Completion once per packet, after the last Autopilot continuation | Verified (`autopilot`): `onAgentStop` fires per interaction, `session.idle` once |
-| A comment by the watching account is rated `low` and does not wake the session within the normal batch delay | Verified (`ownChanges`) |
+| A comment by the watching account is rated `low` and delivered within the normal batch delay | Verified (`ownChanges`) |
 | Runtime killed while a packet is queued, then the session resumed | Verified (`restart`): the queued message was lost with the runtime, sent again once and delivered exactly once |
 | Starting the daemon from an extension process under Protected Mode | Open, manual |
 | The same checks in the Copilot app | Open, manual |

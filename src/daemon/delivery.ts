@@ -165,7 +165,7 @@ export class Delivery {
         events.some((event) => event.urgency === "immediate") ||
         events.length >= BATCH_MAX_EVENTS ||
         now - firstOf("batched") >= this.settings.batchSeconds * 1000 - DELIVERY_INTERVAL_MS ||
-        now - firstOf("low") >= this.settings.lowSeconds * 1000 - DELIVERY_INTERVAL_MS;
+        now - firstOf("low") >= this.settings.batchSeconds * 1000 - DELIVERY_INTERVAL_MS;
       if (!due) return undefined;
 
       const id = ulid(now);

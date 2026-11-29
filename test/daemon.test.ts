@@ -370,16 +370,16 @@ describe("daemon", () => {
     assert.equal((await list()).nextCheck, undefined);
   });
 
-  it("holds changes by the watching account for half an hour", async () => {
+  it("batches changes by the watching account", async () => {
     await addWatch();
     await cycle();
     h.source.items = [h.source.comment("1", "my reply", { actor: "tester" })];
     h.clock.advance(61_000);
     await cycle();
-    h.clock.advance(28 * 60_000);
+    h.clock.advance(24_999);
     await cycle();
     assert.equal(adapter.delivered.length, 0, "a low change alone waits");
-    h.clock.advance(3 * 60_000);
+    h.clock.advance(1);
     await cycle();
     assert.equal(adapter.delivered.length, 1);
     assert.match(adapter.last().text, /my reply/);

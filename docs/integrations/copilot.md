@@ -185,7 +185,7 @@ message summarizing everything that changed in the meantime.
 ## The session's own changes
 
 The adapter does not inspect tool calls; the daemon rates most changes made
-by the account it reads with as `low`, so they wait up to 30 minutes or travel
+by the account it reads with as `low`, so they use the batch wait or travel
 with the next more urgent change. PR commits and merges, and comments mentioning
 `@copilot`, keep their configured urgency; commits and merges are immediate by
 default after they are observed. See
