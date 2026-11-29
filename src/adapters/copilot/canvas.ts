@@ -172,6 +172,15 @@ function ago(iso) {
   if (s < 86400) return Math.round(s / 3600) + " h ago";
   return Math.round(s / 86400) + " d ago";
 }
+function updateCountdowns() {
+  for (const node of document.querySelectorAll("[data-next-check]")) {
+    const seconds = Math.ceil((Date.parse(node.dataset.nextCheck) - Date.now()) / 1000);
+    if (!Number.isFinite(seconds)) { node.textContent = ""; continue; }
+    if (seconds <= 0) { node.textContent = "Scheduled check due"; continue; }
+    const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
+    node.textContent = "Next scheduled check in " + duration;
+  }
+}
 function removedRow(r) {
   const row = el("div", undefined, "removed");
   row.append(link(r.source, r.url));
@@ -236,6 +245,14 @@ async function load() {
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      if (watch.nextCheck?.state === "scheduled") {
+        const next = el("div", undefined, "meta summary");
+        next.dataset.nextCheck = watch.nextCheck.at;
+        next.title = "Notifications can bring the next check forward.";
+        head.append(next);
+      } else if (watch.nextCheck?.state === "checking") {
+        head.append(el("div", "Checking…", "meta summary"));
+      }
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
@@ -263,9 +280,10 @@ async function load() {
       w.append(row);
     }
     if (data.removed.length) w.append(removedSection(data.removed));
+    updateCountdowns();
   } catch (e) { document.getElementById("error").textContent = e.message; }
 }
-load(); setInterval(load, 5000);
+load(); setInterval(load, 5000); setInterval(updateCountdowns, 1000);
 </script></body></html>`;
 
 /** A local page for the watch list. User actions here act with user authority. */

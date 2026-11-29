@@ -136,6 +136,8 @@ export interface WatchView {
   expiresAt: string | null;
   until: string[];
   checkedAt: string | null;
+  /** The collector's schedule; notifications can bring the read forward. */
+  nextCheck?: { state: "scheduled"; at: string } | { state: "checking" } | undefined;
   coverage: string;
   pending: number;
   headRef?: string | undefined;

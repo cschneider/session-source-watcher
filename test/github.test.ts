@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubApi, mappedAccount } from "../src/sources/github/api.js";
 import { GitHubPullRequestSource, parsePullRequestUrl, type PullRequestLocator } from "../src/sources/github/pullRequest.js";
+import { FakeAdapter, startHarness } from "./helpers.js";
 
 interface Route {
   status?: number;
@@ -245,6 +246,104 @@ describe("GitHub pull-request source", () => {
     requests.length = 0;
     await s.read(input({ cache: first.cache, dueUnits: ["state"] }));
     assert.ok(requests.some((path) => path.includes("/reviews")), "updated_at moved: reviews read");
+  });
+
+  it("accelerates reviews and checks after a new head, extends the window, then returns to normal", async () => {
+    const now = Date.UTC(2027, 0, 4, 10);
+    const nextSha = "b".repeat(40);
+    const laterSha = "c".repeat(40);
+    const knownHead = (head: string) => new Map<string, KnownItem>([["head", {
+      key: "head", unit: "state", revision: 1, fingerprint: "f", projection: { sha: head }, missingCount: 0,
+    }]]);
+    const setHead = (head: string) => {
+      routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha: head, ref: "fix-cache" } }), etag: `"${head}"` });
+      routes.set(`${repo}/commits/${head}/check-runs`, { body: { check_runs: [] } });
+      routes.set(`${repo}/commits/${head}/status`, { body: { statuses: [] } });
+    };
+    const s = source();
+    setHead(nextSha);
+    const first = await s.read(input({ items: knownHead(sha), dueUnits: ["state"], now }));
+    assert.equal(first.units["reviews"]?.outcome, "full", "the new head brings reviews forward");
+    assert.equal(first.units["checks"]?.outcome, "full", "the new head brings checks forward");
+    assert.equal(first.units["comments.issue"]?.outcome, "full", "conversation comments are brought forward");
+    assert.equal(first.units["comments.review"]?.outcome, "full", "inline comments are brought forward");
+    assert.equal(first.nextDueS?.["reviews"], 30);
+    assert.equal(first.nextDueS?.["checks"], 30);
+    assert.equal(first.nextDueS?.["statuses"], 30);
+    assert.equal(first.nextDueS?.["comments.issue"], 30);
+    assert.equal(first.nextDueS?.["comments.review"], 30);
+
+    const during = await s.read(input({ items: knownHead(nextSha), cache: first.cache, now: now + 30_000 }));
+    assert.equal(during.units["state"]?.outcome, "unchanged", "the window survives a conditional state read");
+    assert.equal(during.nextDueS?.["reviews"], 30);
+    assert.equal(during.nextDueS?.["checks"], 30);
+
+    setHead(laterSha);
+    const extended = await s.read(input({ items: knownHead(nextSha), cache: during.cache, dueUnits: ["state"], now: now + 9 * 60_000 }));
+    assert.equal(extended.cache["head.activeUntil"], String(now + 19 * 60_000));
+    const expired = await s.read(input({ items: knownHead(laterSha), cache: extended.cache, now: now + 19 * 60_000 }));
+    assert.equal(expired.cache["head.activeUntil"], undefined);
+    assert.equal(expired.nextDueS?.["reviews"], 1200);
+    assert.equal(expired.nextDueS?.["comments.review"], 1200);
+    assert.equal(expired.nextDueS?.["checks"], 120);
+  });
+
+  it("persists the accelerated collector schedule across restart and respects rate limits", async () => {
+    const github = source();
+    github.resolveAccount = async () => "me";
+    const first = await startHarness(undefined, [github]);
+    let active = first;
+    let client = await FakeAdapter.connect(first.paths);
+    try {
+      await client.request("watch.add", { source: "https://github.com/octo/app/pull/7", reason: "follow the review" });
+      await active.daemon.collect();
+      const nextSha = "b".repeat(40);
+      routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha: nextSha, ref: "fix-cache" } }), etag: '"pr2"' });
+      routes.set(`${repo}/commits/${nextSha}/check-runs`, { body: { check_runs: [] } });
+      routes.set(`${repo}/commits/${nextSha}/status`, { body: { statuses: [] } });
+      active.clock.advance(120_000);
+      await active.daemon.collect();
+      const group = () => active.daemon.store.get<{ next_run_at: number; cache_json: string }>("SELECT next_run_at, cache_json FROM collection_groups WHERE source_type = 'github.pull_request'")!;
+      assert.ok(group().next_run_at <= active.clock.now() + 30_000, "status confirmation may run sooner");
+      const due = active.daemon.store.get<{ next_due_at: number }>("SELECT next_due_at FROM checkpoints WHERE unit = 'reviews'")!;
+      assert.equal(due.next_due_at, active.clock.now() + 30_000);
+      assert.ok(JSON.parse(group().cache_json)["head.activeUntil"]);
+
+      client.close();
+      await active.daemon.stop();
+      active = await startHarness({ dir: first.dir, clock: first.clock, source: first.source }, [github]);
+      client = await FakeAdapter.connect(active.paths);
+      active.clock.advance(20_000);
+      requests.length = 0;
+      await active.daemon.collect();
+      assert.ok(requests.some((path) => path.startsWith(`${repo}/pulls/7/reviews`)), "confirmation collects nearly-due reviews");
+      assert.ok(requests.some((path) => path.startsWith(`${repo}/pulls/7/comments`)), "confirmation collects nearly-due comments");
+      assert.equal(group().next_run_at, active.clock.now() + 30_000);
+
+      routes.set(`${repo}/pulls/7/reviews`, { status: 403, headers: { "x-ratelimit-remaining": "0", "retry-after": "120" } });
+      active.clock.advance(30_000);
+      await active.daemon.collect();
+      assert.ok(group().next_run_at >= active.clock.now() + 120_000, "rate-limit retry overrides the fast schedule");
+    } finally {
+      client.close();
+      await active.cleanup();
+      if (active !== first) await first.cleanup();
+    }
+  });
+
+  it("does not accelerate a baseline and scales the active cadence with the shared budget", async () => {
+    const baseline = await source().read(input());
+    assert.equal(baseline.cache["head.activeUntil"], undefined);
+    assert.equal(baseline.nextDueS?.["reviews"], 1200);
+
+    const old = "b".repeat(40);
+    const items = new Map<string, KnownItem>([["head", {
+      key: "head", unit: "state", revision: 1, fingerprint: "f", projection: { sha: old }, missingCount: 0,
+    }]]);
+    const constrained = await source().read(input({ items, cadenceS: 480, categories: ["reviews", "checks"], dueUnits: ["state"] }));
+    assert.equal(constrained.nextDueS?.["reviews"], 120);
+    assert.equal(constrained.nextDueS?.["checks"], 120);
+    assert.equal(constrained.units["comments.issue"], undefined);
   });
 
   it("reads comments incrementally with an overlapping watermark", async () => {

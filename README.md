@@ -111,6 +111,13 @@ And the decision to fix the code came from your request, not from the watcher.
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
 
+After detecting a new pull-request head, the watcher reads reviews, comments and
+checks every 30 seconds for 10 minutes, then returns to its normal cadence.
+Another head change restarts the window. Rate-limit backoff and low-budget
+throttling can slow these reads; refresh the watch to look for a new head sooner.
+The Watches panel shows when the next check is scheduled; notifications can
+bring it forward.
+
 GitHub issue watches follow state, title, description, labels, assignees,
 milestone, comments and timeline activity. Issue watches finish when closed by
 default. When an existing comment or timeline history exceeds 1,000 entries,
