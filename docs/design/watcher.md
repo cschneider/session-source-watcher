@@ -498,8 +498,8 @@ Urgency levels, from most to least urgent:
 | Urgency | Delivery |
 | --- | --- |
 | `immediate` | Sent right away, together with everything pending |
-| `batched` | Sent within a minute |
-| `low` | Sent within 30 minutes, or earlier together with the next more urgent change |
+| `batched` | Sent within 30 seconds by default |
+| `low` | Sent within 30 minutes by default, or earlier together with the next more urgent change |
 | `passive` | Never sent on its own; the source's status summarizes it |
 
 A change whose actor equals the account the watcher reads with, compared
@@ -553,9 +553,12 @@ stateDiagram-v2
 
 - **Due.** Pending events whose `defer_until` is unset or past. Any
   `immediate` event makes all pending events due at once. Otherwise the most
-  urgent pending event decides: the batch is due 60 seconds after its first
-  `batched` event or 30 minutes after its first `low` event, and in any case
-  once it holds 20 events. `passive` events are never sent; they appear in
+  urgent pending event decides: by default the batch is due 25 seconds after
+  its first `batched` event or 29 minutes 55 seconds after its first `low`
+  event, and in any case once it holds 20 events. Both waits are configurable.
+  The five-second delivery interval allows a normal batch to be picked up
+  within 30 seconds, subject to delivery preconditions and scheduling.
+  `passive` events are never sent; they appear in
   `watch.pending` and expire after a day. The watch list does not show them,
   because the source status summarizes them.
 - **Preconditions.** The binding is `connected` with a message-tier adapter

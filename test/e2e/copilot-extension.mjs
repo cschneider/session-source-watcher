@@ -153,6 +153,14 @@ try {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /function link\(text, href\)/, "the page links sources");
+  const labelSource = html.match(/function sourceLabel\(key, url\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(labelSource, "the page formats source labels");
+  const sourceLabel = runInNewContext(`(${labelSource})`, { URL });
+  assert.equal(sourceLabel("github.com/octo/app#8", "https://github.com/octo/app/issues/8"), "https://github.com/octo/app/issues/8", "issue labels visibly include the issue URL");
+  assert.equal(sourceLabel("github.com/octo/app#7", "https://github.com/octo/app/pull/7"), "github.com/octo/app#7", "pull request labels stay compact");
+  assert.equal(sourceLabel("example", "not a URL"), "example", "invalid URLs retain the source key");
+  assert.match(html, /link\(sourceLabel\(watch\.source\.key, watch\.source\.url\), watch\.source\.url\)/, "active and completed watches use the source label");
+  assert.match(html, /link\(sourceLabel\(r\.source, r\.url\), r\.url\)/, "removed watches use the source label");
   const token = new URL(canvas.url).searchParams.get("t");
   const stateResponse = await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } });
   const view = await stateResponse.json();

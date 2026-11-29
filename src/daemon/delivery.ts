@@ -8,10 +8,9 @@ import { json, type Store } from "../store/store.js";
 import { coverageText, sourceLabel, watchLabel, type App } from "./app.js";
 import type { Logger } from "./log.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, PacketRow } from "./rows.js";
+import type { Settings } from "./settings.js";
 
-export const BATCH_DELAY_MS = 60_000;
-/** Low-urgency changes wait this long for a more urgent one to ride along with. */
-export const LOW_DELAY_MS = 30 * 60_000;
+export const DELIVERY_INTERVAL_MS = 5_000;
 export const BATCH_MAX_EVENTS = 20;
 export const ADMISSION_TIMEOUT_MS = 30_000;
 export const RECONCILE_EVERY_MS = 60_000;
@@ -51,6 +50,7 @@ export class Delivery {
     private readonly store: Store,
     private readonly clock: Clock,
     private readonly log: Logger,
+    private readonly settings: Settings,
   ) {}
 
   attach(link: AdapterLink): void {
@@ -164,8 +164,8 @@ export class Delivery {
       const due =
         events.some((event) => event.urgency === "immediate") ||
         events.length >= BATCH_MAX_EVENTS ||
-        now - firstOf("batched") >= BATCH_DELAY_MS ||
-        now - firstOf("low") >= LOW_DELAY_MS;
+        now - firstOf("batched") >= this.settings.batchSeconds * 1000 - DELIVERY_INTERVAL_MS ||
+        now - firstOf("low") >= this.settings.lowSeconds * 1000 - DELIVERY_INTERVAL_MS;
       if (!due) return undefined;
 
       const id = ulid(now);

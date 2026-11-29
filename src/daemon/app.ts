@@ -16,6 +16,7 @@ import type {
 import { json, type Store } from "../store/store.js";
 import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
 import type { SourceRegistry } from "./registry.js";
+import type { Settings } from "./settings.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, PacketRow, SubscriptionRow } from "./rows.js";
 
 export type Actor = { role: "user" } | { role: "agent"; bindingId: string };
@@ -60,7 +61,14 @@ export class App {
     readonly store: Store,
     readonly sources: SourceRegistry,
     readonly clock: Clock,
+    readonly settings: Settings,
   ) {}
+
+  private defaultCadence(type: string, fallback: number): number {
+    if (type === "github.issue") return this.settings.githubIssuePollSeconds;
+    if (type === "github.pull_request") return this.settings.githubPullRequestPollSeconds;
+    return fallback;
+  }
 
   onChange(listener: ChangeListener): void {
     this.listeners.push(listener);
@@ -269,7 +277,7 @@ export class App {
           url,
           JSON.stringify(locator),
           account,
-          adapter.defaults.cadenceS,
+          this.defaultCadence(adapter.type, adapter.defaults.cadenceS),
           now,
         );
         group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", id)!;
@@ -324,7 +332,6 @@ export class App {
       );
       if (hasRead) this.completeBaseline(id);
       this.refreshCadence(group.id);
-      if (policy.cadenceS !== undefined) this.store.run("UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ?", now, group.id);
       this.audit(actor, "watch.add", id, { source: key, changes, reason: params.reason });
       return { subscription: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", id)!, created: true };
     });
@@ -392,11 +399,15 @@ export class App {
     const policies = this.store
       .all<{ policy_json: string }>("SELECT policy_json FROM subscriptions WHERE group_id = ? AND state = 'active'", groupId)
       .map((row) => json<SubscriptionPolicy>(row.policy_json, {}));
-    const cadence = Math.max(
-      adapter.defaults.minCadenceS,
-      Math.min(adapter.defaults.cadenceS, ...policies.map((policy) => policy.cadenceS ?? adapter.defaults.cadenceS)),
-    );
+    const defaultCadence = this.defaultCadence(group.source_type, adapter.defaults.cadenceS);
+    const cadence = Math.max(adapter.defaults.minCadenceS,
+      policies.length ? Math.min(...policies.map((policy) => policy.cadenceS ?? defaultCadence)) : defaultCadence);
     this.store.run("UPDATE collection_groups SET cadence_s = ? WHERE id = ?", cadence, groupId);
+    if (cadence < group.cadence_s) {
+      const now = this.clock.now();
+      this.store.run("UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ? AND failures = 0", now, groupId);
+      this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, groupId);
+    }
   }
 
   update(actor: Actor, params: WatchUpdateParams): WatchView {

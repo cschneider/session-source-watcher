@@ -425,9 +425,12 @@ describe("daemon", () => {
     h.clock.advance(61_000);
     await cycle();
     assert.equal(adapter.delivered.length, 0, "waits for the batch window");
-    h.clock.advance(61_000);
+    h.clock.advance(24_999);
     await cycle();
-    assert.equal(adapter.delivered.length, 1);
+    assert.equal(adapter.delivered.length, 0, "does not send before the batch deadline");
+    h.clock.advance(1);
+    await cycle();
+    assert.equal(adapter.delivered.length, 1, "sends at 25 seconds, allowing one delivery tick within 30 seconds");
   });
 
   it("completes the watch after a final sweep on a terminal state", async () => {

@@ -321,11 +321,13 @@ source:
 | Urgency | Delivery |
 | --- | --- |
 | `immediate` | Sent as a message to the session right away, together with everything pending, starting a turn |
-| `batched` | Collected for up to a minute, then sent as one message |
-| `low` | Waits up to 30 minutes, or is sent earlier together with the next more urgent change |
+| `batched` | Collected for up to 30 seconds by default, then sent as one message |
+| `low` | Waits up to 30 minutes by default, or is sent earlier together with the next more urgent change |
 | `passive` | Recorded and visible in `watch_pending` for a day, never wakes the session; the source status summarizes it |
 
 The most urgent pending change decides when the whole batch is sent.
+Both waits are configurable; delivery can be delayed by an unavailable or busy session,
+failures, or scheduling delays. See [timing settings](../README.md#timing-settings).
 Changes made by the account the watcher reads with are `low`: the session and
 the user share that account, so both their own comments, reviews, merges and
 pushes arrive late rather than not at all. A comment that mentions `@copilot`
