@@ -27,6 +27,8 @@ describe("pushes", () => {
       { dir: "/tmp/wt", remote: "git@github.com:octo/app.git", src: "HEAD", dst: "fix-cache" },
     ]);
     assert.deepEqual(pushCommands("git -C /r push -u origin +topic"), [{ dir: "/r", remote: "origin", src: "topic", dst: "topic" }]);
+    assert.deepEqual(pushCommands(`git -C "/tmp/wt" push origin topic`), [{ dir: "/tmp/wt", remote: "origin", src: "topic", dst: "topic" }], "quoted -C");
+    assert.deepEqual(pushCommands(`cd '/tmp/wt' && git push origin topic`), [{ dir: "/tmp/wt", remote: "origin", src: "topic", dst: "topic" }], "quoted cd");
     assert.deepEqual(pushCommands("cd rel && git push origin a"), [{ remote: "origin", src: "a", dst: "a" }], "a relative cd is not trusted");
     assert.deepEqual(pushCommands("git push -u origin HEAD"), [{ remote: "origin", src: "HEAD" }], "the current branch");
     assert.deepEqual(pushCommands("git push"), [{ src: "HEAD" }], "the current branch to its push remote");

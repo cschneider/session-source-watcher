@@ -332,7 +332,7 @@ form with their host.
 
 Credentials: the token from `gh auth token --hostname <host>`, resolved by the
 daemon at read time and never stored. When several `gh` accounts are logged in
-to one host, `<stateDir>/github-accounts.json` maps `host/owner` or `host` to a
+to one host, `<stateDir>/github-accounts.json` maps `host/owner/repo`, `host/owner` or `host` to a
 login (`ssw accounts set github.com/octo octocat`), the longest match wins, and
 the token comes from `gh auth token --hostname <host> --user <login>`. The account is the `login` returned by
 `GET /user`, cached per token. A token change for the host re-resolves the

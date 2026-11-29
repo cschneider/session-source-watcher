@@ -121,7 +121,7 @@ function check(label: string, ok: boolean, detail: string): boolean {
   return ok;
 }
 
-/** Show or change github-accounts.json, which selects the GitHub CLI account per host or owner. */
+/** Show or change github-accounts.json, which selects the GitHub CLI account per host, owner or repository. */
 function accounts(args: string[]): void {
   const paths = resolvePaths();
   const file = join(paths.stateDir, "github-accounts.json");

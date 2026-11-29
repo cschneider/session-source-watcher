@@ -116,10 +116,12 @@ beforeEach(() => {
 });
 
 describe("GitHub pull-request source", () => {
-  it("maps owners to gh accounts, preferring the owner over the host", () => {
+  it("maps repositories and owners to gh accounts, longest match first", () => {
     const file = join(mkdtempSync(join(tmpdir(), "ssw-accounts-")), "github-accounts.json");
-    writeFileSync(file, JSON.stringify({ accounts: { "github.com": "work", "github.com/Octo": "personal", "ghe.example.com": "bad name;" } }));
+    writeFileSync(file, JSON.stringify({ accounts: { "github.com": "work", "github.com/Octo": "personal", "github.com/octo/Special": "bot", "ghe.example.com": "bad name;" } }));
     assert.equal(mappedAccount("github.com", "octo", file), "personal");
+    assert.equal(mappedAccount("github.com", "octo/special", file), "bot", "a repository mapping wins over its owner");
+    assert.equal(mappedAccount("github.com", "octo/app", file), "personal", "other repositories use the owner mapping");
     assert.equal(mappedAccount("github.com", "other", file), "work");
     assert.equal(mappedAccount("github.com", undefined, file), "work");
     assert.equal(mappedAccount("ghe.example.com", "octo", file), undefined, "invalid logins are ignored");
