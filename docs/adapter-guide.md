@@ -138,7 +138,7 @@ which changes are worth one. The rules that held up in real use:
 | Something the session must fix: a failing check, a conflict | `immediate` | The longer it waits, the more work is blocked |
 | A milestone in the source's lifecycle: ready to merge, build finished | Via `status()` | One message for the milestone, not one per item behind it |
 | A routine result: a passing check, a pending check, a recomputed flag | `passive` | Never worth a turn; the status summary covers it |
-| A change by the watching account: the session's comment, its push | `low`, set by the daemon | The session made it, or the user did with the same account; a comment mentioning `@copilot` keeps its urgency |
+| A change by the watching account: the session's comment | `low`, set by the daemon | PR commits, merges and comments mentioning `@copilot` keep their configured urgency |
 
 - **Count only the current revision.** A pull request's checks belong to its
   head commit; results of earlier commits are history, not state. Likewise
@@ -156,7 +156,7 @@ which changes are worth one. The rules that held up in real use:
   the session's writes from its tool calls breaks on quiet output, wrappers
   that select an account, shell variables, background commands and writes
   that create several items. Report the provider's actor instead, and let the
-  daemon lower the urgency of changes by the watching account; nothing is
+  daemon lower the urgency of most changes by the watching account; nothing is
   hidden, so a missed case only costs a turn.
 - **Keep stored summaries current.** An unchanged item produces no event, but its stored
   summary should still follow the adapter, so fields a newer version adds (such as a pull

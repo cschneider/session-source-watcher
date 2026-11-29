@@ -189,14 +189,14 @@ never acknowledged stays visible as pending; it is not re-sent blindly.
 ## Own changes
 
 A session that replies to a review would otherwise wake itself with its own
-reply. The watcher rates every change made by the account it reads with as
+reply. The watcher rates most changes made by the account it reads with as
 `low` instead of matching it against what the session did: such a change waits
 up to 30 minutes, or travels along with the next more urgent change. The
 session and the user share that account, so the user's own changes in the
-browser are `low` too, except a comment that mentions `@copilot`, which keeps
-its urgency so instructions typed on the pull request arrive quickly. The rule
-also applies to categories whose urgency the watch's policy sets. Nothing is
-hidden; own changes only arrive later.
+browser are `low` too. PR commits and merges, and comments mentioning `@copilot`,
+keep their configured urgency; commits and merges are immediate by default.
+The rule also applies to other categories whose urgency the watch's policy sets.
+Nothing is hidden.
 
 ## Delivery by harness capability
 

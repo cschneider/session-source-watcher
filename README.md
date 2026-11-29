@@ -117,6 +117,8 @@ Another head change restarts the window. Rate-limit backoff and low-budget
 throttling can slow these reads; refresh the watch to look for a new head sooner.
 The Watches panel shows when the next check is scheduled; notifications can
 bring it forward.
+New PR commits and merges are delivered immediately when observed, including
+those made by the watching account.
 
 GitHub issue watches follow state, title, description, labels, assignees,
 milestone, comments and timeline activity. Issue watches finish when closed by

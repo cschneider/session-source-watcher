@@ -331,6 +331,43 @@ describe("GitHub pull-request source", () => {
     }
   });
 
+  it("immediately delivers the watching account's PR commit and merge", async () => {
+    const github = source();
+    github.resolveAccount = async () => "me";
+    const h = await startHarness(undefined, [github]);
+    const client = await FakeAdapter.connect(h.paths);
+    try {
+      await client.request("watch.add", { source: "https://github.com/octo/app/pull/7", reason: "follow the review" });
+      await h.daemon.collect();
+      const next = "b".repeat(40);
+      routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha: next, ref: "fix-cache", repo: { full_name: "octo/app" } } }), etag: '"pr2"' });
+      routes.set(`${repo}/activity`, { body: [{ after: next, actor: { login: "me" } }] });
+      routes.set(`${repo}/commits/${next}/check-runs`, { body: { check_runs: [] } });
+      routes.set(`${repo}/commits/${next}/status`, { body: { statuses: [] } });
+      h.clock.advance(120_000);
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      assert.equal(client.delivered.length, 1);
+      assert.equal(client.last().urgency, "immediate");
+      assert.match(client.last().text, /new commit/);
+      await client.request("watch.ack", { packet: client.last().packet, outcome: "handled" });
+
+      routes.set(`${repo}/pulls/7`, {
+        body: pr({ state: "closed", merged: true, merged_by: { login: "me" }, head: { sha: next, ref: "fix-cache" } }),
+        etag: '"pr3"',
+      });
+      h.clock.advance(30_000);
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      assert.equal(client.delivered.length, 2);
+      assert.equal(client.last().urgency, "immediate");
+      assert.match(client.last().text, /merged/);
+    } finally {
+      client.close();
+      await h.cleanup();
+    }
+  });
+
   it("does not accelerate a baseline and scales the active cadence with the shared budget", async () => {
     const baseline = await source().read(input());
     assert.equal(baseline.cache["head.activeUntil"], undefined);
