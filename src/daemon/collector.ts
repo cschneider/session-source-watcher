@@ -5,7 +5,7 @@ import { ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
 import { safeStatus, type Checkpoint, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
 import { json, type Store } from "../store/store.js";
-import { OWN_WRITE_READ_MS, writeMatches, type App } from "./app.js";
+import type { App } from "./app.js";
 import type { Logger } from "./log.js";
 import type { CheckpointRow, GroupRow, ItemRow, SubscriptionRow } from "./rows.js";
 
@@ -20,6 +20,17 @@ export const STATUS_CONFIRM_MS = 20_000;
 interface Captured {
   id: string;
   generation: number;
+}
+
+/**
+ * Changes made with the account the watcher reads with are usually the session's own (or the
+ * user's, who shares that account): they reach the session late, with the next more urgent change
+ * or within half an hour. A comment that addresses the agent stays as urgent as it was.
+ */
+export function ownChange(observation: { actor?: string | undefined; summary: Record<string, string | number> }, account: string, urgency: Urgency): Urgency {
+  if (urgency === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency;
+  if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency;
+  return "low";
 }
 
 export class Collector {
@@ -140,7 +151,7 @@ export class Collector {
       result = { units: {}, cache: json(group.cache_json, {}), error: { kind: "server", message: error instanceof Error ? error.message : String(error) } };
     }
     try {
-      const affected = this.commit(group, adapter, captured, result, cadenceS, now);
+      const affected = this.commit(group, adapter, captured, result, cadenceS);
       for (const bindingId of affected) this.app.emit("events", bindingId);
     } catch (error) {
       this.log.error(`commit failed for ${group.source_key}: ${error instanceof Error ? error.message : String(error)}`);
@@ -219,7 +230,7 @@ export class Collector {
   }
 
   /** Apply one read atomically. Returns the bindings that received events. */
-  commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number, startedAt = this.clock.now()): Set<string> {
+  commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number): Set<string> {
     const now = this.clock.now();
     const affected = new Set<string>();
     this.store.tx(() => {
@@ -310,8 +321,12 @@ export class Collector {
           const changes = json<string[]>(row.changes_json, []);
           if (!changes.includes(observation.category)) continue;
           const policy = json<SubscriptionPolicy>(row.policy_json, {});
-          const urgency =
-            policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
+          // A policy sets how urgent a category is; changes by the watching account are lowered after it.
+          const urgency = ownChange(
+            observation,
+            group.account,
+            policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind),
+          );
           // A newer change supersedes passive events of the same item that were never sent.
           this.store.run(
             `UPDATE events SET state = 'superseded'
@@ -321,8 +336,6 @@ export class Collector {
             group.id,
             observation.itemKey,
           );
-          const echo = this.matchExpectedWrite(row.binding_id, group.id, observation.itemKey, observation.kind, observation.version, now);
-          if (echo) this.store.run("UPDATE expected_writes SET consumed_by = ? WHERE id = ?", observationId, echo);
           this.store.run(
             `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -331,10 +344,10 @@ export class Collector {
             row.generation,
             observationId,
             urgency,
-            echo ? "suppressed" : "pending",
+            "pending",
             now,
           );
-          if (!echo) affected.add(row.binding_id);
+          affected.add(row.binding_id);
         }
       }
 
@@ -366,13 +379,6 @@ export class Collector {
         .map((r) => r.next_due_at);
       if (!result.error && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1000, Math.min(...dueTimes)));
       const after = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
-      // An own write reported while this read ran still gets its quick follow-up read.
-      const ownWrite = this.store.get<{ at: number | null }>(
-        "SELECT min(reported_at) AS at FROM expected_writes WHERE group_id = ? AND reported_at >= ? AND consumed_by IS NULL",
-        group.id,
-        startedAt,
-      )?.at;
-      if (!result.error && ownWrite) nextRun = Math.min(nextRun, Math.max(now, ownWrite + OWN_WRITE_READ_MS));
       if (after.state === "final-sweep") nextRun = now;
       else if (!result.error && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
       this.store.run(
@@ -401,18 +407,7 @@ export class Collector {
     return affected;
   }
 
-  private matchExpectedWrite(bindingId: string, groupId: string, itemKey: string, kind: string, version: string | undefined, now: number): string | undefined {
-    const candidates = this.store.all<{ id: string; change: string; version: string | null }>(
-      `SELECT id, change, version FROM expected_writes
-       WHERE binding_id = ? AND group_id = ? AND item_key = ? AND consumed_by IS NULL AND expires_at > ?
-       ORDER BY reported_at`,
-      bindingId,
-      groupId,
-      itemKey,
-      now,
-    );
-    return candidates.find((write) => writeMatches(write.change, write.version, kind, version))?.id;
-  }
+
 
   private applyTerminal(group: GroupRow, result: ReadResult, subscriptions: SubscriptionRow[], affected: Set<string>): void {
     if (result.error && !Object.keys(result.units).length) return;

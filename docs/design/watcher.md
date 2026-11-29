@@ -14,7 +14,7 @@ protocols and algorithms. The Copilot adapter is designed in
 | Direct collection with GitHub CLI credentials | Bridged collection through harness tools |
 | Copilot adapter, message tier | OpenChamber and Claude Code adapters |
 | `ssw` command line for users | Local web dashboard |
-| Watch tools, packets, acknowledgements, echo suppression | MCP server for pull-tier harnesses |
+| Watch tools, packets, acknowledgements, importance | MCP server for pull-tier harnesses |
 
 The release is complete when the
 [first implementation gate](../architecture.md#first-implementation-gate)
@@ -147,8 +147,6 @@ sequenceDiagram
 | `session.lifecycle` | adapter | `connected`, `busy`, `idle`, `disconnected`, `archived`, `resumed` |
 | `watch.add`, `watch.update`, `watch.pause`, `watch.resume`, `watch.remove`, `watch.list`, `watch.pending` | adapter, cli, ui | Subscription management; adapters are limited to their binding |
 | `watch.ack` | adapter | Assess exact event IDs: outcome, optional `deferUntil` and note |
-| `watch.expect` | adapter | Declare writes the session made |
-| `writes.report` | adapter | Mutations observed from tool calls |
 | `packet.deliver` | daemon to adapter | Request: send this packet into the session; the reply is the admission result |
 | `packet.progress` | adapter | `admitted` with receipt, `not-admitted`, `unknown`, `consumed`, `completed` |
 | `packet.reconcile` | daemon to adapter | Request, with the packet's send time: report its current admission, consumption and completion |
@@ -176,7 +174,7 @@ newer than the running watcher is refused.
 | `checkpoints` | One row per read unit: coverage, delta cursor, last full read, open gap, next due time |
 | `items` | Latest known state of every item: unit, revision, fingerprint, projection, summary |
 | `observations` | One row per detected change, with the summary before and after |
-| `expected_writes` | The session's own writes: item, change type, version, expiry, consumption |
+| `expected_writes` | Legacy table; not written |
 | `events` | A change for one subscription: urgency, state, packet, deferral |
 | `packets` | Messages to sessions: state, close reason, attempts, epoch, receipt, timestamps |
 | `assessments` | History of acknowledgements and resolutions |
@@ -200,13 +198,13 @@ Key invariants enforced by the schema:
 Retention runs hourly and deletes in dependency order:
 
 1. Packets closed more than seven days ago whose events are all
-   `acknowledged`, `suppressed`, `superseded` or `invalidated`, together with those events
+   `acknowledged`, `superseded` or `invalidated`, together with those events
    and, through the cascade, their assessments. Events that are `escalated`
    or `unacknowledged` keep their packet until a user resolves them or they
    are 30 days old. Events in `pending` or `deferred` state have no packet and
    are kept until delivered.
 2. Observations older than seven days that no event references.
-3. Expected writes past their expiry; audit entries older than 30 days.
+3. Expired rows of `expected_writes`; audit entries older than 30 days.
 
 Dedupe does not depend on observation retention, because `items` holds the
 latest state of every item for as long as its collection group exists.
@@ -280,7 +278,7 @@ type UnitResult =
 interface ObservedItem {
   key: string;                                   // stable within the source
   category: string;
-  version?: string;                              // provider version, for echo matching
+  version?: string;                              // provider version: an ID, timestamp or SHA
   projection: Record<string, unknown>;           // normalized, no volatile fields
   actor?: string;
   occurredAt?: number;
@@ -339,7 +337,7 @@ the token comes from `gh auth token --hostname <host> --user <login>`. The accou
 `GET /user`, cached per token. A token change for the host re-resolves the
 account; a different account forms a different collection group.
 
-| Unit | Endpoint | Model | Item key | Echo version |
+| Unit | Endpoint | Model | Item key | Version |
 | --- | --- | --- | --- | --- |
 | `state` | `GET /repos/{o}/{r}/pulls/{n}` | snapshot | `pr`, `head` | `head.sha` |
 | `reviews` | `GET .../pulls/{n}/reviews` | snapshot | `review:{id}` | `id` |
@@ -357,6 +355,12 @@ Projections:
   `id`, `status` and `conclusion`. A re-run has a new run ID and is therefore
   an update even when it ends with the same conclusion. Commit
   statuses project `state` per context, including `pending`.
+
+Actors: comments and reviews carry their author. For a new head commit the
+source reads `GET /repos/{o}/{r}/commits/{sha}` and uses the commit's author
+login, or its committer login, as the actor of the `head` item, so a push by
+the watching account is rated by the [identity rule](#importance-and-the-identity-rule).
+An unchanged head is not looked up again.
 
 Notification hints: once a minute (or GitHub's `X-Poll-Interval`, if longer)
 the daemon reads `GET /notifications?all=true&since=…` once per host and
@@ -480,34 +484,34 @@ hold:
 The event's urgency comes from the subscription policy per category. Defaults
 for pull requests: `reviews`, failing checks and `state` transitions are
 `immediate`; comments and new commits are `batched`; passing checks are
-`passive`.
+`passive`. Without a policy for the category, the identity rule below then
+rates the source's own changes `low`.
 
-### Echo suppression
+### Importance and the identity rule
 
-Expected writes are recorded per binding, from `writes.report` (mutating tool
-calls recognized by the adapter) and `watch.expect` (declared by the agent).
-An event becomes `suppressed` instead of `pending` when an unexpired, unconsumed
-expected write of the same binding matches its observation:
+Urgency levels, from most to least urgent:
 
-- the item key matches, and
-- the change matches the write: a reported new comment or review matches
-  only that item's `created` observation; an edit matches only when the
-  report carries the resulting `updated_at`; a push matches only the `head`
-  observation with that exact SHA; a push without a SHA matches nothing. A
-  state change, such as a merge, carries no version, expires after three
-  minutes instead of ten and matches only the next state transition.
+| Urgency | Delivery |
+| --- | --- |
+| `immediate` | Sent right away, together with everything pending |
+| `batched` | Sent within a minute |
+| `low` | Sent within 30 minutes, or earlier together with the next more urgent change |
+| `passive` | Never sent on its own; the source's status summarizes it |
 
-The match consumes that expected write, so one write suppresses one change,
-and a later edit of the same comment by someone else is delivered. Expiry is
-checked at match time, not only during cleanup.
+A change whose actor equals the account the watcher reads with, compared
+case-insensitively, becomes `low`. Because the session and the user share that
+account, this covers the session's own comments, reviews, merges and pushes as
+well as the user's own actions in the browser. Own changes are delivered, only
+later. Exceptions:
 
-A write can be reported after the poll that saw it. When an expected write
-is recorded, the daemon also matches it against the binding's events that are
-still `pending` and suppresses a match there. An event already in a packet is
-not withdrawn.
+- a comment whose text mentions `@copilot` keeps its urgency, so instructions
+  the user types on the pull request arrive quickly;
+- the rule applies after the subscription's policy: a policy sets how urgent a
+  category is in general, and own changes in it are still `low`;
+- `passive` stays `passive`.
 
-Suppression is per binding: two sessions watching the same pull request each
-receive the other's writes.
+Two sessions watching the same pull request read with the same account, so
+each rates the other's changes `low` too.
 
 ### Coalescing
 
@@ -544,9 +548,10 @@ stateDiagram-v2
 ```
 
 - **Due.** Pending events whose `defer_until` is unset or past. Any
-  `immediate` event is due at once. `batched` events are due 60 seconds after
-  the first of them, at 20 events, or at most 10 minutes after the first,
-  whichever comes first. `passive` events are never sent; they appear in
+  `immediate` event makes all pending events due at once. Otherwise the most
+  urgent pending event decides: the batch is due 60 seconds after its first
+  `batched` event or 30 minutes after its first `low` event, and in any case
+  once it holds 20 events. `passive` events are never sent; they appear in
   `watch.pending` and expire after a day. The watch list does not show them,
   because the source status summarizes them.
 - **Preconditions.** The binding is `connected` with a message-tier adapter

@@ -311,22 +311,26 @@ For each observation in a collection group, the service creates a change event
 for each member subscription whose categories match, unless one of these
 applies:
 
-1. **Echo suppression.** The observation matches a write the session reported
-   through its adapter or `watch_expect`. Matching uses item IDs or a
-   correlation key, not the account, so the user's own manual actions with the
-   same account still arrive. Account-based suppression is opt-in per watch.
-2. **Filters.** The subscription excludes the category, actor or field.
-3. **Generation.** The subscription was paused, removed or re-created after
+1. **Filters.** The subscription excludes the category, actor or field.
+2. **Generation.** The subscription was paused, removed or re-created after
    the observation's read started.
 
-Suppressed observations are kept for coverage and audit. Each event gets an
-urgency from the subscription policy:
+Each event gets an urgency from the subscription policy, or else from the
+source:
 
 | Urgency | Delivery |
 | --- | --- |
-| `immediate` | Sent as a message to the session right away, starting a turn |
-| `batched` | Collected for a digest window, then sent as one message |
+| `immediate` | Sent as a message to the session right away, together with everything pending, starting a turn |
+| `batched` | Collected for up to a minute, then sent as one message |
+| `low` | Waits up to 30 minutes, or is sent earlier together with the next more urgent change |
 | `passive` | Recorded and visible in `watch_pending` for a day, never wakes the session; the source status summarizes it |
+
+The most urgent pending change decides when the whole batch is sent.
+Changes made by the account the watcher reads with are `low`: the session and
+the user share that account, so both their own comments, reviews, merges and
+pushes arrive late rather than not at all. A comment that mentions `@copilot`
+keeps its urgency. The rule applies after the subscription's policy, so a
+policy that makes comments `batched` still leaves the session's own comments `low`.
 
 ## Delivery
 
@@ -548,8 +552,8 @@ not source content.
 ## First implementation gate
 
 Prove one public pull-request subscription end to end: baseline, quiet
-conditional polls, detection of a review and a check transition, echo
-suppression of the session's own reply, exact-session admission and
+conditional polls, detection of a review and a check transition, low urgency
+for the session's own reply, exact-session admission and
 acknowledgment. Exercise duplicate delivery, disconnect and reconnect, restart
 after admission, rate limiting, incomplete reads, and concurrent pause and
 remove.

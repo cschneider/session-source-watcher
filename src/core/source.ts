@@ -171,7 +171,7 @@ export function safeIcon(parts: unknown): IconPart[] {
 }
 
 const TURNS: readonly StatusTurn[] = ["session", "others", "none"];
-const URGENCIES: readonly Urgency[] = ["immediate", "batched", "passive"];
+const URGENCIES: readonly Urgency[] = ["immediate", "batched", "low", "passive"];
 
 export function safeStatus(status: SourceStatus | undefined): SourceStatus | undefined {
   if (!status || typeof status.state !== "string" || !status.state || typeof status.label !== "string") return undefined;

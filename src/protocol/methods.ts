@@ -3,7 +3,7 @@ import type { IconPart, SourceStatus } from "../core/source.js";
 import { z } from "zod";
 
 const id = z.string().min(1).max(200);
-const urgency = z.enum(["immediate", "batched", "passive"]);
+const urgency = z.enum(["immediate", "batched", "low", "passive"]);
 const timestamp = z.union([z.number().int().nonnegative(), z.string().datetime({ offset: true })]);
 
 export const helloParams = z.object({
@@ -74,28 +74,8 @@ export const ackParams = z
   })
   .refine((params) => params.packet !== undefined || params.events?.length, { message: "packet or events is required" });
 
-export const writeChange = z.enum(["create", "update", "push", "state"]);
 
-export const expectParams = z.object({
-  source: z.string().min(1).max(2000),
-  items: z
-    .array(z.object({ item: id, change: writeChange, version: z.string().max(200).optional() }))
-    .min(1)
-    .max(50),
-});
 
-export const writesReportParams = z.object({
-  writes: z
-    .array(
-      z.object({
-        source: z.string().min(1).max(2000),
-        item: id,
-        change: writeChange,
-        version: z.string().max(200).optional(),
-      }),
-    )
-    .max(50),
-});
 
 export const progressStatus = z.enum(["admitted", "not-admitted", "unknown", "consumed", "completed"]);
 
@@ -118,8 +98,6 @@ export type WatchAddParams = z.infer<typeof watchAddParams>;
 export type WatchUpdateParams = z.infer<typeof watchUpdateParams>;
 export type WatchRef = z.infer<typeof watchRef>;
 export type AckParams = z.infer<typeof ackParams>;
-export type ExpectParams = z.infer<typeof expectParams>;
-export type WritesReportParams = z.infer<typeof writesReportParams>;
 export type ProgressParams = z.infer<typeof progressParams>;
 export type ProgressStatus = z.infer<typeof progressStatus>;
 
@@ -129,7 +107,7 @@ export interface DeliverParams {
   epoch: number;
   title: string;
   text: string;
-  urgency: "immediate" | "batched" | "passive";
+  urgency: "immediate" | "batched" | "low" | "passive";
 }
 
 export interface ReconcileParams {

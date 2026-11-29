@@ -13,21 +13,15 @@ import { CanvasServer } from "./canvas.js";
 import { sessionContext } from "./guide.js";
 import { TOOLS } from "./tools.js";
 import { PacketTracker } from "./tracker.js";
-import { execFile } from "node:child_process";
-import { SHELL_TOOLS, commandOf, expandVariables, extractWrites, pushCommands, pushWrites, remoteRepo, type ObservedWrite, type WatchedSource } from "./writes.js";
 
 const paths = resolvePaths();
 const here = dirname(fileURLToPath(import.meta.url));
 const tracker = new PacketTracker();
-/** Commands that may write to a watched source even when the first extraction found nothing. */
-const MAYBE_WRITE = /\bgit\s+(?:-C\s+\S+\s+)*push\b|\bgh\b[^"]*\bpr\s+(merge|close|reopen|ready|comment|review)\b/;
-const MUTATING = new Set(["watch.add", "watch.update", "watch.pause", "watch.resume", "watch.remove"]);
 
 let session: JoinedSession | undefined;
 let agent: Connection | undefined;
 let epoch = 0;
 let bindingId = "";
-let watched: WatchedSource[] = [];
 let connecting: Promise<Connection> | undefined;
 let stopping = false;
 
@@ -105,42 +99,6 @@ async function reconcile(params: ReconcileParams): Promise<ProgressReply> {
   }
 }
 
-function git(dir: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) =>
-    execFile("git", ["-C", dir, ...args], { timeout: 5000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim()))),
-  );
-}
-
-/** Resolves the pushes in a command to the repository, branch and commit they wrote. */
-async function resolvePushes(command: string, resultText: string, cwd: string): Promise<ObservedWrite[]> {
-  // A rejected or failed push wrote nothing.
-  if (/\[rejected\]|^fatal:|^error: failed to push/m.test(resultText)) return [];
-  const writes: ObservedWrite[] = [];
-  for (const push of pushCommands(command)) {
-    const dir = push.dir ?? cwd;
-    try {
-      // The current branch, for pushes that name no destination; detached HEAD names none.
-      const current = push.dst ? undefined : await git(dir, ["symbolic-ref", "--short", "HEAD"]);
-      const branch = push.dst ?? current!;
-      const remote =
-        push.remote ||
-        (await git(dir, ["config", `branch.${branch}.pushRemote`]).catch(() => "")) ||
-        (await git(dir, ["config", "remote.pushDefault"]).catch(() => "")) ||
-        (await git(dir, ["config", `branch.${branch}.remote`]).catch(() => "")) ||
-        "origin";
-      const url = /[:/]/.test(remote) ? remote : await git(dir, ["remote", "get-url", "--push", remote]);
-      const repo = remoteRepo(url);
-      if (!repo) continue;
-      const sha = await git(dir, ["rev-parse", "--verify", `${push.src}^{commit}`]);
-      // Exact commit matching keeps a wrong guess of the destination harmless: it matches nothing.
-      writes.push(...pushWrites(repo, branch, sha, watched));
-    } catch (error) {
-      debug("resolvePushes", { push, error: error instanceof Error ? error.message : String(error) });
-    }
-  }
-  return writes;
-}
-
 /**
  * A daemon from an older release lacks what this extension relies on (new methods, fixes), and
  * updating the bundled files does not restart it. Stop it once per extension process; the
@@ -173,17 +131,6 @@ async function replaceOlderDaemon(release: string | undefined, connection: Conne
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return true;
-}
-
-async function refreshWatched(connection: Connection): Promise<void> {
-  try {
-    const { watches } = await connection.request<{ watches: WatchView[] }>("watch.list", {});
-    watched = watches
-      .filter((watch) => watch.state !== "removed")
-      .map((watch) => ({ key: watch.source.key, url: watch.source.url, headRef: watch.headRef, headRepo: watch.headRepo }));
-  } catch {
-    // Keep the previous list.
-  }
 }
 
 // Reconnects with bounded backoff until connected or stopping, so a daemon outage longer than
@@ -231,7 +178,6 @@ async function connect(): Promise<Connection> {
         agent = undefined;
         scheduleReconnect();
       });
-      await refreshWatched(connection);
       return connection;
     } finally {
       connecting = undefined;
@@ -264,7 +210,6 @@ const tools = TOOLS.map((spec) => ({
     try {
       const connection = await connect();
       const result = await connection.request(spec.method, args ?? {});
-      if (MUTATING.has(spec.method)) await refreshWatched(connection);
       let text = spec.format(result);
       if (spec.name === "watch_add" && (result as { created?: boolean }).created && canvases.length && !panelSuggested) {
         panelSuggested = true;
@@ -316,7 +261,6 @@ const canvasServer = new CanvasServer({
         : action === "refresh"
           ? await connection.request("watch.refresh", { session: bindingId })
           : await connection.request(`watch.${action}`, { session: bindingId, watch: target });
-    if (agent) await refreshWatched(agent);
     return result;
   },
 });
@@ -375,30 +319,6 @@ session = await joinSession({
         void log(`not available (${error instanceof Error ? error.message : String(error)}). Run "ssw doctor".`, "warning");
         return { additionalContext: sessionContext([]) };
       }
-    },
-    onPostToolUse: (input) => {
-      const resultText = input.toolResult?.textResultForLlm ?? "";
-      const report = (found: ObservedWrite[]) => connect().then((connection) => connection.request("writes.report", { writes: found }));
-      const shell = SHELL_TOOLS.has(input.toolName.toLowerCase());
-      if (!MAYBE_WRITE.test(shell ? expandVariables(commandOf(input.toolArgs)) : JSON.stringify(input.toolArgs ?? ""))) {
-        const writes = extractWrites(input.toolName, input.toolArgs, resultText, watched);
-        debug("onPostToolUse", { toolName: input.toolName, writes });
-        if (writes.length) void report(writes).catch(() => {});
-        return;
-      }
-      // A push or state change: refresh the watch list first, since it can predate the first read of
-      // a source (for example its head branch), then resolve pushes with git in their directory.
-      void connect()
-        .then(async (connection) => {
-          await refreshWatched(connection);
-          const writes = extractWrites(input.toolName, input.toolArgs, resultText, watched);
-          if (SHELL_TOOLS.has(input.toolName.toLowerCase())) {
-            writes.push(...(await resolvePushes(expandVariables(commandOf(input.toolArgs)), resultText, input.workingDirectory)));
-          }
-          debug("onPostToolUse", { toolName: input.toolName, resultText: resultText.slice(0, 500), writes });
-          if (writes.length) await report(writes);
-        })
-        .catch(() => {});
     },
     onAgentStop: (input) => {
       debug("onAgentStop", { input });

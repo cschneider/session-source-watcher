@@ -6,7 +6,7 @@ import { Connection } from "../src/protocol/connection.js";
 import type { PendingView, ReconcileParams, WatchView } from "../src/protocol/methods.js";
 import type { ObservedItem, SourceStatus, StatusItem } from "../src/core/source.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
-import { coverageText, writeMatches } from "../src/daemon/app.js";
+import { coverageText } from "../src/daemon/app.js";
 import { runRetention } from "../src/daemon/retention.js";
 import type { CheckpointRow } from "../src/daemon/rows.js";
 
@@ -123,33 +123,6 @@ describe("daemon", () => {
     assert.equal(h.source.reads, reads, "still backing off");
   });
 
-  it("reads a source soon after the session's own write", async () => {
-    await addWatch();
-    await cycle();
-    const reads = h.source.reads;
-    h.clock.advance(10_000);
-    await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "pr", change: "state" }] });
-    h.clock.advance(4_000);
-    await h.daemon.collector.tick();
-    assert.equal(h.source.reads, reads, "not before five seconds");
-    h.clock.advance(1_500);
-    await h.daemon.collector.tick();
-    assert.equal(h.source.reads, reads + 1, "well before the cadence");
-  });
-
-  it("keeps the quick follow-up of an own write reported while a read runs", async () => {
-    await addWatch();
-    await cycle();
-    h.clock.advance(130_000);
-    h.source.duringRead = async () => {
-      await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "pr", change: "state" }] });
-    };
-    await h.daemon.collector.tick();
-    h.source.duringRead = undefined;
-    const next = h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!.next_run_at;
-    assert.ok(next <= h.clock.now() + 5_000, "the read's own schedule does not override the follow-up");
-  });
-
   it("makes every unit due on refresh", async () => {
     await addWatch();
     await cycle();
@@ -189,47 +162,6 @@ describe("daemon", () => {
     assert.match(adapter.last().text, /second/);
     const pending = await adapter.request<PendingView>("watch.pending");
     assert.ok(pending.events.some((event) => event.state === "unacknowledged"), "completion without assessment is visible");
-  });
-
-  it("suppresses the session's own write, reported before or after the poll", async () => {
-    await addWatch();
-    await cycle();
-    await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "comment:10", change: "create" }] });
-    h.source.items = [h.source.comment("10", "my own reply")];
-    h.clock.advance(61_000);
-    await h.daemon.collect();
-    // Late report: the poll already recorded the change.
-    h.source.items.push(h.source.comment("11", "another own reply"));
-    h.clock.advance(61_000);
-    await h.daemon.collect();
-    await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "comment:11", change: "create" }] });
-    await h.daemon.deliver();
-    await flush();
-    assert.equal(adapter.delivered.length, 0);
-
-    h.source.items.push(h.source.comment("12", "someone else"));
-    h.clock.advance(61_000);
-    await cycle();
-    assert.equal(adapter.delivered.length, 1);
-    assert.match(adapter.last().text, /someone else/);
-    assert.doesNotMatch(adapter.last().text, /own reply/);
-  });
-
-  it("does not suppress the same write for another session", async () => {
-    const other = await FakeAdapter.connect(h.paths, "session-2");
-    try {
-      await addWatch();
-      await other.request("watch.add", { source: "test://pr", reason: "also waiting" });
-      await cycle();
-      await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "comment:5", change: "create" }] });
-      h.source.items = [h.source.comment("5", "reply from session one")];
-      h.clock.advance(61_000);
-      await cycle();
-      assert.equal(adapter.delivered.length, 0);
-      assert.equal(other.delivered.length, 1);
-    } finally {
-      other.close();
-    }
   });
 
   it("reconciles an unknown admission instead of resending", async () => {
@@ -418,6 +350,54 @@ describe("daemon", () => {
     await assert.rejects(conflict, /changed since revision 1/);
   });
 
+  it("holds changes by the watching account for half an hour", async () => {
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "my reply", { actor: "tester" })];
+    h.clock.advance(61_000);
+    await cycle();
+    h.clock.advance(28 * 60_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 0, "a low change alone waits");
+    h.clock.advance(3 * 60_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 1);
+    assert.match(adapter.last().text, /my reply/);
+  });
+
+  it("sends low changes together with the next urgent one", async () => {
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "my reply", { actor: "tester" })];
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 0);
+    h.source.items.push(h.source.comment("2", "reviewer asks for a test"));
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 1, "the urgent change sends the whole batch");
+    assert.match(adapter.last().text, /my reply/);
+    assert.match(adapter.last().text, /reviewer asks for a test/);
+  });
+
+  it("lowers own changes also in a category whose urgency the policy sets", async () => {
+    await addWatch(undefined, { policy: { urgency: { comments: "immediate" } } });
+    await cycle();
+    h.source.items = [h.source.comment("1", "my reply", { actor: "tester" })];
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 0);
+  });
+
+  it("keeps a comment by the watching account that addresses the agent urgent", async () => {
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "@copilot please also rename the flag", { actor: "Tester" })];
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 1);
+  });
+
   it("batches non-urgent changes", async () => {
     await addWatch(undefined, { policy: { urgency: { comments: "batched" } } });
     await cycle();
@@ -572,16 +552,6 @@ describe("coverageText", () => {
 
   it("uses one time when every part was read together", () => {
     assert.equal(coverageText([row("state", "2027-01-04T09:47:00Z"), row("checks", "2027-01-04T09:47:00Z")]), "complete, read 09:47Z");
-  });
-});
-
-describe("writeMatches", () => {
-  it("matches a push only to the commit it wrote", () => {
-    assert.equal(writeMatches("push", undefined, "updated", "abc1234def"), false, "a push of unknown commit explains nothing");
-    assert.equal(writeMatches("push", "abc1234", "updated", "abc1234def"), true);
-    assert.equal(writeMatches("push", "fff0000", "updated", "abc1234def"), false);
-    assert.equal(writeMatches("state", undefined, "transition", "2027-01-04T10:00:00Z"), true);
-    assert.equal(writeMatches("state", undefined, "updated", "2027-01-04T10:00:00Z"), false);
   });
 });
 

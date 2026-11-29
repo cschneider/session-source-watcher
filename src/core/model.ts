@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-export type Urgency = "immediate" | "batched" | "passive";
+/**
+ * How soon a change reaches the session. immediate: right away, with everything pending.
+ * batched: within a minute. low: within half an hour, or earlier with a more urgent change.
+ * passive: never on its own; the source's status summarizes it.
+ */
+export type Urgency = "immediate" | "batched" | "low" | "passive";
 export type Tier = "message" | "next-turn" | "pull";
 export type Origin = "user" | "agent";
 

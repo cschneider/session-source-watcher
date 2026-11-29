@@ -135,29 +135,5 @@ export const TOOLS: readonly ToolSpec[] = [
       return `Recorded ${ack.assessed} assessment(s)${ack.packetClosed ? "; message closed" : ""}.`;
     },
   },
-  {
-    name: "watch_expect",
-    method: "watch.expect",
-    description:
-      "Declare a change you made to a watched resource that the watcher cannot recognize itself, so it is not reported back to you. item is e.g. comment:123, review:456 or head.",
-    parameters: {
-      type: "object",
-      properties: {
-        source: { type: "string" },
-        items: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: { item: { type: "string" }, change: { type: "string", enum: ["create", "update", "push"] }, version: { type: "string" } },
-            required: ["item", "change"],
-          },
-        },
-      },
-      required: ["source", "items"],
-    },
-    format: (result) => {
-      const expected = result as { recorded: number; suppressed: number };
-      return `Recorded ${expected.recorded} expected write(s).`;
-    },
-  },
+
 ];

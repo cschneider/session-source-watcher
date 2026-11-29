@@ -7,13 +7,11 @@ import { ERR, RemoteError } from "../protocol/connection.js";
 import type {
   AckParams,
   BindParams,
-  ExpectParams,
   PendingView,
   WatchAddParams,
   WatchRef,
   WatchUpdateParams,
   WatchView,
-  WritesReportParams,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
@@ -26,14 +24,9 @@ export const AGENT_QUOTA = 20;
 export const AGENT_DEFAULT_EXPIRY_MS = 7 * 24 * 3_600_000;
 export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
 export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
-export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
-/** A state change such as a merge only explains a transition observed soon after it. */
-/** A source the session just wrote to is read this soon. */
 /** How long a removal can be undone. */
 export const RESTORE_WINDOW_MS = 60_000;
-export const OWN_WRITE_READ_MS = 5_000;
 const REFRESH_INTERVAL_MS = 10_000;
-export const STATE_WRITE_TTL_MS = 3 * 60_000;
 
 export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
@@ -761,68 +754,6 @@ export class App {
 
   // ---- own writes -----------------------------------------------------
 
-  expectWrites(actor: Actor & { role: "agent" }, writes: WritesReportParams["writes"]): { recorded: number; suppressed: number } {
-    const now = this.clock.now();
-    const result = this.store.tx(() => {
-      let recorded = 0;
-      let suppressed = 0;
-      for (const write of writes) {
-        let key: string;
-        try {
-          key = this.sources.resolve(write.source).key;
-        } catch {
-          continue;
-        }
-        const group = this.store.get<{ group_id: string }>(
-          `SELECT s.group_id FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
-           WHERE s.binding_id = ? AND g.source_key = ? AND s.state <> 'removed' LIMIT 1`,
-          actor.bindingId,
-          key,
-        );
-        if (!group) continue;
-        const id = ulid(now);
-        this.store.run(
-          `INSERT INTO expected_writes (id, binding_id, group_id, item_key, change, version, reported_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          id,
-          actor.bindingId,
-          group.group_id,
-          write.item,
-          write.change,
-          write.version,
-          now,
-          now + (!write.version && write.change === "state" ? STATE_WRITE_TTL_MS : EXPECTED_WRITE_TTL_MS),
-        );
-        recorded++;
-        // Read the source soon, so the session's own change (a merge, a push) shows within seconds.
-        this.store.run(
-          "UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ? AND state = 'active' AND failures = 0",
-          now + OWN_WRITE_READ_MS,
-          group.group_id,
-        );
-        // The poll may already have seen the write: suppress a matching event not yet sent.
-        const candidates = this.store.all<EventRow & { kind: string; version: string | null; item_key: string }>(
-          `SELECT e.*, o.kind, o.version, o.item_key FROM events e
-             JOIN subscriptions s ON s.id = e.subscription_id
-             JOIN observations o ON o.id = e.observation_id
-           WHERE s.binding_id = ? AND s.group_id = ? AND o.item_key = ? AND e.state = 'pending' AND e.packet_id IS NULL
-           ORDER BY e.created_at`,
-          actor.bindingId,
-          group.group_id,
-          write.item,
-        );
-        const match = candidates.find((event) => writeMatches(write.change, write.version, event.kind, event.version));
-        if (match) {
-          this.store.run("UPDATE events SET state = 'suppressed' WHERE id = ?", match.id);
-          this.store.run("UPDATE expected_writes SET consumed_by = ? WHERE id = ?", match.observation_id, id);
-          suppressed++;
-        }
-      }
-      return { recorded, suppressed };
-    });
-    return result;
-  }
-
   /**
    * Read every active watch of a session now, as the panel's refresh button asks. Sources backing
    * off after a rate limit or an authentication failure keep their retry time; a refresh within
@@ -854,13 +785,6 @@ export class App {
     return { refreshed };
   }
 
-  expect(actor: Actor & { role: "agent" }, params: ExpectParams): { recorded: number; suppressed: number } {
-    return this.expectWrites(
-      actor,
-      params.items.map((item) => ({ source: params.source, item: item.item, change: item.change, ...(item.version ? { version: item.version } : {}) })),
-    );
-  }
-
   status(): Record<string, unknown> {
     const count = (sql: string) => this.store.get<{ n: number }>(sql)!.n;
     return {
@@ -882,23 +806,6 @@ export class App {
   }
 }
 
-/** Whether an expected write explains an observed change. */
-export function writeMatches(change: string, version: string | null | undefined, kind: string, observed: string | null | undefined): boolean {
-  switch (change) {
-    case "create":
-      return kind === "created";
-    case "update":
-      return (kind === "updated" || kind === "transition") && !!version && version === observed;
-    case "state":
-      // A merge, close, reopen or ready-for-review explains the next state transition.
-      return kind === "transition";
-    case "push":
-      // Only the pushed commit itself is explained; a push of unknown commit explains nothing.
-      return !!version && !!observed && version.length >= 7 && observed.startsWith(version);
-    default:
-      return false;
-  }
-}
 
 export function coverageText(checkpoints: CheckpointRow[]): string {
   if (!checkpoints.length) return "not read yet";

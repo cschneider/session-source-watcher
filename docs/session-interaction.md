@@ -15,7 +15,7 @@ implements it.
 | User | See all watches of a session, add, change, pause, resume and remove them; resolve escalations | - |
 | Agent (the session's model) | Add watches on its own initiative within quota, change and remove its own session's watches, acknowledge updates | Re-add a watch the user removed; see or change other sessions' watches |
 | Watcher | Read watched resources, detect changes, queue and deliver updates | Post, modify, merge, remediate or create sessions |
-| Harness adapter | Bind sessions, deliver updates at turn boundaries, report the session's own writes | Grant the session permissions it does not already have |
+| Harness adapter | Bind sessions, deliver updates at turn boundaries | Grant the session permissions it does not already have |
 
 ## The agent manages watches
 
@@ -74,13 +74,12 @@ sequenceDiagram
     W->>H: Send message pk-1 (events ev-301, ev-302)
     H->>S: Message starts a turn in this session
     S->>G: Push fix, reply in review thread
-    H->>W: Report session writes (commit, reply)
     S->>H: watch_ack(pk-1, handled)
     H->>W: Acknowledge ev-301, ev-302
 
     W->>G: Conditional read
     G-->>W: New commit and reply
-    Note over W: Correlated with reported writes, suppressed
+    Note over W: Own account, rated low, sent later
 
     G-->>W: Pull request merged
     W->>H: Send message pk-2 (final)
@@ -107,7 +106,6 @@ write returns the current state instead of overwriting a concurrent change.
 | `watch_remove` | Remove a watch; leaves a tombstone so it is not silently re-added |
 | `watch_pending` | Retrieve unacknowledged changes, for harnesses that cannot receive watcher messages |
 | `watch_ack` | Acknowledge exact events of an update with an outcome |
-| `watch_expect` | Declare writes the session made, when the harness cannot report them itself |
 
 The owner of every call is derived from the authenticated session binding,
 never from a tool argument.
@@ -188,15 +186,17 @@ An acknowledgment names exact event IDs. Acknowledging a packet does not
 acknowledge later events for the same watch. An update that is admitted but
 never acknowledged stays visible as pending; it is not re-sent blindly.
 
-## Own writes and echoes
+## Own changes
 
 A session that replies to a review would otherwise wake itself with its own
-reply. The watcher suppresses echoes by correlation, not by account: the
-harness adapter reports writes the session performed (or the agent declares
-them with `watch_expect`), and matching observations are recorded without
-delivery. Actions by the same account made outside the session, such as the
-user's own manual comment, are still delivered. Account-based suppression is an
-explicit opt-in per watch.
+reply. The watcher rates every change made by the account it reads with as
+`low` instead of matching it against what the session did: such a change waits
+up to 30 minutes, or travels along with the next more urgent change. The
+session and the user share that account, so the user's own changes in the
+browser are `low` too, except a comment that mentions `@copilot`, which keeps
+its urgency so instructions typed on the pull request arrive quickly. The rule
+also applies to categories whose urgency the watch's policy sets. Nothing is
+hidden; own changes only arrive later.
 
 ## Delivery by harness capability
 

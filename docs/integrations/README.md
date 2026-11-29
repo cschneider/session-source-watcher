@@ -29,7 +29,7 @@ flowchart LR
         API[Application API]
         Del[Delivery]
     end
-    Ad <-->|"IPC: bind, tool calls,<br/>packet stream, receipts, writes"| API
+    Ad <-->|"IPC: bind, tool calls,<br/>packet stream, receipts"| API
     Del -->|pending packets| API
 ```
 
@@ -37,7 +37,7 @@ The adapter is the only code that imports a harness SDK. It translates in both
 directions:
 
 - **Session to watcher:** registers the watch tools in the harness, forwards
-  their calls, reports the session's own writes and lifecycle changes.
+  their calls, reports lifecycle changes.
 - **Watcher to session:** receives packets for its bound session, turns each
   into a message in that conversation, and returns an admission result.
 
@@ -66,9 +66,6 @@ interface HarnessAdapter {
   /** Consumption and completion of delivered packets. */
   onProgress(listener: (packetId: string, progress: PacketProgress) => void): void;
 
-  /** Writes the session performed, used for echo suppression. */
-  onWrites?(listener: (writes: ObservedWrite[]) => void): void;
-
   /** connected, busy, idle, disconnected, archived. */
   onLifecycle(listener: (state: SessionLifecycle) => void): void;
 }
@@ -77,7 +74,6 @@ interface AdapterCapabilities {
   tier: "message" | "next-turn" | "pull";
   admissionReceipts: boolean;
   reconciliation: boolean;
-  writeReporting: "exact" | "best-effort" | "none";
   embeddedUi: boolean;
   bridgedReads: boolean;
 }
