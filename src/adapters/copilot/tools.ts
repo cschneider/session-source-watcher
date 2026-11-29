@@ -28,7 +28,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "watch_add",
     method: "watch.add",
     description:
-      "Watch an external resource this session is now waiting on, such as a pull request you opened. The watcher polls it outside the model and sends this session a message when something meaningful changes.",
+      "Watch an external resource this session is now waiting on. Call it, without being asked, right after you open or update a pull request, start a build, or ask someone a question, unless the user said not to. The watcher polls it outside the model, at no token cost, and sends this session a message when something meaningful changes.",
     parameters: {
       type: "object",
       properties: {

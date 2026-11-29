@@ -10,7 +10,7 @@ export interface WatchedSource {
 export interface ObservedWrite {
   source: string;
   item: string;
-  change: "create" | "update" | "push";
+  change: "create" | "update" | "push" | "state";
   version?: string;
 }
 
@@ -67,6 +67,7 @@ export function extractWrites(toolName: string, toolArgs: unknown, resultText: s
         }
       }
     }
+    writes.push(...stateWrites(command, resultText, sources));
     if (/\bgit\s+push\b/.test(command)) {
       const reported = new Set<string>();
       for (const match of resultText.matchAll(/\b([0-9a-f]{7,40})\.\.\.?([0-9a-f]{7,40})\s+(\S+)\s+->\s+(\S+)/g)) {
@@ -129,4 +130,45 @@ export function pushTargets(command: string): string[] {
     }
   }
   return targets;
+}
+
+const STATE_COMMANDS = /\bgh\s+(?:--\s+)?pr\s+(merge|close|reopen|ready)\b/;
+
+/**
+ * `gh pr merge|close|reopen|ready` change a pull request's state. The pull request is named by a
+ * URL, by a number with `--repo`/`-R`, by `owner/repo#n` in the output, or by a number that only
+ * one watched pull request has.
+ */
+export function stateWrites(command: string, resultText: string, sources: readonly WatchedSource[]): ObservedWrite[] {
+  const writes: ObservedWrite[] = [];
+  for (const segment of command.split(/&&|\|\||;|\|/)) {
+    if (!STATE_COMMANDS.test(segment)) continue;
+    const words = segment.trim().split(/\s+/);
+    const at = words.findIndex((word, i) => words[i - 1] === "pr" && /^(merge|close|reopen|ready)$/.test(word));
+    let repo: string | undefined;
+    let target: string | undefined;
+    for (let i = at + 1; i < words.length; i++) {
+      const word = words[i]!;
+      if (word === "--repo" || word === "-R") repo = words[++i];
+      else if (word.startsWith("--repo=")) repo = word.slice(7);
+      else if (!word.startsWith("-") && target === undefined) target = word;
+    }
+    const keys = new Set<string>();
+    const url = /^https:\/\/([\w.-]+)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(target ?? "");
+    if (url) keys.add(prKey(url[2]!, url[3]!, url[4]!, url[1]!));
+    else if (target && /^\d+$/.test(target)) {
+      const parts = repo?.split("/") ?? [];
+      if (parts.length === 2) keys.add(prKey(parts[0]!, parts[1]!, target));
+      else if (parts.length === 3) keys.add(prKey(parts[1]!, parts[2]!, target, parts[0]!));
+      else {
+        const same = sources.filter((source) => source.key.endsWith(`#${target}`));
+        if (same.length === 1) keys.add(same[0]!.key.toLowerCase());
+      }
+    }
+    for (const match of resultText.matchAll(/\b([\w.-]+)\/([\w.-]+)#(\d+)\b/g)) {
+      for (const source of sources) if (source.key.toLowerCase().endsWith(`/${match[1]}/${match[2]}#${match[3]}`.toLowerCase())) keys.add(source.key.toLowerCase());
+    }
+    for (const source of sources) if (keys.has(source.key.toLowerCase())) writes.push({ source: source.url, item: "pr", change: "state" });
+  }
+  return writes;
 }

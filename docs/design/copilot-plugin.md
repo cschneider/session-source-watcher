@@ -145,6 +145,10 @@ collision prevents the extension from loading, which `ssw doctor` reports.
 2. On resume, the current watches of this session in one line each.
 
 This keeps watching automatic without a tool call to discover the rules.
+A session that started before the extension was enabled or loaded never
+receives this context, so the `watch_add` description itself states when to
+watch: right after opening or updating a pull request, starting a build or
+asking someone a question, unless the user said not to.
 
 ## Delivering a change
 
@@ -250,6 +254,7 @@ call is a recognized mutation of a watched source:
 | Shell `gh api` with `POST` or `PATCH` on a watched pull request's comments or reviews | Response `id` | matching item key with version `{id}` |
 | Shell `git push` updating a watched head branch | `{old}..{new}  {branch} -> {branch}` | `head` with version `{new}` |
 | Quiet `git push` (`-q`, no output) naming a watched head branch in the command | The target branch of the refspec | `head` without a version; it explains only the next head change within three minutes |
+| `gh pr merge`, `close`, `reopen` or `ready` for a watched pull request | A URL, a number with `--repo`, `owner/repo#n` in the output, or a number only one watch has | `pr` state change; it explains only the next state transition within three minutes |
 | GitHub MCP tools that create or update comments and reviews on a watched pull request | Result `id` and `html_url` | matching item key with version `{id}` |
 
 URLs that merely appear in the output of read-only commands are ignored.

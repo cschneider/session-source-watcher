@@ -71,7 +71,7 @@ export const ackParams = z.object({
   note: z.string().max(500).optional(),
 });
 
-export const writeChange = z.enum(["create", "update", "push"]);
+export const writeChange = z.enum(["create", "update", "push", "state"]);
 
 export const expectParams = z.object({
   source: z.string().min(1).max(2000),

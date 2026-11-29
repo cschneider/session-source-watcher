@@ -145,7 +145,8 @@ which changes are worth one. The rules that held up in real use:
   `-q` or with their output filtered. When the result does not name the
   written version, report the write from the command itself (for a push, the
   target branch) without a version; the daemon then matches only the next
-  change of that item, and only for a few minutes.
+  change of that item, and only for a few minutes. State changes the session
+  makes, such as merging or closing, are own writes too.
 
 ### Status and icon
 

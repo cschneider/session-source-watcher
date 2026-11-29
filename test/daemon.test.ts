@@ -397,6 +397,8 @@ describe("writeMatches", () => {
     assert.equal(writeMatches("push", undefined, "created", "abc1234def"), false);
     assert.equal(writeMatches("push", "abc1234", "updated", "abc1234def"), true);
     assert.equal(writeMatches("push", "fff0000", "updated", "abc1234def"), false);
+    assert.equal(writeMatches("state", undefined, "transition", "2027-01-04T10:00:00Z"), true);
+    assert.equal(writeMatches("state", undefined, "updated", "2027-01-04T10:00:00Z"), false);
   });
 });
 
