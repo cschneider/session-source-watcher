@@ -8,6 +8,7 @@ import { Store } from "../store/store.js";
 import { App } from "./app.js";
 import { Collector } from "./collector.js";
 import { Delivery } from "./delivery.js";
+import { Hints } from "./hints.js";
 import { fileLogger, type Logger } from "./log.js";
 import { SourceRegistry } from "./registry.js";
 import { runRetention } from "./retention.js";
@@ -51,6 +52,7 @@ export class Daemon {
   readonly app: App;
   readonly collector: Collector;
   readonly delivery: Delivery;
+  readonly hints: Hints;
   readonly server: IpcServer;
   private readonly clock: Clock;
   private readonly log: Logger;
@@ -74,6 +76,7 @@ export class Daemon {
     this.app = new App(this.store, options.sources, this.clock);
     this.collector = new Collector(this.app, this.store, this.clock, this.log);
     this.delivery = new Delivery(this.app, this.store, this.clock, this.log);
+    this.hints = new Hints(this.app, this.store, this.clock, this.log);
     this.server = new IpcServer(this.app, this.delivery, secret, this.log);
     this.idleSince = this.clock.now();
     this.server.onActivity = () => (this.idleSince = this.clock.now());
@@ -140,6 +143,7 @@ export class Daemon {
     if (this.collecting) return;
     this.collecting = true;
     try {
+      await this.hints.tick().catch((error: unknown) => this.log.warn(`hints: ${String(error)}`));
       await this.collector.tick();
     } finally {
       this.collecting = false;

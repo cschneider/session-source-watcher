@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto";
 import type { Urgency } from "../../core/model.js";
-import type { IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
+import type { HintGroup, HintResult, IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError } from "./api.js";
 
 export interface PullRequestLocator {
@@ -82,13 +82,67 @@ const PR_ICONS = {
   closed: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M10.2 3l3.6 3.6M13.8 3l-3.6 3.6" } }],
 } satisfies Record<string, IconPart[]>;
 
+/** Seconds between notification feed reads, unless GitHub asks for longer. */
+const NOTIFICATION_POLL_S = 60;
+/** Notifications older than this are never hints; regular polling has covered them. */
+const NOTIFICATION_WINDOW_MS = 60 * 60_000;
+
 export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator> {
   readonly type = "github.pull_request";
   readonly categories = ["state", "commits", "reviews", "comments", "checks"] as const;
   readonly units = UNITS;
   readonly defaults = { cadenceS: 120, minCadenceS: 30, until: ["merged", "closed"] } as const;
 
+  /** Accounts whose notification feed is unavailable (for example a token without access), until a time. */
+  private readonly hintsOff = new Map<string, number>();
+
   constructor(private readonly api: GitHubApi = new GitHubApi()) {}
+
+  /**
+   * Reads each account's notification feed (read-only; nothing is marked as read) and returns the
+   * watched pull requests with a notification newer than their last read. Covers pull requests
+   * the account participates in or watches; others are found by regular polling.
+   */
+  async hints(groups: readonly HintGroup<PullRequestLocator>[], signal: AbortSignal, now: number): Promise<HintResult> {
+    const byAccount = new Map<string, HintGroup<PullRequestLocator>[]>();
+    for (const group of groups) {
+      const id = `${group.locator.host}|${group.account}`;
+      byAccount.set(id, [...(byAccount.get(id) ?? []), group]);
+    }
+    const due: string[] = [];
+    let wait = NOTIFICATION_POLL_S;
+    for (const [id, members] of byAccount) {
+      if ((this.hintsOff.get(id) ?? 0) > now) continue;
+      const first = members[0]!.locator;
+      const oldest = Math.min(...members.map((member) => member.lastReadAt || now - NOTIFICATION_WINDOW_MS));
+      const since = new Date(Math.max(oldest - 60_000, now - NOTIFICATION_WINDOW_MS)).toISOString();
+      try {
+        const response = await this.api.get<Json[]>(first.host, `/notifications?all=true&per_page=50&since=${encodeURIComponent(since)}`, {
+          signal,
+          scope: `${first.owner}/${first.repo}`,
+        });
+        if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+        const updated = new Map<string, number>();
+        for (const thread of response.body ?? []) {
+          const subject = thread["subject"] as Json | undefined;
+          if (str(subject?.["type"]) !== "PullRequest") continue;
+          const match = /\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(str(subject?.["url"]));
+          if (!match) continue;
+          const key = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
+          updated.set(key, Math.max(updated.get(key) ?? 0, Date.parse(str(thread["updated_at"])) || 0));
+        }
+        for (const member of members) {
+          const at = updated.get(member.key.toLowerCase());
+          if (at !== undefined && at > member.lastReadAt) due.push(member.key);
+        }
+      } catch (error) {
+        if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "not-found")) this.hintsOff.set(id, now + 3_600_000);
+        else if (error instanceof GitHubError && error.kind === "rate-limit") this.hintsOff.set(id, now + (error.retryAfterS ?? 600) * 1000);
+        else throw error;
+      }
+    }
+    return { due, nextAt: now + wait * 1000 };
+  }
 
   canonicalize(input: unknown): { key: string; locator: PullRequestLocator; url: string } {
     const raw = typeof input === "string" ? input : str((input as Json | null)?.["url"]);
