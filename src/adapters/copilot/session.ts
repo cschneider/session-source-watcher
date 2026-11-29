@@ -338,9 +338,10 @@ try {
         panelSuggested = true;
         return { url: await canvasServer.start(), title: "Watches" };
       },
+      // Several panels can share the page server; closing one must not break the others, so the
+      // server (loopback only, token-protected) runs until the extension stops.
       onClose: () => {
         panelSuggested = true;
-        canvasServer.stop();
       },
       actions: [
         {
