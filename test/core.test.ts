@@ -22,6 +22,17 @@ describe("diffRead", () => {
     assert.equal(result.items.length, 1);
   });
 
+  it("refreshes the summary of an unchanged item without an observation", () => {
+    const known = new Map<string, KnownItemState>();
+    apply(known, diffRead({ u: { outcome: "full", items: [item("a", { state: "open" })] } }, known, new Set(["u"])).items);
+    const next = diffRead({ u: { outcome: "full", items: [item("a", { state: "open" }, { summary: { what: "a", detail: "open", headRepo: "o/r" } })] } }, known, new Set());
+    assert.equal(next.observations.length, 0);
+    assert.equal(next.items[0]?.summary["headRepo"], "o/r");
+    assert.equal(next.items[0]?.revision, known.get("a")?.revision, "same revision");
+    apply(known, next.items);
+    assert.equal(diffRead({ u: { outcome: "full", items: [item("a", { state: "open" }, { summary: { what: "a", detail: "open", headRepo: "o/r" } })] } }, known, new Set()).items.length, 0, "no write when nothing changed");
+  });
+
   it("detects created, updated and transition changes", () => {
     const known = new Map<string, KnownItemState>();
     apply(known, diffRead({ u: { outcome: "full", items: [item("a", { state: "open" }, { transitionFields: ["state"] })] } }, known, new Set(["u"])).items);

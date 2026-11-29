@@ -251,7 +251,7 @@ call is a recognized mutation of a watched source:
 | --- | --- | --- |
 | Shell `gh pr comment` | Printed comment URL `...#issuecomment-{id}` | `comment:{id}` with version `{id}` |
 | Shell `gh pr review` | Printed review URL `...#pullrequestreview-{id}` | `review:{id}` with version `{id}` |
-| Shell `gh api` with `POST` or `PATCH` on a watched pull request's comments or reviews | Response `id` | matching item key with version `{id}` |
+| Shell `gh api` with `POST` or `PATCH` on a watched pull request's comments or reviews | Response `html_url`; `pull_request_review_id` for the review a review comment or reply creates | matching item keys |
 | Shell `git push [<remote>] [<src>[:<dst>]]`, including `git push origin HEAD` and a bare `git push` of the current branch (also after an absolute `cd` or with `git -C`) | The remote URL (`git remote get-url --push`) and `git rev-parse <src>` in the push's directory | `head` with the pushed SHA, only for watched pull requests whose head repository and branch are the push target |
 | `gh pr merge`, `close`, `reopen` or `ready` for a watched pull request | A URL, a number with `--repo`, `owner/repo#n` in the output, or a number only one watch has | `pr` state change; it explains only the next state transition within three minutes |
 | GitHub MCP tools that create or update comments and reviews on a watched pull request | Result `id` and `html_url` | matching item key with version `{id}` |
@@ -262,6 +262,9 @@ daemon's first read. Dry runs,
 deletions and rejected pushes are not reported; their echo arrives as a
 normal change. A push to a same-named branch of another repository, such as a
 fork, never matches.
+
+`gh` called through a wrapper that ends its own options with `--`, such as
+`helper gh --repo-dir . -- api ...`, is read as plain `gh`.
 
 URLs that merely appear in the output of read-only commands are ignored.
 Writes are sent with `writes.report` and expire after ten minutes; tool output

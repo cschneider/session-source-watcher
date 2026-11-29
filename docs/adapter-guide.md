@@ -149,6 +149,13 @@ which changes are worth one. The rules that held up in real use:
   suppress "the next change" of an item on a hint alone; a concurrent push by
   someone else would be hidden. State changes the session makes, such as
   merging or closing, are own writes too and match only the next transition.
+- **Expect wrappers and side effects.** Agents often call a CLI through a wrapper that selects
+  an account (`helper gh --repo x -- api ...`), and one write can create several items (a
+  review reply also creates a review). Recognize both, or the session's own work comes back
+  to it as someone else's.
+- **Keep stored summaries current.** An unchanged item produces no event, but its stored
+  summary should still follow the adapter, so fields a newer version adds (such as a pull
+  request's head repository) reach watches created before the upgrade.
 
 ### Status and icon
 
