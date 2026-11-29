@@ -289,19 +289,27 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         const previousHead = headSha;
         headSha = str((pr["head"] as Json)?.["sha"]);
         const items = this.stateItems(pr, input.items.get("merge"));
-        // The pull request does not say who pushed; the new head commit's author stands in, so the
-        // daemon can rate the session's own pushes lower.
-        if (headSha && headSha !== previousHead) {
+        // The pull request does not say who pushed. The repository's activity records the pusher of
+        // each push (a commit's author can be set to anyone), so the daemon can rate the session's
+        // own pushes lower. Without a matching activity the push is rated like anyone's.
+        const headRef = str((pr["head"] as Json)?.["ref"]);
+        const headRepo = str(((pr["head"] as Json)?.["repo"] as Json | null)?.["full_name"]);
+        if (headSha && headSha !== previousHead && headRef && headRepo) {
           try {
-            const commit = await this.api.get<Json>(locator.host, `${base}/commits/${headSha}`, { signal });
-            const author = login((commit.body as Json | undefined)?.["author"]) || login((commit.body as Json | undefined)?.["committer"]);
+            const activity = await this.api.get<Json[]>(
+              locator.host,
+              `/repos/${headRepo}/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}&activity_type=push&per_page=10`,
+              { signal },
+            );
+            const push = ((activity.body as Json[] | undefined) ?? []).find((entry) => str(entry["after"]) === headSha);
+            const pusher = login(push?.["actor"]);
             const head = items.find((item) => item.key === "head");
-            if (head && author) {
-              head.actor = author;
-              head.summary = { ...head.summary, actor: author };
+            if (head && pusher) {
+              head.actor = pusher;
+              head.summary = { ...head.summary, actor: pusher };
             }
           } catch {
-            // Without the author the push is rated like anyone's.
+            // Without the pusher the push is rated like anyone's.
           }
         }
         units["state"] = { outcome: "full", items };

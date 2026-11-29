@@ -89,8 +89,10 @@ Provider responses rarely arrive as clean data. Expect and handle:
   rendering hints, avatar URLs), or every read looks like a change.
 - **Versions identify a specific state** (an update time, a revision, a SHA).
 - **Every item names its actor** where the provider knows one, such as a
-  comment's author or a commit's author, because the daemon rates changes by
-  the watching account as `low`.
+  comment's author or the pusher of a commit, because the daemon rates changes
+  by the watching account as `low`. Take it from data the provider attributes
+  itself (the pusher in an activity log), not from data the writer chooses (a
+  commit's author email).
 - **Unknown formatting is kept.** Rich text formats (chat blocks, markdown
   extensions) gain new node types and fields. Keep unknown nodes in the
   projection and record a diagnostic, so content that might carry a request
