@@ -4,10 +4,10 @@ import { describe, it } from "node:test";
 import { sessionContext } from "../src/adapters/copilot/guide.js";
 import { TOOLS } from "../src/adapters/copilot/tools.js";
 import { PacketTracker } from "../src/adapters/copilot/tracker.js";
-import { extractWrites, type WatchedSource } from "../src/adapters/copilot/writes.js";
+import { extractWrites, pushCommands, pushWrites, remoteRepo, type WatchedSource } from "../src/adapters/copilot/writes.js";
 import { ulid } from "../src/core/ids.js";
 
-const watched: WatchedSource[] = [{ key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7", headRef: "fix-cache" }];
+const watched: WatchedSource[] = [{ key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7", headRef: "fix-cache", headRepo: "octo/app" }];
 
 describe("extractWrites", () => {
   it("recognizes a comment created with gh pr comment", () => {
@@ -15,19 +15,44 @@ describe("extractWrites", () => {
     assert.deepEqual(writes, [{ source: "https://github.com/octo/app/pull/7", item: "comment:123", change: "create" }]);
   });
 
-  it("recognizes a review and a pushed head commit", () => {
+  it("recognizes a review", () => {
     const review = extractWrites("bash", { command: "gh pr review 7 --approve" }, "https://github.com/octo/app/pull/7#pullrequestreview-9", watched);
     assert.equal(review[0]?.item, "review:9");
-    const push = extractWrites("bash", { command: "git push origin fix-cache" }, "To github.com:octo/app.git\n   1a2b3c4..5d6e7f8  fix-cache -> fix-cache\n", watched);
-    assert.deepEqual(push, [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push", version: "5d6e7f8" }]);
+  });
+});
+
+describe("pushes", () => {
+  it("finds the directory, remote and refspec of each push", () => {
+    assert.deepEqual(pushCommands("cd /tmp/wt && git add -A && git commit -q -m x && git push -q git@github.com:octo/app.git HEAD:refs/heads/fix-cache 2>&1 | grep -v remote"), [
+      { dir: "/tmp/wt", remote: "git@github.com:octo/app.git", src: "HEAD", dst: "fix-cache" },
+    ]);
+    assert.deepEqual(pushCommands("git -C /r push -u origin +topic"), [{ dir: "/r", remote: "origin", src: "topic", dst: "topic" }]);
+    assert.deepEqual(pushCommands("cd rel && git push origin a"), [{ remote: "origin", src: "a", dst: "a" }], "a relative cd is not trusted");
+    assert.deepEqual(pushCommands("git push -u origin HEAD"), [{ remote: "origin", src: "HEAD" }], "the current branch");
+    assert.deepEqual(pushCommands("git push"), [{ src: "HEAD" }], "the current branch to its push remote");
+    for (const skipped of ["git push -n", "git push -n origin a", "git push --delete origin a", "git push origin --tags"]) {
+      assert.deepEqual(pushCommands(skipped), [], skipped);
+    }
   });
 
-  it("recognizes a quiet push by its target branch", () => {
-    const quiet = extractWrites("bash", { command: "cd /tmp/wt && git add -A && git commit -q -m x && git push -q git@github.com:octo/app.git HEAD:refs/heads/fix-cache 2>&1 | grep -v remote" }, "", watched);
-    assert.deepEqual(quiet, [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push" }]);
-    assert.deepEqual(extractWrites("bash", { command: "git push -q origin other-branch" }, "", watched), [], "another branch");
-    assert.deepEqual(extractWrites("bash", { command: "git push" }, "", watched), [], "no named target");
+  it("parses remote URLs", () => {
+    assert.equal(remoteRepo("git@github.com:Octo/App.git"), "github.com/octo/app");
+    assert.equal(remoteRepo("https://github.com/octo/app"), "github.com/octo/app");
+    assert.equal(remoteRepo("ssh://git@ghe.example.com:2222/octo/app.git"), "ghe.example.com/octo/app");
+    assert.equal(remoteRepo("origin"), undefined);
   });
+
+  it("matches only the head repository and branch of a watched pull request", () => {
+    const sha = "5d6e7f8a9b";
+    assert.deepEqual(pushWrites("github.com/octo/app", "fix-cache", sha, watched), [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push", version: sha }]);
+    assert.deepEqual(pushWrites("github.com/fork/app", "fix-cache", sha, watched), [], "same branch name in another repository");
+    assert.deepEqual(pushWrites("github.com/octo/app", "other", sha, watched), [], "another branch");
+    assert.deepEqual(pushWrites("github.com/octo/app", "fix-cache", "not-a-sha", watched), [], "no commit");
+    assert.deepEqual(pushWrites("github.com/octo/app", "fix-cache", sha, [{ ...watched[0]!, headRepo: undefined }]), [], "head repository not read yet");
+  });
+});
+
+describe("extractWrites state changes", () => {
 
   it("recognizes merges and other state changes of a watched pull request", () => {
     const state = [{ source: "https://github.com/octo/app/pull/7", item: "pr", change: "state" }];

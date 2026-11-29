@@ -2,9 +2,10 @@
 // End-to-end check of the packaged Copilot extension against a stub SDK,
 // the bundled daemon and a fake GitHub API. Run with `npm run test:e2e`.
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,6 +43,8 @@ process.on("message", async (command) => {
       result = await tool.handler(command.args, { sessionId: "e2e-session", toolCallId: "c1", toolName: command.name });
     } else if (command.type === "sessionStart") {
       result = await config.hooks.onSessionStart({ source: "startup", sessionId: "e2e-session", timestamp: new Date(), workingDirectory: "/" });
+    } else if (command.type === "postToolUse") {
+      result = await config.hooks.onPostToolUse({ sessionId: "e2e-session", timestamp: new Date(), workingDirectory: "/", toolName: "bash", toolArgs: command.args, toolResult: { textResultForLlm: "", resultType: "success" } });
     } else if (command.type === "canvas") {
       result = await config.canvases.definitions[0].options.open({ instanceId: "c1" });
     }
@@ -59,7 +62,7 @@ const github = createServer((req, res) => {
   const send = (body) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   if (path === "/user") return send({ login: "e2e-user" });
   if (path === "/repos/octo/app/pulls/7") {
-    return send({ state: "open", merged: false, draft: false, title: "Fix", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/pull/7", head: { sha, ref: "fix" }, base: { ref: "main" } });
+    return send({ state: "open", merged: false, draft: false, title: "Fix", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/pull/7", head: { sha, ref: "fix", repo: { full_name: "octo/app" } }, base: { ref: "main" } });
   }
   if (path.endsWith("/check-runs")) return send({ check_runs: [] });
   if (path.endsWith("/status")) return send({ statuses: [] });
@@ -118,6 +121,31 @@ try {
     if (/coverage complete/.test(listed.textResultForLlm)) break;
   }
   assert.match(listed.textResultForLlm, /coverage complete/, "daemon read the pull request");
+
+  // A quiet push right after the watch was added: the extension learns the head repository and branch
+  // from the daemon and resolves the pushed commit with git in the push's directory.
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const g = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  g("init", "-q");
+  g("remote", "add", "origin", "git@github.com:octo/app.git");
+  g("-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "commit", "-q", "--allow-empty", "-m", "x");
+  const pushed = g("rev-parse", "HEAD");
+  g("checkout", "-q", "-b", "fix");
+  await call({ type: "postToolUse", args: { command: `cd ${repo} && git push -q -u origin HEAD 2>&1 | tail -1` } });
+  let pending;
+  for (let i = 0; i < 20; i++) {
+    await sleep(100);
+    pending = (await call({ type: "tool", name: "watch_pending", args: {} })).textResultForLlm;
+    const db = new DatabaseSync(join(state, "state.db"), { readOnly: true });
+    const writes = db.prepare("SELECT version FROM expected_writes WHERE item_key = 'head'").all();
+    db.close();
+    if (writes.length) {
+      assert.equal(writes[0].version, pushed, "the expected write names the pushed commit");
+      break;
+    }
+    if (i === 19) assert.fail("the quiet push was not reported as an own write");
+  }
 
   const bad = await call({ type: "tool", name: "watch_add", args: { source: "https://example.com/nope", reason: "x" } });
   assert.equal(bad.resultType, "failure");

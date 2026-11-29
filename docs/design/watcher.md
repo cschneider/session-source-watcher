@@ -331,7 +331,10 @@ Locator: `https://github.com/{owner}/{repo}/pull/{number}`, canonicalized to
 form with their host.
 
 Credentials: the token from `gh auth token --hostname <host>`, resolved by the
-daemon at read time and never stored. The account is the `login` returned by
+daemon at read time and never stored. When several `gh` accounts are logged in
+to one host, `<stateDir>/github-accounts.json` maps `host/owner` or `host` to a
+login (`ssw accounts set github.com/octo octocat`), the longest match wins, and
+the token comes from `gh auth token --hostname <host> --user <login>`. The account is the `login` returned by
 `GET /user`, cached per token. A token change for the host re-resolves the
 account; a different account forms a different collection group.
 
@@ -476,9 +479,9 @@ expected write of the same binding matches its observation:
 - the change matches the write: a reported new comment or review matches
   only that item's `created` observation; an edit matches only when the
   report carries the resulting `updated_at`; a push matches only the `head`
-  observation with that exact SHA. A push whose output carried no SHA, such
-  as `git push -q`, expires after three minutes instead of ten and matches the
-  next `head` update.
+  observation with that exact SHA; a push without a SHA matches nothing. A
+  state change, such as a merge, carries no version, expires after three
+  minutes instead of ten and matches only the next state transition.
 
 The match consumes that expected write, so one write suppresses one change,
 and a later edit of the same comment by someone else is delivered. Expiry is
