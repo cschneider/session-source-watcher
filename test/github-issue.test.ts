@@ -74,6 +74,21 @@ beforeEach(() => {
 });
 
 describe("GitHub issue source", () => {
+  it("uses distinct icons for open and closed issues", async () => {
+    const adapter = source();
+    const open = await adapter.read(input());
+    const openStatus = adapter.status(new Map([["issue", items(open, "state")[0]!]]));
+    routes.set(root, () => ({ body: issue({ state: "closed" }) }));
+    const closed = await adapter.read(input());
+    const closedStatus = adapter.status(new Map([["issue", items(closed, "state")[0]!]]));
+    routes.set(root, () => ({ body: issue({ state: "closed", state_reason: "not_planned" }) }));
+    const notPlanned = await adapter.read(input());
+    const notPlannedStatus = adapter.status(new Map([["issue", items(notPlanned, "state")[0]!]]));
+    assert.deepEqual(openStatus?.icon, adapter.icon);
+    assert.notDeepEqual(openStatus?.icon, closedStatus?.icon);
+    assert.notDeepEqual(notPlannedStatus?.icon, closedStatus?.icon);
+  });
+
   it("canonicalizes issue URLs and rejects pull request URLs", () => {
     const adapter = source();
     assert.equal(adapter.canonicalize("https://github.com/Example/Project/issues/42?x=1").key, "github.com/example/project#42");
