@@ -26,7 +26,8 @@ export interface GitHubResponse<T> {
 }
 
 /** Token for a host and, when known, the repository owner the request is about. */
-export type TokenProvider = (host: string, owner?: string) => Promise<string>;
+/** Token for a host and, optionally, the `owner` or `owner/repo` being read. */
+export type TokenProvider = (host: string, scope?: string) => Promise<string>;
 
 export interface GitHubApiOptions {
   fetch?: typeof fetch;
@@ -40,14 +41,16 @@ export interface GitHubApiOptions {
  * directory: keys `host`, `host/owner` or `host/owner/repo`, the longest match wins. Without a
  * match, the CLI's active account for the host is used.
  */
-export function mappedAccount(host: string, owner: string | undefined, file = join(resolvePaths().stateDir, "github-accounts.json")): string | undefined {
+export function mappedAccount(host: string, scope: string | undefined, file = join(resolvePaths().stateDir, "github-accounts.json")): string | undefined {
   let map: Record<string, unknown>;
   try {
     map = (JSON.parse(readFileSync(file, "utf8")) as { accounts?: Record<string, unknown> }).accounts ?? {};
   } catch {
     return undefined;
   }
-  const keys = owner ? [`${host}/${owner}`.toLowerCase(), host.toLowerCase()] : [host.toLowerCase()];
+  // host/owner/repo, then host/owner, then host.
+  const parts = [host, ...(scope ? scope.split("/").slice(0, 2) : [])];
+  const keys = parts.map((_, i) => parts.slice(0, parts.length - i).join("/").toLowerCase());
   for (const key of keys) {
     const found = Object.entries(map).find(([scope]) => scope.toLowerCase() === key)?.[1];
     if (typeof found === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(found)) return found;
@@ -56,10 +59,10 @@ export function mappedAccount(host: string, owner: string | undefined, file = jo
 }
 
 /** Token from the GitHub CLI's credential store; never persisted by the watcher. */
-export function ghCliToken(host: string, owner?: string): Promise<string> {
+export function ghCliToken(host: string, scope?: string): Promise<string> {
   const override = process.env["SSW_GITHUB_TOKEN"];
   if (override) return Promise.resolve(override);
-  const user = mappedAccount(host, owner);
+  const user = mappedAccount(host, scope);
   return new Promise((resolve, reject) => {
     execFile("gh", ["auth", "token", "--hostname", host, ...(user ? ["--user", user] : [])], { timeout: 10_000 }, (error, stdout) => {
       const token = stdout.trim();
@@ -72,9 +75,10 @@ export function ghCliToken(host: string, owner?: string): Promise<string> {
   });
 }
 
-/** Repository owner named by an API path such as /repos/{owner}/{repo}/... */
-function ownerOf(path: string): string | undefined {
-  return /\/repos\/([^/]+)\//.exec(path)?.[1];
+/** `owner/repo` named by an API path such as /repos/{owner}/{repo}/... */
+function scopeOf(path: string): string | undefined {
+  const match = /\/repos\/([^/]+)\/([^/?]+)/.exec(path);
+  return match ? `${match[1]}/${match[2]}` : undefined;
 }
 
 export function apiBaseFor(host: string, overrides: Record<string, string> = {}): string {
@@ -95,12 +99,12 @@ export class GitHubApi {
     this.tokenFor = options.token ?? ghCliToken;
   }
 
-  async login(host: string, owner?: string): Promise<string> {
-    const token = await this.tokenFor(host, owner);
+  async login(host: string, scope?: string): Promise<string> {
+    const token = await this.tokenFor(host, scope);
     const key = `${host}:${createHash("sha256").update(token).digest("hex")}`;
     const cached = this.logins.get(key);
     if (cached) return cached;
-    const response = await this.get<{ login: string }>(host, "/user", { signal: AbortSignal.timeout(15_000), ...(owner ? { owner } : {}) });
+    const response = await this.get<{ login: string }>(host, "/user", { signal: AbortSignal.timeout(15_000), ...(scope ? { scope } : {}) });
     const login = response.body?.login;
     if (!login) throw new GitHubError("auth", "GitHub did not return the account for the token");
     this.logins.set(key, login);
@@ -110,14 +114,14 @@ export class GitHubApi {
   async get<T>(
     host: string,
     path: string,
-    options: { etag?: string | undefined; signal: AbortSignal; owner?: string },
+    options: { etag?: string | undefined; signal: AbortSignal; scope?: string },
   ): Promise<GitHubResponse<T>> {
     const url = path.startsWith("http") ? path : `${apiBaseFor(host, this.options.apiBase)}${path}`;
     const headers: Record<string, string> = {
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
       "user-agent": "session-source-watcher",
-      authorization: `Bearer ${await this.tokenFor(host, options.owner ?? ownerOf(path.startsWith("http") ? new URL(path).pathname : path))}`,
+      authorization: `Bearer ${await this.tokenFor(host, options.scope ?? scopeOf(path.startsWith("http") ? new URL(path).pathname : path))}`,
     };
     if (options.etag) headers["if-none-match"] = options.etag;
     let response: Response;

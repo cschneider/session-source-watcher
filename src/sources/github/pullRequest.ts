@@ -101,7 +101,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
   }
 
   resolveAccount(locator: PullRequestLocator): Promise<string> {
-    return this.api.login(locator.host, locator.owner);
+    return this.api.login(locator.host, `${locator.owner}/${locator.repo}`);
   }
 
   readonly icon = PR_ICONS.open;

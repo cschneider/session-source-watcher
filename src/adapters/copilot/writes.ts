@@ -115,13 +115,19 @@ export interface PushCommand {
  * Pushes in a command. A push without a refspec, or of HEAD, writes the current branch; it is
  * resolved with git. Dry runs, deletions and bulk pushes are skipped.
  */
+/** An absolute directory argument with surrounding quotes removed, or undefined if relative. */
+function absoluteDir(word: string | undefined): string | undefined {
+  const unquoted = word?.replace(/^(["'])(.*)\1$/, "$2");
+  return unquoted && unquoted.startsWith("/") ? unquoted : undefined;
+}
+
 export function pushCommands(command: string): PushCommand[] {
   const pushes: PushCommand[] = [];
   let dir: string | undefined;
   for (const segment of command.split(/&&|\|\||;|\|/)) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
     if (words[0] === "cd") {
-      dir = words[1] && words[1].startsWith("/") ? words[1].replace(/^["']|["']$/g, "") : undefined;
+      dir = absoluteDir(words[1]);
       continue;
     }
     const git = words.indexOf("git");
@@ -129,7 +135,7 @@ export function pushCommands(command: string): PushCommand[] {
     let at = git + 1;
     let segmentDir = dir;
     while (words[at] === "-C" && words[at + 1]) {
-      segmentDir = words[at + 1]!.startsWith("/") ? words[at + 1]!.replace(/^["']|["']$/g, "") : undefined;
+      segmentDir = absoluteDir(words[at + 1]);
       at += 2;
     }
     if (words[at] !== "push") continue;
