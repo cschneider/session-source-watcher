@@ -29,6 +29,8 @@ export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
 export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
 /** A state change such as a merge only explains a transition observed soon after it. */
 /** A source the session just wrote to is read this soon. */
+/** How long a removal can be undone. */
+const RESTORE_WINDOW_MS = 60_000;
 export const OWN_WRITE_READ_MS = 5_000;
 const REFRESH_INTERVAL_MS = 10_000;
 export const STATE_WRITE_TTL_MS = 3 * 60_000;
@@ -477,6 +479,10 @@ export class App {
     const label = this.store.tx(() => {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
+      // Kept for undo: the state and the unsent events the removal discards.
+      const unsent = this.store
+        .all<{ id: string }>("SELECT id FROM events WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL LIMIT 500", subscription.id)
+        .map((row) => row.id);
       this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
       this.invalidateUnsent(subscription.id);
       this.store.run(
@@ -488,11 +494,50 @@ export class App {
         this.clock.now(),
       );
       this.refreshCadence(subscription.group_id);
-      this.audit(actor, "watch.remove", subscription.id, {});
+      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, unsent });
       return watchLabel(subscription.id);
     });
     this.emit("watches", binding.id);
     return { removed: label };
+  }
+
+  /**
+   * Undo a removal made by the same kind of actor within a minute: the watch returns in its
+   * previous state with its unsent changes, and the removal no longer blocks the agent.
+   */
+  restore(actor: Actor, params: WatchRef): WatchView {
+    const binding = this.resolveBinding(actor, params.session);
+    const now = this.clock.now();
+    const view = this.store.tx(() => {
+      const suffix = params.watch.startsWith("w-") ? params.watch.slice(2).toUpperCase() : params.watch.toUpperCase();
+      const subscription = this.store.get<SubscriptionRow>(
+        "SELECT * FROM subscriptions WHERE binding_id = ? AND state = 'removed' AND (id = ? OR id LIKE '%' || ?) ORDER BY id DESC LIMIT 1",
+        binding.id,
+        params.watch,
+        suffix,
+      );
+      if (!subscription) throw refuse(`No removed watch "${params.watch}" in this session.`, ERR.notFound);
+      const name = actor.role === "user" ? "user" : `agent:${actor.bindingId}`;
+      const removal = this.store.get<{ at: number; actor: string; detail_json: string }>(
+        "SELECT at, actor, detail_json FROM audit WHERE subscription_id = ? AND action = 'watch.remove' ORDER BY at DESC, id DESC LIMIT 1",
+        subscription.id,
+      );
+      if (!removal || removal.at < now - RESTORE_WINDOW_MS || removal.actor !== name) {
+        throw refuse(`The removal of ${watchLabel(subscription.id)} can no longer be undone.`, ERR.refused);
+      }
+      const detail = json<{ previous?: string; unsent?: string[] }>(removal.detail_json, {});
+      const previous = ["active", "paused", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
+      this.store.run("UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?", previous, subscription.id);
+      for (const id of detail.unsent ?? []) {
+        this.store.run("UPDATE events SET state = 'pending' WHERE id = ? AND subscription_id = ? AND state = 'invalidated'", id, subscription.id);
+      }
+      this.store.run("DELETE FROM tombstones WHERE binding_id = ? AND group_id = ? AND removed_at >= ?", binding.id, subscription.group_id, removal.at);
+      this.refreshCadence(subscription.group_id);
+      this.audit(actor, "watch.restore", subscription.id, { state: previous });
+      return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
+    });
+    this.emit("watches", binding.id);
+    return view;
   }
 
   view(subscription: SubscriptionRow): WatchView {
@@ -538,18 +583,30 @@ export class App {
     };
   }
 
-  list(actor: Actor, session?: string): { watches: WatchView[]; removed: Array<{ source: string; removedBy: string; removedAt: string | null }> } {
+  list(
+    actor: Actor,
+    session?: string,
+  ): { watches: WatchView[]; removed: Array<{ source: string; url: string; removedBy: string; removedAt: string | null; watch?: string; undoable: boolean }> } {
     const binding = this.resolveBinding(actor, session);
     const watches = this.store
       .all<SubscriptionRow>("SELECT * FROM subscriptions WHERE binding_id = ? AND state <> 'removed' ORDER BY created_at", binding.id)
       .map((row) => this.view(row));
     const removed = this.store
-      .all<{ source_key: string; removed_by: string; removed_at: number }>(
-        `SELECT g.source_key, t.removed_by, t.removed_at FROM tombstones t JOIN collection_groups g ON g.id = t.group_id
+      .all<{ source_key: string; source_url: string; removed_by: string; removed_at: number; watch: string | null }>(
+        `SELECT g.source_key, g.source_url, t.removed_by, t.removed_at,
+           (SELECT s.id FROM subscriptions s WHERE s.binding_id = t.binding_id AND s.group_id = t.group_id AND s.state = 'removed' ORDER BY s.id DESC LIMIT 1) AS watch
+         FROM tombstones t JOIN collection_groups g ON g.id = t.group_id
          WHERE t.binding_id = ? ORDER BY t.removed_at DESC LIMIT 20`,
         binding.id,
       )
-      .map((row) => ({ source: sourceLabel(row.source_key), removedBy: row.removed_by, removedAt: iso(row.removed_at) }));
+      .map((row) => ({
+        source: sourceLabel(row.source_key),
+        url: row.source_url,
+        removedBy: row.removed_by,
+        removedAt: iso(row.removed_at),
+        ...(row.watch ? { watch: row.watch } : {}),
+        undoable: !!row.watch && row.removed_at >= this.clock.now() - RESTORE_WINDOW_MS,
+      }));
     return { watches, removed };
   }
 
