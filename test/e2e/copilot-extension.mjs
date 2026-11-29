@@ -124,31 +124,6 @@ try {
   }
   assert.match(listed.textResultForLlm, /coverage complete/, "daemon read the pull request");
 
-  // A quiet push right after the watch was added: the extension learns the head repository and branch
-  // from the daemon and resolves the pushed commit with git in the push's directory.
-  const repo = join(dir, "repo");
-  mkdirSync(repo);
-  const g = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
-  g("init", "-q");
-  g("remote", "add", "origin", "git@github.com:octo/app.git");
-  g("-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "commit", "-q", "--allow-empty", "-m", "x");
-  const pushed = g("rev-parse", "HEAD");
-  g("checkout", "-q", "-b", "fix");
-  await call({ type: "postToolUse", args: { command: `cd ${repo} && git push -q -u origin HEAD 2>&1 | tail -1` } });
-  let pending;
-  for (let i = 0; i < 20; i++) {
-    await sleep(100);
-    pending = (await call({ type: "tool", name: "watch_pending", args: {} })).textResultForLlm;
-    const db = new DatabaseSync(join(state, "state.db"), { readOnly: true });
-    const writes = db.prepare("SELECT version FROM expected_writes WHERE item_key = 'head'").all();
-    db.close();
-    if (writes.length) {
-      assert.equal(writes[0].version, pushed, "the expected write names the pushed commit");
-      break;
-    }
-    if (i === 19) assert.fail("the quiet push was not reported as an own write");
-  }
-
   const bad = await call({ type: "tool", name: "watch_add", args: { source: "https://example.com/nope", reason: "x" } });
   assert.equal(bad.resultType, "failure");
 

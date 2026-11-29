@@ -87,8 +87,10 @@ Provider responses rarely arrive as clean data. Expect and handle:
   position in a list.
 - **Projections exclude volatile fields** (counters, relative timestamps,
   rendering hints, avatar URLs), or every read looks like a change.
-- **Versions identify a specific state** (an update time, a revision, a SHA)
-  so the daemon can match the agent's own writes and suppress their echo.
+- **Versions identify a specific state** (an update time, a revision, a SHA).
+- **Every item names its actor** where the provider knows one, such as a
+  comment's author or a commit's author, because the daemon rates changes by
+  the watching account as `low`.
 - **Unknown formatting is kept.** Rich text formats (chat blocks, markdown
   extensions) gain new node types and fields. Keep unknown nodes in the
   projection and record a diagnostic, so content that might carry a request
@@ -134,7 +136,7 @@ which changes are worth one. The rules that held up in real use:
 | Something the session must fix: a failing check, a conflict | `immediate` | The longer it waits, the more work is blocked |
 | A milestone in the source's lifecycle: ready to merge, build finished | Via `status()` | One message for the milestone, not one per item behind it |
 | A routine result: a passing check, a pending check, a recomputed flag | `passive` | Never worth a turn; the status summary covers it |
-| The session's own write: its comment, its push | Suppressed | Report the write from the harness adapter so the echo is matched |
+| A change by the watching account: the session's comment, its push | `low`, set by the daemon | The session made it, or the user did with the same account; a comment mentioning `@copilot` keeps its urgency |
 
 - **Count only the current revision.** A pull request's checks belong to its
   head commit; results of earlier commits are history, not state. Likewise
@@ -148,18 +150,12 @@ which changes are worth one. The rules that held up in real use:
 - **A finished source stays visible.** When a watch ends because its source
   finished, such as a merged pull request, it stays in the session's list
   with its final status. Agents should not remove such watches.
-- **Make own-write detection robust to quiet output.** Commands can run with
-  `-q` or with their output filtered. When the result does not name the
-  written version, resolve it from the command and local state rather than
-  guessing: for a push, the remote's repository and `git rev-parse` of the
-  pushed ref, matched against the watched head repository and branch. Never
-  suppress "the next change" of an item on a hint alone; a concurrent push by
-  someone else would be hidden. State changes the session makes, such as
-  merging or closing, are own writes too and match only the next transition.
-- **Expect wrappers and side effects.** Agents often call a CLI through a wrapper that selects
-  an account (`helper gh --repo x -- api ...`), and one write can create several items (a
-  review reply also creates a review). Recognize both, or the session's own work comes back
-  to it as someone else's.
+- **Rate own changes by identity, not by recognizing commands.** Inferring
+  the session's writes from its tool calls breaks on quiet output, wrappers
+  that select an account, shell variables, background commands and writes
+  that create several items. Report the provider's actor instead, and let the
+  daemon lower the urgency of changes by the watching account; nothing is
+  hidden, so a missed case only costs a turn.
 - **Keep stored summaries current.** An unchanged item produces no event, but its stored
   summary should still follow the adapter, so fields a newer version adds (such as a pull
   request's head repository) reach watches created before the upgrade.
@@ -239,12 +235,12 @@ the pattern for Copilot.
 - [ ] Each read declares its completeness, and anything unproven is `partial`.
 - [ ] Error, truncation and count checks run before parsing.
 - [ ] Paging style, page size, ceilings and retries are declared per read and bounded by a deadline and request budget.
-- [ ] Item keys are stable, projections exclude volatile fields, versions support echo matching.
+- [ ] Item keys are stable, projections exclude volatile fields, versions identify a state.
 - [ ] Unknown content is kept and reported with a diagnostic.
 - [ ] Each kind of change has a deliberate urgency; routine results are `passive`.
 - [ ] `status()` covers the lifecycle with a turn and a summary, and returns `undefined` while the provider computes.
 - [ ] Only the current revision's items feed the status.
-- [ ] Own writes are matched even when the command's output is quiet.
+- [ ] Items carry the provider's actor, so own changes are rated `low`.
 - [ ] MCP reads have a profile validated against the server's schema.
 - [ ] Fixtures of real responses cover errors, truncation, paging and unfamiliar formats.
 - [ ] The source was used on real work in a real session before release.

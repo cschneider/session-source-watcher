@@ -8,7 +8,6 @@ import { Connection, ERR, RemoteError } from "../protocol/connection.js";
 import {
   ackParams,
   bindParams,
-  expectParams,
   helloParams,
   lifecycleParams,
   progressParams,
@@ -17,7 +16,6 @@ import {
   watchAddParams,
   watchRef,
   watchUpdateParams,
-  writesReportParams,
   type DeliverParams,
   type ProgressReply,
   type ReconcileParams,
@@ -180,10 +178,6 @@ export class IpcServer {
         return this.app.pending(this.actor(peer), parse(sessionScope, params).session);
       case "watch.ack":
         return this.app.ack(this.agent(peer), parse(ackParams, params));
-      case "watch.expect":
-        return this.app.expect(this.agent(peer), parse(expectParams, params));
-      case "writes.report":
-        return this.app.expectWrites(this.agent(peer), parse(writesReportParams, params).writes);
       case "packet.progress": {
         const actor = this.agent(peer);
         const progress = parse(progressParams, params);

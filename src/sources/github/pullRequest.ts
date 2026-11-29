@@ -286,8 +286,25 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         const updatedAt = str(pr["updated_at"]);
         updatedHint = cache["state.updatedAt"] !== updatedAt;
         cache["state.updatedAt"] = updatedAt;
+        const previousHead = headSha;
         headSha = str((pr["head"] as Json)?.["sha"]);
-        units["state"] = { outcome: "full", items: this.stateItems(pr, input.items.get("merge")) };
+        const items = this.stateItems(pr, input.items.get("merge"));
+        // The pull request does not say who pushed; the new head commit's author stands in, so the
+        // daemon can rate the session's own pushes lower.
+        if (headSha && headSha !== previousHead) {
+          try {
+            const commit = await this.api.get<Json>(locator.host, `${base}/commits/${headSha}`, { signal });
+            const author = login((commit.body as Json | undefined)?.["author"]) || login((commit.body as Json | undefined)?.["committer"]);
+            const head = items.find((item) => item.key === "head");
+            if (head && author) {
+              head.actor = author;
+              head.summary = { ...head.summary, actor: author };
+            }
+          } catch {
+            // Without the author the push is rated like anyone's.
+          }
+        }
+        units["state"] = { outcome: "full", items };
       }
       nextDueS["state"] = input.cadenceS;
     } catch (error) {

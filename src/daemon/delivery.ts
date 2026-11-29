@@ -10,7 +10,8 @@ import type { Logger } from "./log.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, PacketRow } from "./rows.js";
 
 export const BATCH_DELAY_MS = 60_000;
-export const BATCH_MAX_WAIT_MS = 10 * 60_000;
+/** Low-urgency changes wait this long for a more urgent one to ride along with. */
+export const LOW_DELAY_MS = 30 * 60_000;
 export const BATCH_MAX_EVENTS = 20;
 export const ADMISSION_TIMEOUT_MS = 30_000;
 export const RECONCILE_EVERY_MS = 60_000;
@@ -158,12 +159,13 @@ export class Delivery {
       });
       events = this.coalesce(events);
       if (!events.length) return undefined;
-      const first = Math.min(...events.map((event) => event.created_at));
+      // The most urgent pending change decides when the whole batch is sent.
+      const firstOf = (urgency: string) => Math.min(...events.filter((event) => event.urgency === urgency).map((event) => event.created_at));
       const due =
         events.some((event) => event.urgency === "immediate") ||
         events.length >= BATCH_MAX_EVENTS ||
-        now - first >= BATCH_DELAY_MS ||
-        now - first >= BATCH_MAX_WAIT_MS;
+        now - firstOf("batched") >= BATCH_DELAY_MS ||
+        now - firstOf("low") >= LOW_DELAY_MS;
       if (!due) return undefined;
 
       const id = ulid(now);

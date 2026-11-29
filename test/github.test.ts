@@ -208,6 +208,16 @@ describe("GitHub pull-request source", () => {
     assert.equal(diff.observations.length, 1, "the edit is reported");
   });
 
+  it("takes a new head commit's author as the push's actor", async () => {
+    routes.set(`${repo}/commits/${sha}`, { body: { sha, author: { login: "pusher" } } });
+    const head = itemsOf(await source().read(input()), "state").find((i) => i.key === "head")!;
+    assert.equal(head.actor, "pusher");
+    requests.length = 0;
+    const known = new Map<string, KnownItem>([["head", { key: "head", unit: "state", revision: 1, fingerprint: "f", projection: { sha }, missingCount: 0 }]]);
+    await source().read(input({ items: known }));
+    assert.ok(!requests.some((path) => path.endsWith(`/commits/${sha}`)), "an unchanged head is not looked up again");
+  });
+
   it("names the head repository in the pull request summary", async () => {
     routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha, ref: "fix", repo: { full_name: "fork/app" } } }), etag: '"prf"' });
     const item = itemsOf(await source().read(input()), "state").find((i) => i.key === "pr")!;

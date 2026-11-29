@@ -64,7 +64,6 @@ flowchart LR
 | Admission receipt | The returned inbox item; `session.inbox.delivered` when the agent receives it |
 | Reconciliation | Resend with the same `id`, or read `GET /api/session/{id}/inbox` |
 | Busy or idle | `session.execution.*` events, or `GET /api/session/active` |
-| Own-write reporting | `ctx.tool.hook("execute.after")` |
 | Session archived or deleted | Extension session events `session-archived`, `session-deleted` |
 | Teaching the agent when to watch | A skill shipped in `contributes.skills` |
 | Current watch list in context | Session instruction entries (`ctx.session.instructions.entry`, experimental) |
@@ -148,7 +147,7 @@ export default {
       editor.namespace({ name: "watch", description: "Session-owned watches" });
       for (const tool of daemon.toolDefinitions()) {   // add, list, update, pause,
         editor.add({                                   // resume, remove, pending,
-          ...tool,                                     // ack, expect
+          ...tool,                                     // ack
           options: { namespace: "watch" },
           // The owner comes from the calling session, never from the input.
           execute: async (input, context) => ({
@@ -156,11 +155,6 @@ export default {
           }),
         });
       }
-    });
-
-    // Own writes: identifiers of watched resources only, never tool output.
-    await ctx.tool.hook("execute.after", (event) => {
-      if (event.status === "completed") daemon.reportWrites(event);
     });
 
     // The watcher observed a change: send it into the owning session.
@@ -296,6 +290,4 @@ in the global OpenCode config, with the same message-tier delivery.
   watcher messages compete.
 - Interplay with Session Goals: a goal session waiting on a watched pull
   request should end its turn and be resumed by the watcher, not keep polling.
-- `execute.after` payloads available for write extraction from `bash`
-  (`gh`, `git push`) and GitHub MCP tools.
 - Plugin reload and OpenCode restart without duplicate or lost packets.

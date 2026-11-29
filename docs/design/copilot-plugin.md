@@ -21,7 +21,6 @@ collection.
 | Detect consumption | `user.message` events echo `clientTurnId` when the message is consumed |
 | Detect completion | `session.idle`, or an `abort` of the top-level agent, after consumption |
 | Reconcile after failures and restarts | `session.getEvents()`, matching `user.message` events by `clientTurnId` |
-| Report own writes | `onPostToolUse`, for recognized mutating commands |
 | Watch list for the user | A canvas whose page is served by the extension |
 
 ## Packaging
@@ -121,7 +120,6 @@ collision prevents the extension from loading, which `ssw doctor` reports.
 | `watch_remove` | `watch`, `expectedRevision` | `watch.remove` |
 | `watch_pending` | none | `watch.pending` |
 | `watch_ack` | `packet`, `events`, `outcome`, `deferUntil`, `note` | `watch.ack` |
-| `watch_expect` | `source`, `items` | `watch.expect` |
 
 - The binding comes from the extension's connection, never from arguments.
   `invocation.sessionId` must equal the bound session ID; a mismatch fails the
@@ -242,40 +240,14 @@ or the daemon closes it as `unconfirmed` after ten minutes. The
 `clientTurnId` is persisted with the event, so consumption is found after
 the extension or the CLI restarted.
 
-## Reporting own writes
+## Own changes
 
-`onPostToolUse` receives the tool name, arguments and result of each
-successful tool call. The extension keeps the session's watched sources in
-memory (refreshed after every watch change). It reports a write only when the
-call is a recognized mutation of a watched source:
-
-| Mutating call | Identifier taken from | Reported as |
-| --- | --- | --- |
-| Shell `gh pr comment` | Printed comment URL `...#issuecomment-{id}` | `comment:{id}` with version `{id}` |
-| Shell `gh pr review` | Printed review URL `...#pullrequestreview-{id}` | `review:{id}` with version `{id}` |
-| Shell `gh api` with `POST` or `PATCH` on a watched pull request's comments or reviews | Response `html_url`; `pull_request_review_id` for the review a review comment or reply creates | matching item keys |
-| Shell `git push [<remote>] [<src>[:<dst>]]`, including `git push origin HEAD` and a bare `git push` of the current branch (also after an absolute `cd` or with `git -C`) | The remote URL (`git remote get-url --push`) and `git rev-parse <src>` in the push's directory | `head` with the pushed SHA, only for watched pull requests whose head repository and branch are the push target |
-| `gh pr merge`, `close`, `reopen` or `ready` for a watched pull request | A URL, a number with `--repo`, `owner/repo#n` in the output, or a number only one watch has | `pr` state change; it explains only the next state transition within three minutes |
-| GitHub MCP tools that create or update comments and reviews on a watched pull request | Result `id` and `html_url` | matching item key with version `{id}` |
-
-Before extracting from a push or state change, the extension refreshes the
-watched list, since the head repository and branch are known only after the
-daemon's first read. Dry runs,
-deletions and rejected pushes are not reported; their echo arrives as a
-normal change. A push to a same-named branch of another repository, such as a
-fork, never matches.
-
-`gh` called through a wrapper that ends its own options with `--`, such as
-`helper gh --repo-dir . -- api ...`, is read as plain `gh`. Plain variable
-assignments earlier in the same command (`G="helper gh --"; $G pr merge 7`) are
-expanded first; command substitutions are never evaluated.
-
-URLs that merely appear in the output of read-only commands are ignored.
-Writes are sent with `writes.report` and expire after ten minutes; the daemon
-reads a source within five seconds of a reported write, so the session's own
-merge or push is reflected right away; tool output
-content is never forwarded. A write the extension cannot recognize arrives as
-a normal change, or the agent declares it with `watch_expect`.
+The extension does not inspect tool calls. The daemon rates a change made by
+the account it reads with as `low`, whether the session or the user made it;
+see [importance and the identity rule](watcher.md#importance-and-the-identity-rule).
+The session sees the effect of its own merge or push through notification
+hints, usually within a minute, or at the next regular read, about
+two minutes later; the panel's refresh button reads at once.
 
 ## Watch list canvas
 
@@ -364,8 +336,7 @@ the bundled daemon, a scripted GitHub API and a fake `gh`. See
 | `send` into an idle session starts a turn | Verified in the CLI (`test:live`, scenario `idle`) |
 | `clientTurnId` for enqueued messages and after a restart | Verified (`idle`, `restart`) |
 | Completion once per packet, after the last Autopilot continuation | Verified (`autopilot`): `onAgentStop` fires per interaction, `session.idle` once |
-| `onPostToolUse` payload for the shell tool; the agent's own `gh pr comment` is suppressed | Verified (`writes`) |
+| A comment by the watching account is rated `low` and does not wake the session within the normal batch delay | Verified (`ownChanges`) |
 | Runtime killed while a packet is queued, then the session resumed | Verified (`restart`): the queued message was lost with the runtime, sent again once and delivered exactly once |
-| `onPostToolUse` payloads for GitHub MCP tools | Open, needs a real repository; extraction is unit-tested against the documented shapes |
 | Starting the daemon from an extension process under Protected Mode | Open, manual |
 | The same checks in the Copilot app | Open, manual |

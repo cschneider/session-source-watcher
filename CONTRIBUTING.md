@@ -69,20 +69,20 @@ as message delivery, hooks or session events.
 | `SSW_GITHUB_TOKEN` | Token for GitHub reads instead of `gh auth token` |
 | `SSW_GITHUB_API_BASE` | GitHub API base URL, for a fake API |
 | `SSW_DAEMON_COMMAND` | Command the extension runs to start the daemon, as a JSON array or a space-separated string |
-| `SSW_DEBUG_LOG` | File for a JSON Lines trace of the extension's hooks, sends and reports; it records tool arguments, so keep it off in normal use |
+| `SSW_DEBUG_LOG` | File for a JSON Lines trace of the extension's hooks, sends and reports; it records hook payloads, so keep it off in normal use |
 
 ## Live Copilot checks
 
 `npm run test:live` runs the Copilot extension in real Copilot sessions and
 checks delivery into an idle session, `clientTurnId` on enqueued messages,
-own-write suppression through `onPostToolUse`, completion in Autopilot and
-recovery after the runtime is killed. It runs real model turns, so it costs
+low importance for a comment by the watching account, completion in Autopilot
+and recovery after the runtime is killed. It runs real model turns, so it costs
 AI credits and takes about 20 minutes. It needs a signed-in Copilot CLI with
 extension support and the Copilot SDK, which is not a dependency:
 
 ```sh
 npm install --no-save @github/copilot-sdk
-npm run test:live                 # idle, writes, autopilot, restart
+npm run test:live                 # idle, ownChanges, autopilot, restart
 npm run test:live -- restart      # selected scenarios
 ```
 

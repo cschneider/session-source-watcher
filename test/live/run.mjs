@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const built = join(root, "dist/copilot-plugin/com.github.copilot/extensions/session-source-watcher");
 const PR = "https://github.com/octo/app/pull/7";
-const ALL = ["idle", "writes", "autopilot", "restart"];
+const ALL = ["idle", "ownChanges", "autopilot", "restart"];
 const selected = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 
 let sdk;
@@ -234,18 +234,19 @@ const scenarios = {
     );
   },
 
-  // The agent's own `gh pr comment` is reported from onPostToolUse and suppressed.
-  async writes() {
+  // A comment by the watching account reaches the session late, at low urgency, not right away.
+  async ownChanges() {
     const since = Date.now();
     await turn('Run this shell command exactly and reply "done": gh pr comment 7 --repo octo/app --body "Renamed as requested."');
-    const post = trace("onPostToolUse").filter((entry) => entry.writes?.length);
-    record("onPostToolUse payload yields the write", post.length >= 1, post[0] ? `tool=${post[0].toolName}, args=${JSON.stringify(post[0].toolArgs).slice(0, 120)}, writes=${JSON.stringify(post[0].writes)}` : `tools seen: ${trace("onPostToolUse").map((entry) => entry.toolName).join(",")}`);
     const comment = pr.comments.at(-1);
-    await waitFor("the echo to be read", () => query("SELECT 1 FROM items WHERE item_key = ?", `comment:${comment.id}`)[0], 120_000);
-    await sleep(70_000); // past the batch delay
-    const consumed = query("SELECT consumed_by FROM expected_writes WHERE item_key = ?", `comment:${comment.id}`)[0]?.consumed_by;
+    await waitFor("the comment to be read", () => query("SELECT 1 FROM items WHERE item_key = ?", `comment:${comment.id}`)[0], 120_000);
+    const urgency = query(
+      "SELECT e.urgency FROM events e JOIN observations o ON o.id = e.observation_id WHERE o.item_key = ?",
+      `comment:${comment.id}`,
+    )[0]?.urgency;
+    await sleep(70_000); // past the normal batch delay
     const packets = packetsSince(since);
-    record("own write suppressed", Boolean(consumed) && packets.length === 0, `expected write consumed=${Boolean(consumed)}, packets since=${packets.length}`);
+    record("own comment is low urgency and does not wake the session", urgency === "low" && packets.length === 0, `urgency=${urgency}, packets since=${packets.length}`);
   },
 
   // In Autopilot the runtime continues on its own; onAgentStop must fire once per packet.

@@ -29,7 +29,7 @@ flowchart LR
     subgraph H["AI harness: Copilot, OpenChamber, ..."]
         S[AI session]
         A["Harness adapter<br/>(pluggable)"]
-        S <-->|"watch tools,<br/>own writes"| A
+        S <-->|"watch tools"| A
     end
     UI[Watch list UI]
     W[Watcher service]
@@ -45,9 +45,9 @@ flowchart LR
 ```
 
 The harness adapter is the only part that knows the AI harness. It gives the
-agent its watch tools, reports the session's own writes, and turns the
-watcher's packets into messages in the right conversation. Supporting another
-harness means writing another adapter; see
+agent its watch tools and turns the watcher's packets into messages in the
+right conversation. Supporting another harness means writing another adapter;
+see
 [harness integrations](docs/integrations/README.md).
 
 ## Waiting costs no tokens

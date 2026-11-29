@@ -21,7 +21,6 @@ flowchart LR
         Canvas[Watch list canvas]
         Model -->|watch_* tools| Ext
         Ext -->|"session.send(...)"| Model
-        Ext -. hooks: tool results .-> Ext
         Canvas <--> Ext
     end
     D[Watcher daemon] <-->|authenticated IPC| Ext
@@ -42,7 +41,6 @@ closed.
 | Completion | `session.idle`, or an `abort` of the top-level agent, after consumption |
 | Teaching the agent when to watch | `hooks.onSessionStart` returning `additionalContext` |
 | Lifecycle | `hooks.onSessionStart` and `session.on(event)` for `user.message`, `abort` and `session.shutdown` |
-| Own-write reporting | `hooks.onPostToolUse`, for recognized mutating commands on watched resources |
 | User controls | A canvas created with `createCanvas`, shown as a side panel in the Copilot app |
 
 ## Packaging
@@ -95,12 +93,9 @@ session = await joinSession({
       parameters: { type: "object", properties: {} }, handler: forward("watch_list") },
     { name: "watch_ack", description: "Acknowledge exact events of a watcher message.",
       parameters: watchAckSchema, handler: forward("watch_ack") },
-    // watch_update, watch_pause, watch_resume, watch_remove, watch_pending, watch_expect
+    // watch_update, watch_pause, watch_resume, watch_remove, watch_pending
   ] },
   canvases: { definitions: [watchListCanvas] },
-  hooks: {
-    onPostToolUse: (input) => daemon.reportWrites(extractWatchedWrites(input)),
-  },
 });
 
 daemon.binding = await daemon.bind({ harness: "copilot", nativeSessionId: session.sessionId });
@@ -187,19 +182,14 @@ Because the daemon owns the state, closing Copilot loses nothing. When the
 conversation is resumed, the extension reconnects and the session receives one
 message summarizing everything that changed in the meantime.
 
-## Recognizing the session's own writes
+## The session's own changes
 
 When the agent comments on a pull request or pushes a commit, the next read
-would show that change. The adapter's `onPostToolUse` hook inspects completed
-tool calls (for example `gh pr comment`, `git push` or GitHub MCP tools) and
-extracts URLs, comment IDs and commit SHAs that belong to resources this
-session watches. Those identifiers go to the daemon as expected writes, and the
-matching observations are not sent back to the session.
-
-This is best-effort: a tool that returns no identifiers cannot be matched. In
-that case the agent calls `watch_expect`, or the change arrives as a normal
-message. Hook inputs are untrusted; the adapter only extracts identifiers that
-match watched resources, and never forwards tool output content.
+shows that change. The adapter does not inspect tool calls; the daemon rates
+changes made by the account it reads with as `low`, so they wait up to 30
+minutes or travel with the next more urgent change instead of waking the
+session at once. A comment that mentions `@copilot` keeps its urgency. See
+[importance and the identity rule](../design/watcher.md#importance-and-the-identity-rule).
 
 ## Watch list in the Copilot app
 
@@ -248,7 +238,7 @@ the preferred integration.
 
 `npm run test:live` checks this adapter in real Copilot sessions: admission
 in idle, busy and resumed sessions, `enqueue` and `immediate` delivery,
-completion in Autopilot, the shell tool's hook payload for own writes, and a
+completion in Autopilot, low urgency for the session's own comments, and a
 runtime restart without duplicate or lost packets. The results and the
 remaining manual checks are in the
 [verification checklist](../design/copilot-plugin.md#verification-checklist).
