@@ -28,7 +28,9 @@ describe("pushes", () => {
     ]);
     assert.deepEqual(pushCommands("git -C /r push -u origin +topic"), [{ dir: "/r", remote: "origin", src: "topic", dst: "topic" }]);
     assert.deepEqual(pushCommands("cd rel && git push origin a"), [{ remote: "origin", src: "a", dst: "a" }], "a relative cd is not trusted");
-    for (const skipped of ["git push", "git push origin", "git push -n origin a", "git push --delete origin a", "git push origin --tags"]) {
+    assert.deepEqual(pushCommands("git push -u origin HEAD"), [{ remote: "origin", src: "HEAD" }], "the current branch");
+    assert.deepEqual(pushCommands("git push"), [{ src: "HEAD" }], "the current branch to its push remote");
+    for (const skipped of ["git push -n", "git push -n origin a", "git push --delete origin a", "git push origin --tags"]) {
       assert.deepEqual(pushCommands(skipped), [], skipped);
     }
   });

@@ -131,7 +131,8 @@ try {
   g("remote", "add", "origin", "git@github.com:octo/app.git");
   g("-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "commit", "-q", "--allow-empty", "-m", "x");
   const pushed = g("rev-parse", "HEAD");
-  await call({ type: "postToolUse", args: { command: `cd ${repo} && git push -q origin HEAD:refs/heads/fix 2>&1 | tail -1` } });
+  g("checkout", "-q", "-b", "fix");
+  await call({ type: "postToolUse", args: { command: `cd ${repo} && git push -q -u origin HEAD 2>&1 | tail -1` } });
   let pending;
   for (let i = 0; i < 20; i++) {
     await sleep(100);

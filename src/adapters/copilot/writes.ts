@@ -103,17 +103,17 @@ function dedupe(writes: ObservedWrite[]): ObservedWrite[] {
 export interface PushCommand {
   /** Directory the push ran in: a preceding absolute `cd` or `git -C`, if any. */
   dir?: string;
-  /** Remote name or URL. */
-  remote: string;
+  /** Remote name or URL; absent when git chooses the current branch's push remote. */
+  remote?: string;
   /** Local ref that was pushed, such as HEAD or a branch. */
   src: string;
-  /** Destination branch. */
-  dst: string;
+  /** Destination branch; absent for the current branch (`git push`, `git push origin HEAD`). */
+  dst?: string;
 }
 
 /**
- * Pushes in a command that name a remote and a refspec. Dry runs, deletions and pushes without
- * an explicit refspec are skipped: what they wrote cannot be known reliably.
+ * Pushes in a command. A push without a refspec, or of HEAD, writes the current branch; it is
+ * resolved with git. Dry runs, deletions and bulk pushes are skipped.
  */
 export function pushCommands(command: string): PushCommand[] {
   const pushes: PushCommand[] = [];
@@ -137,13 +137,21 @@ export function pushCommands(command: string): PushCommand[] {
     if (rest.some((word) => /^(-n|--dry-run|-d|--delete|--mirror|--all|--tags)$/.test(word))) continue;
     const args = rest.filter((word) => !word.startsWith("-") && !/^\d?>/.test(word) && !word.startsWith("2>"));
     const [remote, ...specs] = args;
-    if (!remote || !specs.length) continue;
+    const where = { ...(segmentDir ? { dir: segmentDir } : {}), ...(remote ? { remote } : {}) };
+    if (!specs.length) {
+      pushes.push({ ...where, src: "HEAD" });
+      continue;
+    }
     for (const spec of specs) {
       const clean = spec.replace(/^\+/, "");
+      if (clean === "HEAD") {
+        pushes.push({ ...where, src: "HEAD" });
+        continue;
+      }
       const [src, dst] = clean.includes(":") ? [clean.slice(0, clean.lastIndexOf(":")), clean.slice(clean.lastIndexOf(":") + 1)] : [clean, clean];
       const branch = dst.replace(/^refs\/heads\//, "");
       if (!src || !branch || branch === "HEAD" || branch.startsWith("refs/")) continue;
-      pushes.push({ ...(segmentDir ? { dir: segmentDir } : {}), remote, src, dst: branch });
+      pushes.push({ ...where, src, dst: branch });
     }
   }
   return pushes;

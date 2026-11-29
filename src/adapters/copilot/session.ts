@@ -118,11 +118,21 @@ async function resolvePushes(command: string, resultText: string, cwd: string): 
   for (const push of pushCommands(command)) {
     const dir = push.dir ?? cwd;
     try {
-      const url = /[:/]/.test(push.remote) ? push.remote : await git(dir, ["remote", "get-url", "--push", push.remote]);
+      // The current branch, for pushes that name no destination; detached HEAD names none.
+      const current = push.dst ? undefined : await git(dir, ["symbolic-ref", "--short", "HEAD"]);
+      const branch = push.dst ?? current!;
+      const remote =
+        push.remote ||
+        (await git(dir, ["config", `branch.${branch}.pushRemote`]).catch(() => "")) ||
+        (await git(dir, ["config", "remote.pushDefault"]).catch(() => "")) ||
+        (await git(dir, ["config", `branch.${branch}.remote`]).catch(() => "")) ||
+        "origin";
+      const url = /[:/]/.test(remote) ? remote : await git(dir, ["remote", "get-url", "--push", remote]);
       const repo = remoteRepo(url);
       if (!repo) continue;
       const sha = await git(dir, ["rev-parse", "--verify", `${push.src}^{commit}`]);
-      writes.push(...pushWrites(repo, push.dst, sha, watched));
+      // Exact commit matching keeps a wrong guess of the destination harmless: it matches nothing.
+      writes.push(...pushWrites(repo, branch, sha, watched));
     } catch (error) {
       debug("resolvePushes", { push, error: error instanceof Error ? error.message : String(error) });
     }
