@@ -327,6 +327,8 @@ describe("daemon", () => {
     const cli = await user(h.paths);
     try {
       await cli.request("watch.remove", { session: adapter.bindingId, watch: watch.label });
+      // The tombstone may be written a moment before the removal is recorded.
+      h.daemon.store.run("UPDATE tombstones SET removed_at = removed_at - 1");
       let list = await cli.request<{ watches: WatchView[]; removed: Array<{ undoable: boolean; watch?: string; url: string }> }>("watch.list", { session: adapter.bindingId });
       assert.equal(list.watches.length, 0);
       assert.equal(list.removed[0]?.undoable, true);
@@ -338,6 +340,10 @@ describe("daemon", () => {
       assert.equal(list.removed.length, 0, "the removal no longer blocks the agent");
       const pending = await adapter.request<PendingView>("watch.pending");
       assert.equal(pending.events.length, 1, "the unsent change is back");
+      h.clock.advance(61_000);
+      await h.daemon.deliver();
+      await flush();
+      assert.match(adapter.last().text, /change/, "and it is delivered, not discarded");
 
       await cli.request("watch.remove", { session: adapter.bindingId, watch: watch.label });
       h.clock.advance(61_000);
@@ -345,6 +351,27 @@ describe("daemon", () => {
     } finally {
       cli.close();
     }
+  });
+
+  it("keeps a deferral and offers Undo only to the actor that removed a watch", async () => {
+    const watch = await addWatch(undefined, { policy: { urgency: { comments: "batched" } } });
+    await cycle();
+    h.source.items = [h.source.comment("1", "later")];
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    const later = h.clock.now() + 3_600_000;
+    h.daemon.store.run("UPDATE events SET state = 'deferred', defer_until = ?", later);
+    await adapter.request("watch.remove", { watch: watch.label });
+    const cli = await user(h.paths);
+    try {
+      const list = await cli.request<{ removed: Array<{ undoable: boolean }> }>("watch.list", { session: adapter.bindingId });
+      assert.equal(list.removed[0]?.undoable, false, "the user cannot undo the agent's removal");
+    } finally {
+      cli.close();
+    }
+    await adapter.request("watch.restore", { watch: watch.label });
+    const state = h.daemon.store.get<{ state: string }>("SELECT state FROM events")!.state;
+    assert.equal(state, "deferred");
   });
 
   it("refuses an adapter acting with user authority", async () => {
