@@ -50,10 +50,12 @@ npx tsc -p tsconfig.test.json
 node --disable-warning=ExperimentalWarning --test --test-name-pattern="PacketTracker" ".test-build/test/**/*.test.js"
 ```
 
-There is no CI. Before opening a pull request, run `npm run typecheck`,
-`npm test` and, for changes to the Copilot adapter, packaging or delivery,
-`npm run test:e2e`. Run `npm run test:live` when a change depends on Copilot
-runtime behavior, such as message delivery, hooks or session events.
+CI (`.github/workflows/ci.yml`) runs `npm ci`, `typecheck`, `test`,
+`test:e2e` and `build` on Linux and macOS with Node.js 22 and 24 for every
+pull request and every push to `main`. It needs no secrets and never runs
+`test:live`. Run the same commands locally before pushing, and run
+`npm run test:live` when a change depends on Copilot runtime behavior, such
+as message delivery, hooks or session events.
 
 ### Development overrides
 
