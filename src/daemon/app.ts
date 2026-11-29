@@ -480,9 +480,10 @@ export class App {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
       // Kept for undo: the state and the unsent events the removal discards.
-      const unsent = this.store
-        .all<{ id: string }>("SELECT id FROM events WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL LIMIT 500", subscription.id)
-        .map((row) => row.id);
+      const unsent = this.store.all<{ id: string; state: string }>(
+        "SELECT id, state FROM events WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL LIMIT 500",
+        subscription.id,
+      );
       this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
       this.invalidateUnsent(subscription.id);
       this.store.run(
@@ -525,13 +526,27 @@ export class App {
       if (!removal || removal.at < now - RESTORE_WINDOW_MS || removal.actor !== name) {
         throw refuse(`The removal of ${watchLabel(subscription.id)} can no longer be undone.`, ERR.refused);
       }
-      const detail = json<{ previous?: string; unsent?: string[] }>(removal.detail_json, {});
+      const detail = json<{ previous?: string; unsent?: Array<{ id: string; state: string } | string> }>(removal.detail_json, {});
       const previous = ["active", "paused", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
       this.store.run("UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?", previous, subscription.id);
-      for (const id of detail.unsent ?? []) {
-        this.store.run("UPDATE events SET state = 'pending' WHERE id = ? AND subscription_id = ? AND state = 'invalidated'", id, subscription.id);
+      const generation = this.store.get<{ generation: number }>("SELECT generation FROM subscriptions WHERE id = ?", subscription.id)!.generation;
+      // Restored events take the watch's new generation, or delivery would discard them, and keep
+      // a deferral that has not expired yet.
+      for (const entry of detail.unsent ?? []) {
+        const { id, state } = typeof entry === "string" ? { id: entry, state: "pending" } : entry;
+        this.store.run(
+          `UPDATE events SET generation = ?,
+             state = CASE WHEN ? = 'deferred' AND defer_until IS NOT NULL AND defer_until > ? THEN 'deferred' ELSE 'pending' END
+           WHERE id = ? AND subscription_id = ? AND state = 'invalidated'`,
+          generation,
+          state,
+          now,
+          id,
+          subscription.id,
+        );
       }
-      this.store.run("DELETE FROM tombstones WHERE binding_id = ? AND group_id = ? AND removed_at >= ?", binding.id, subscription.group_id, removal.at);
+      // The watch is removed only once at a time, so the tombstone belongs to this removal.
+      this.store.run("DELETE FROM tombstones WHERE binding_id = ? AND group_id = ?", binding.id, subscription.group_id);
       this.refreshCadence(subscription.group_id);
       this.audit(actor, "watch.restore", subscription.id, { state: previous });
       return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
@@ -588,14 +603,16 @@ export class App {
     session?: string,
   ): { watches: WatchView[]; removed: Array<{ source: string; url: string; removedBy: string; removedAt: string | null; watch?: string; undoable: boolean }> } {
     const binding = this.resolveBinding(actor, session);
+    const actorName = actor.role === "user" ? "user" : `agent:${actor.bindingId}`;
     const watches = this.store
       .all<SubscriptionRow>("SELECT * FROM subscriptions WHERE binding_id = ? AND state <> 'removed' ORDER BY created_at", binding.id)
       .map((row) => this.view(row));
     const removed = this.store
-      .all<{ source_key: string; source_url: string; removed_by: string; removed_at: number; watch: string | null }>(
-        `SELECT g.source_key, g.source_url, t.removed_by, t.removed_at,
-           (SELECT s.id FROM subscriptions s WHERE s.binding_id = t.binding_id AND s.group_id = t.group_id AND s.state = 'removed' ORDER BY s.id DESC LIMIT 1) AS watch
+      .all<{ source_key: string; source_url: string; removed_by: string; removed_at: number; watch: string | null; removal_actor: string | null }>(
+        `SELECT g.source_key, g.source_url, t.removed_by, t.removed_at, w.id AS watch,
+           (SELECT a.actor FROM audit a WHERE a.subscription_id = w.id AND a.action = 'watch.remove' ORDER BY a.at DESC, a.id DESC LIMIT 1) AS removal_actor
          FROM tombstones t JOIN collection_groups g ON g.id = t.group_id
+         LEFT JOIN subscriptions w ON w.id = (SELECT s.id FROM subscriptions s WHERE s.binding_id = t.binding_id AND s.group_id = t.group_id AND s.state = 'removed' ORDER BY s.id DESC LIMIT 1)
          WHERE t.binding_id = ? ORDER BY t.removed_at DESC LIMIT 20`,
         binding.id,
       )
@@ -605,7 +622,8 @@ export class App {
         removedBy: row.removed_by,
         removedAt: iso(row.removed_at),
         ...(row.watch ? { watch: row.watch } : {}),
-        undoable: !!row.watch && row.removed_at >= this.clock.now() - RESTORE_WINDOW_MS,
+        // Only the kind of actor asking may undo its own removal.
+        undoable: !!row.watch && row.removed_at >= this.clock.now() - RESTORE_WINDOW_MS && row.removal_actor === actorName,
       }));
     return { watches, removed };
   }

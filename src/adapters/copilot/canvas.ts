@@ -100,19 +100,26 @@ function iconButton(action, target, title) {
 }
 // Removal takes effect at once; the bar at the bottom offers Undo for a few seconds.
 let undoTimer;
+// Shows an error after the list reloads, which otherwise clears it.
+async function loadShowing(error) {
+  await load();
+  if (error) document.getElementById("error").textContent = error;
+}
 async function removeWatches(ids) {
   const done = [];
+  let error = "";
   try { for (const id of ids) { await call("/api/action", { action: "remove", target: id }); done.push(id); } }
-  catch (e) { document.getElementById("error").textContent = e.message; }
-  await load();
+  catch (e) { error = e.message; }
+  await loadShowing(error);
   if (!done.length) return;
   const bar = document.getElementById("toast"); bar.replaceChildren();
   bar.append(el("span", done.length === 1 ? "Watch removed." : done.length + " watches removed."));
   const undo = el("button", "Undo", "link");
   undo.onclick = async () => {
     clearTimeout(undoTimer); bar.hidden = true;
-    try { for (const id of done) await call("/api/action", { action: "restore", target: id }); } catch (e) { document.getElementById("error").textContent = e.message; }
-    await load();
+    let error = "";
+    try { for (const id of done) await call("/api/action", { action: "restore", target: id }); } catch (e) { error = e.message; }
+    await loadShowing(error);
   };
   bar.append(undo); bar.hidden = false;
   clearTimeout(undoTimer); undoTimer = setTimeout(() => { bar.hidden = true; }, 8000);
@@ -170,7 +177,7 @@ function removedRow(r) {
   row.append(el("span", " · " + who + (r.removedAt ? " " + ago(r.removedAt) : "") + (r.removedBy === "user" ? " · the agent won't add it again" : ""), "meta inline"));
   if (r.undoable && r.watch) {
     const undo = el("button", "Undo", "link");
-    undo.onclick = async () => { try { await call("/api/action", { action: "restore", target: r.watch }); } catch (e) { document.getElementById("error").textContent = e.message; } await load(); };
+    undo.onclick = async () => { let error = ""; try { await call("/api/action", { action: "restore", target: r.watch }); } catch (e) { error = e.message; } await loadShowing(error); };
     row.append(undo);
   }
   return row;
