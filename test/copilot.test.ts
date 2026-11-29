@@ -18,6 +18,8 @@ describe("extractWrites", () => {
   it("recognizes gh called through a wrapper that ends its own options with --", () => {
     assert.equal(unwrapGh("python3 helper.py gh --repo-dir . -- api repos/o/r/pulls/7/comments/1/replies -f body=x"), "python3 helper.py gh api repos/o/r/pulls/7/comments/1/replies -f body=x");
     assert.equal(unwrapGh("gh pr view 7"), "gh pr view 7", "plain gh is unchanged");
+    assert.equal(unwrapGh(`helper gh --repo-dir "/tmp/my worktree" -- pr comment 7`), "helper gh pr comment 7", "a quoted value with spaces");
+    assert.equal(unwrapGh(`helper gh --repo-dir='/tmp/my worktree' -- api x`), "helper gh api x", "single quotes with =");
     const reply = extractWrites(
       "bash",
       { command: "python3 helper.py gh --repo github.com/octo/app -- api repos/octo/app/pulls/7/comments/1/replies -f body=done --jq .html_url" },

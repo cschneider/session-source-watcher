@@ -49,7 +49,8 @@ export function commandOf(args: unknown): string {
  * `gh api ...`: a wrapper's own options end with `--` before the gh arguments.
  */
 export function unwrapGh(command: string): string {
-  return command.replace(/\bgh(?:\s+--?[\w-]+(?:[= ](?!-)[^\s;&|]+)?)*\s+--\s+/g, "gh ");
+  // Option values may be quoted and contain spaces, e.g. --repo-dir "/tmp/my worktree".
+  return command.replace(/\bgh(?:\s+--?[\w-]+(?:[= ](?!-)(?:"[^"]*"|'[^']*'|[^\s;&|"']+))?)*\s+--\s+/g, "gh ");
 }
 
 function isMutatingGh(command: string): boolean {
