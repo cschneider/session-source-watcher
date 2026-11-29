@@ -190,7 +190,7 @@ async function doctor(): Promise<void> {
     const required = host !== "github.com" || !!login;
     if (ok) check("GitHub CLI credentials", true, `gh auth token works for ${who}`);
     else if (required) healthy &&= check("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host}"`);
-    else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests)`);
+    else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests and issues)`);
   }
   if (status) {
     check("Daemon", true, `${status.watches} active watches, ${status.sessions} connected sessions`);

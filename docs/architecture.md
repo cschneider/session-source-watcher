@@ -1,7 +1,7 @@
 # Session source watcher architecture
 
-**Status:** The first release implements the core, the daemon, the GitHub
-pull-request source and the Copilot adapter as designed in
+**Status:** The implementation includes the core, the daemon, the GitHub
+pull-request and issue sources and the Copilot adapter as designed in
 [watcher.md](design/watcher.md) and [copilot-plugin.md](design/copilot-plugin.md);
 the rest of this document is the target architecture. The conversation-facing
 contract is described in [session interaction](session-interaction.md).

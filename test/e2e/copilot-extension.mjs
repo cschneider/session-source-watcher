@@ -59,6 +59,7 @@ process.on("message", async (command) => {
 );
 
 const sha = "b".repeat(40);
+let issueComments = [];
 const github = createServer((req, res) => {
   const path = new URL(req.url, "http://x").pathname;
   const send = (body) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -66,6 +67,10 @@ const github = createServer((req, res) => {
   if (path === "/repos/octo/app/pulls/7") {
     return send({ state: "open", merged: false, draft: false, title: "Fix", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/pull/7", head: { sha, ref: "fix", repo: { full_name: "octo/app" } }, base: { ref: "main" } });
   }
+  if (path === "/repos/octo/app/issues/8") {
+    return send({ number: 8, state: "open", state_reason: null, title: "Issue", body: "Details", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/issues/8", user: { login: "reporter" }, labels: [], assignees: [], milestone: null });
+  }
+  if (path === "/repos/octo/app/issues/8/comments") return send(issueComments);
   if (path.endsWith("/check-runs")) return send({ check_runs: [] });
   if (path.endsWith("/status")) return send({ statuses: [] });
   return send([]);
@@ -124,6 +129,16 @@ try {
   }
   assert.match(listed.textResultForLlm, /coverage complete/, "daemon read the pull request");
 
+  const issue = await call({ type: "tool", name: "watch_add", args: { source: "https://github.com/octo/app/issues/8", reason: "waiting for a reply", changes: ["state", "comments", "activity"] } });
+  assert.equal(issue.resultType, "success", issue.textResultForLlm);
+  assert.match(issue.textResultForLlm, /^Watching .*octo\/app#8/, "issue URL resolves in the packaged daemon");
+  for (let i = 0; i < 20; i++) {
+    await sleep(250);
+    listed = await call({ type: "tool", name: "watch_list", args: {} });
+    if (/octo\/app#8.*coverage complete/.test(listed.textResultForLlm)) break;
+  }
+  assert.match(listed.textResultForLlm, /octo\/app#8.*coverage complete/, "daemon read the issue");
+
   const bad = await call({ type: "tool", name: "watch_add", args: { source: "https://example.com/nope", reason: "x" } });
   assert.equal(bad.resultType, "failure");
 
@@ -140,10 +155,15 @@ try {
   const token = new URL(canvas.url).searchParams.get("t");
   const stateResponse = await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } });
   const view = await stateResponse.json();
-  assert.equal(view.watches.length, 1);
+  assert.equal(view.watches.length, 2);
   assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
   assert.match(html, /\.row:hover \.ibtn\.remove/, "remove shows on hover");
   assert.match(html, /function removeDoneButton/, "finished watches can be removed together");
+  issueComments = [{
+    id: 21, user: { login: "reviewer" }, body: "Here is the requested detail.",
+    created_at: "2027-01-04T09:01:00Z", updated_at: "2027-01-04T09:01:00Z",
+    html_url: "https://github.com/octo/app/issues/8#issuecomment-21",
+  }];
   const refreshed = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",
     headers: { "x-token": token, "content-type": "application/json", origin: new URL(canvas.url).origin },
@@ -151,6 +171,14 @@ try {
   });
   assert.equal(refreshed.status, 200, "the refresh button reaches the daemon");
   assert.equal(typeof (await refreshed.json()).refreshed, "number");
+  let pending;
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    pending = await call({ type: "tool", name: "watch_pending", args: {} });
+    if (/reviewer/.test(pending.textResultForLlm)) break;
+  }
+  assert.match(pending.textResultForLlm, /reviewer/, "new issue comment reaches the pending queue");
+  assert.match(pending.textResultForLlm, /issuecomment-21/, "the queued comment links to the evidence");
   const forged = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",
     headers: { "x-token": token, "content-type": "application/json", origin: "http://evil.example" },

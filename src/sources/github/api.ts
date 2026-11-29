@@ -119,16 +119,37 @@ export class GitHubApi {
     options: { etag?: string | undefined; signal: AbortSignal; scope?: string },
   ): Promise<GitHubResponse<T>> {
     const url = path.startsWith("http") ? path : `${apiBaseFor(host, this.options.apiBase)}${path}`;
+    return this.request<T>(host, url, options, undefined, scopeOf(path.startsWith("http") ? new URL(path).pathname : path));
+  }
+
+  async graphql<T>(host: string, query: string, variables: Record<string, unknown>, options: { signal: AbortSignal; scope?: string }): Promise<T> {
+    const base = apiBaseFor(host, this.options.apiBase);
+    const url = base.endsWith("/api/v3") ? `${base.slice(0, -3)}graphql` : `${base}/graphql`;
+    const response = await this.request<{ data?: T; errors?: Array<{ message?: string }> }>(host, url, options, { query, variables });
+    if (response.body?.errors?.length || !response.body?.data) {
+      throw new GitHubError("server", `GitHub GraphQL: ${response.body?.errors?.map((error) => error.message ?? "unknown error").join("; ") || "missing data"}`);
+    }
+    return response.body.data;
+  }
+
+  private async request<T>(
+    host: string,
+    url: string,
+    options: { etag?: string | undefined; signal: AbortSignal; scope?: string },
+    body?: { query: string; variables: Record<string, unknown> },
+    inferredScope?: string,
+  ): Promise<GitHubResponse<T>> {
     const headers: Record<string, string> = {
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
       "user-agent": "session-source-watcher",
-      authorization: `Bearer ${await this.tokenFor(host, options.scope ?? scopeOf(path.startsWith("http") ? new URL(path).pathname : path))}`,
+      authorization: `Bearer ${await this.tokenFor(host, options.scope ?? inferredScope)}`,
     };
     if (options.etag) headers["if-none-match"] = options.etag;
+    if (body) headers["content-type"] = "application/json";
     let response: Response;
     try {
-      response = await this.fetchImpl(url, { headers, signal: options.signal });
+      response = await this.fetchImpl(url, { headers, signal: options.signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
     } catch (error) {
       throw new GitHubError("network", error instanceof Error ? error.message : String(error));
     }

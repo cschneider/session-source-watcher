@@ -13,7 +13,7 @@ const watchArg = { type: "string", description: "Watch label such as w-1a2b3c, o
 const revisionArg = { type: "integer", description: "Revision from watch_list; a stale revision is refused" };
 const changesArg = {
   type: "array",
-  items: { type: "string", enum: ["state", "commits", "reviews", "comments", "checks"] },
+  items: { type: "string", enum: ["state", "commits", "reviews", "comments", "checks", "activity"] },
   description: "Change categories to report; defaults to all",
 };
 
@@ -32,14 +32,14 @@ export const TOOLS: readonly ToolSpec[] = [
     parameters: {
       type: "object",
       properties: {
-        source: { type: "string", description: "URL of the resource, e.g. https://github.com/owner/repo/pull/42" },
+        source: { type: "string", description: "GitHub pull request or issue URL, e.g. https://github.com/owner/repo/issues/42" },
         changes: changesArg,
         reason: { type: "string", description: "Why you are watching, shown to the user" },
-        baseline: { type: "string", enum: ["current", "assess"], description: "assess: also report existing content once" },
+        baseline: { type: "string", enum: ["current", "assess"], description: "assess: report collected existing content once; large GitHub issue histories may be omitted" },
         policy: {
           type: "object",
           properties: {
-            until: { type: "array", items: { type: "string" }, description: "Terminal states that end the watch; default merged, closed" },
+            until: { type: "array", items: { type: "string" }, description: "Terminal states that end the watch; defaults depend on the source" },
             expiresAt: { type: "string", description: "ISO time when the watch ends; default and maximum apply" },
           },
         },
