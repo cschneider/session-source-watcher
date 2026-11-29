@@ -271,7 +271,10 @@ change needs the user, and the user's choice persists across refreshes. Rows are
 grouped by whose turn it is: **Needs action** (the source's status is the
 session's turn, a change needs the user, or the source is blocked), **Waiting
 on others** and **Done** (finished sources and completed or expired watches).
-The header shows the status label in its tone and the status summary below. The suggestion is made once
+The header shows the status label in its tone and the status summary below. Pause, resume and
+remove are icon buttons at the end of the header; remove needs a second click
+within a few seconds, because the agent cannot re-add a watch the user removed.
+Passive changes are not listed; the status summary covers them. The suggestion is made once
 per extension process and not after the user opened or closed the panel.
 
 Canvases are an experimental SDK surface. The extension registers one through

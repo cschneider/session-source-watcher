@@ -22,8 +22,8 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 @media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
 h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-you{color:#9a6700;opacity:1}
 @media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
-.fyi{margin-top:6px}.fyi .change{opacity:.75}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
+.actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
 .err{color:#cf222e}</style></head>
 <body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div>
 <script>
@@ -43,6 +43,35 @@ function link(text, href) {
   const a = el("a", text);
   a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
   return a;
+}
+// Small icon buttons in a row header; clicks never fold or unfold the row.
+const ACTION_ICONS = {
+  pause: [["path", "M5.5 3.5v9M10.5 3.5v9"]],
+  resume: [["path", "M5 3.5l7 4.5-7 4.5z"]],
+  remove: [["path", "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"]],
+};
+// A remove click arms the button for a few seconds; a second click removes.
+const armed = new Map();
+function iconButton(action, target, title) {
+  const b = el("button", undefined, "ibtn");
+  const isArmed = action === "remove" && (armed.get(target) ?? 0) > Date.now();
+  b.title = isArmed ? "Click again to remove; the agent cannot re-add it" : title;
+  if (isArmed) b.append(el("span", "Remove?"));
+  else {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+    for (const [tag, d] of ACTION_ICONS[action]) { const p = document.createElementNS(ns, tag); p.setAttribute("d", d); svg.append(p); }
+    b.append(svg);
+  }
+  b.setAttribute("aria-label", b.title);
+  b.onclick = async (event) => {
+    event.preventDefault(); event.stopPropagation();
+    if (action === "remove" && !isArmed) { armed.set(target, Date.now() + 4000); await load(); setTimeout(load, 4100); return; }
+    armed.delete(target);
+    try { await call("/api/action", { action, target }); await load(); } catch (e) { document.getElementById("error").textContent = e.message; }
+  };
+  return b;
 }
 function button(label, action, target) {
   const b = el("button", label);
@@ -106,25 +135,20 @@ async function load() {
       const head = el("summary");
       head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.source.key, watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
-      // Passive changes, such as passing checks, never wake the session; they are not counted.
+      // Passive changes, such as passing checks, never wake the session; the status summarizes them.
       const active = events.filter((ev) => ev.urgency !== "passive");
-      const passive = events.filter((ev) => ev.urgency === "passive");
       if (active.length) head.append(el("span", " " + active.length + " pending", active.some(needsYou) ? "badge attn" : "badge"));
+      const actions = el("span", undefined, "actions");
+      if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
+      if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
+      actions.append(iconButton("remove", watch.id, "Remove this watch"));
+      head.append(actions);
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
-      if (watch.state === "active") row.append(button("Pause", "pause", watch.id));
-      if (watch.state === "paused") row.append(button("Resume", "resume", watch.id));
-      row.append(button("Remove", "remove", watch.id));
       for (const ev of active) row.append(changeRow(ev));
       if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
-      if (passive.length) {
-        const fyi = el("details", undefined, "fyi");
-        fyi.append(el("summary", passive.length + " informational, not sent to the session", "meta"));
-        for (const ev of passive) fyi.append(changeRow(ev));
-        row.append(fyi);
-      }
       groups[groupOf(watch, events)].push(row);
     }
     for (const [key, title] of [["you", "Needs action"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
@@ -133,7 +157,7 @@ async function load() {
       w.append(...groups[key]);
     }
     // Changes of watches no longer listed, such as removed ones, stay visible.
-    const orphans = [...byWatch.values()].flat();
+    const orphans = [...byWatch.values()].flat().filter((ev) => ev.urgency !== "passive");
     if (orphans.length) {
       const row = el("details", undefined, "row");
       row.open = expanded.get("") ?? true;

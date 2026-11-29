@@ -326,7 +326,7 @@ urgency from the subscription policy:
 | --- | --- |
 | `immediate` | Sent as a message to the session right away, starting a turn |
 | `batched` | Collected for a digest window, then sent as one message |
-| `passive` | Recorded and visible in the UI and `watch_pending`, never wakes the session |
+| `passive` | Recorded and visible in `watch_pending` for a day, never wakes the session; the source status summarizes it |
 
 ## Delivery
 

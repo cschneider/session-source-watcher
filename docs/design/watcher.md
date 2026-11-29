@@ -530,7 +530,8 @@ stateDiagram-v2
   `immediate` event is due at once. `batched` events are due 60 seconds after
   the first of them, at 20 events, or at most 10 minutes after the first,
   whichever comes first. `passive` events are never sent; they appear in
-  `watch.pending` and the UI.
+  `watch.pending` and expire after a day. The watch list does not show them,
+  because the source status summarizes them.
 - **Preconditions.** The binding is `connected` with a message-tier adapter
   and has no open packet. Disconnected and archived bindings keep their
   events pending.
