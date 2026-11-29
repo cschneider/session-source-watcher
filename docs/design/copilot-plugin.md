@@ -145,6 +145,10 @@ collision prevents the extension from loading, which `ssw doctor` reports.
 2. On resume, the current watches of this session in one line each.
 
 This keeps watching automatic without a tool call to discover the rules.
+A session that started before the extension was enabled or loaded never
+receives this context, so the `watch_add` description itself states when to
+watch: right after opening or updating a pull request, starting a build or
+asking someone a question, unless the user said not to.
 
 ## Delivering a change
 
