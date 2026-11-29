@@ -260,7 +260,7 @@ type UnitResult =
   | { outcome: "unchanged" }                     // e.g. 304; no items, nothing missing
   | { outcome: "full"; items: ObservedItem[] }   // complete current set
   | { outcome: "delta"; items: ObservedItem[]; cursor: string }
-  | { outcome: "partial"; items: ObservedItem[]; resume: unknown }
+  | { outcome: "partial"; items: ObservedItem[]; cursor?: string } // cursor only sets a first watermark
   | { outcome: "failed"; error: string };
 
 interface ObservedItem {
@@ -284,11 +284,13 @@ provider:
 | `full` or `delta`, fingerprint differs from `items` | `updated`, item revision incremented, previous fields kept |
 | `full`, known item absent | `missing_count` incremented; `removed` after two consecutive `full` reads without it |
 | `delta` | Only listed items are compared; absence means nothing |
-| `partial` | Listed items are compared; the unit keeps a gap and its resume state; its watermark does not move |
+| `partial` | Listed items are compared; the unit keeps a gap; its watermark does not move |
 | `failed` | A gap is opened; nothing else changes |
 | `terminal` reached | `transition` on the source's state item |
 
 Deletion is therefore only ever inferred from complete full snapshots.
+[Writing adapters](../adapter-guide.md) collects the rules for building a
+reliable source adapter.
 Sources whose delta endpoints cannot report deletions schedule a periodic
 `full` read of the same unit.
 

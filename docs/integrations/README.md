@@ -6,6 +6,8 @@ The watcher core knows nothing about any particular AI harness. Each harness
 gets a small, separately packaged **adapter** that runs inside the harness and
 talks to the watcher daemon over its authenticated local IPC. Adding a harness
 means writing an adapter; the daemon, store and source adapters do not change.
+Read [Writing adapters](../adapter-guide.md) first; it lists the harness
+behaviors that earlier adapters got wrong.
 
 | Harness | Page | Delivery tier |
 | --- | --- | --- |
