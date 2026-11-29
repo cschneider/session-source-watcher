@@ -586,8 +586,10 @@ export class App {
 
   ack(actor: Actor & { role: "agent" }, params: AckParams): { assessed: number; packetClosed: boolean } {
     const now = this.clock.now();
-    const packet = this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ? AND binding_id = ?", params.packet, actor.bindingId);
-    if (!packet) throw refuse(`No watcher message ${params.packet} in this session.`, ERR.notFound);
+    const packet = params.packet
+      ? this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ? AND binding_id = ?", params.packet, actor.bindingId)
+      : undefined;
+    if (params.packet && !packet) throw refuse(`No watcher message ${params.packet} in this session.`, ERR.notFound);
     let deferUntil: number | undefined;
     if (params.outcome === "deferred") {
       deferUntil = toMs(params.deferUntil);
@@ -595,17 +597,32 @@ export class App {
       if (deferUntil > now + MAX_DEFER_MS) throw refuse("deferUntil may be at most seven days ahead.", ERR.params);
     }
     const result = this.store.tx(() => {
-      const candidates = this.store.all<EventRow>("SELECT * FROM events WHERE packet_id = ?", packet.id);
+      const candidates = packet ? this.store.all<EventRow>("SELECT * FROM events WHERE packet_id = ?", packet.id) : [];
       const wanted = params.events ? new Set(params.events) : undefined;
       if (wanted) {
+        // Deferred events belong to no message until they are resent; they can be assessed early by ID.
         const known = new Set(candidates.map((event) => event.id));
+        for (const id of wanted) {
+          if (known.has(id)) continue;
+          const deferred = this.store.get<EventRow>(
+            "SELECT e.* FROM events e JOIN subscriptions s ON s.id = e.subscription_id WHERE e.id = ? AND s.binding_id = ? AND e.state = 'deferred'",
+            id,
+            actor.bindingId,
+          );
+          if (deferred) {
+            candidates.push(deferred);
+            known.add(id);
+          }
+        }
         const foreign = [...wanted].filter((id) => !known.has(id));
-        if (foreign.length) throw refuse(`Events not in message ${packet.id}: ${foreign.join(", ")}`, ERR.params);
+        if (foreign.length) {
+          throw refuse(packet ? `Events not in message ${packet.id} and not deferred: ${foreign.join(", ")}` : `No deferred events ${foreign.join(", ")} in this session.`, ERR.params);
+        }
       }
       let assessed = 0;
       for (const event of candidates) {
         if (wanted && !wanted.has(event.id)) continue;
-        if (!["queued", "delivered", "unacknowledged"].includes(event.state)) continue;
+        if (!["queued", "delivered", "unacknowledged", "deferred"].includes(event.state)) continue;
         const state = params.outcome === "handled" || params.outcome === "dismissed" ? "acknowledged" : params.outcome;
         this.store.run(
           "UPDATE events SET state = ?, defer_until = ?, packet_id = CASE WHEN ? = 'deferred' THEN NULL ELSE packet_id END WHERE id = ?",
@@ -618,7 +635,7 @@ export class App {
           "INSERT INTO assessments (id, event_id, packet_id, outcome, defer_until, actor, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           ulid(now),
           event.id,
-          packet.id,
+          packet?.id ?? null,
           params.outcome,
           deferUntil,
           `agent:${actor.bindingId}`,
@@ -627,6 +644,7 @@ export class App {
         );
         assessed++;
       }
+      if (!packet) return { assessed, packetClosed: false };
       const open = this.store.get<{ n: number }>(
         "SELECT count(*) AS n FROM events WHERE packet_id = ? AND state IN ('queued', 'delivered')",
         packet.id,

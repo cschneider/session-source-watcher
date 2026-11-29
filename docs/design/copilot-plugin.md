@@ -126,7 +126,9 @@ collision prevents the extension from loading, which `ssw doctor` reports.
 - The binding comes from the extension's connection, never from arguments.
   `invocation.sessionId` must equal the bound session ID; a mismatch fails the
   call.
-- `watch_ack` requires `deferUntil` for the `deferred` outcome.
+- `watch_ack` requires `deferUntil` for the `deferred` outcome. Deferred events belong to no message until
+  they are resent; listing their IDs assesses them early, with or without
+  `packet`.
 - Handlers return `{ textResultForLlm, resultType }`. Validation and daemon
   errors return `resultType: "failure"` with a short explanation, because a
   thrown error reaches the model only as a generic failure.

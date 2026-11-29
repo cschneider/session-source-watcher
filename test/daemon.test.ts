@@ -68,6 +68,29 @@ describe("daemon", () => {
     assert.equal(pending.events.length, 0);
   });
 
+  it("assesses deferred events early by ID, with or without their original packet", async () => {
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "first"), h.source.comment("2", "second")];
+    h.clock.advance(61_000);
+    await cycle();
+    const packet = adapter.last().packet;
+    const ids = (await adapter.request<PendingView>("watch.pending")).events.map((event) => event.id);
+    assert.equal(ids.length, 2);
+    const later = new Date(h.clock.now() + 3_600_000).toISOString();
+    await adapter.request("watch.ack", { packet, outcome: "deferred", deferUntil: later });
+    await assert.rejects(adapter.request("watch.ack", { events: ["01ZZZZZZZZZZZZZZZZZZZZZZZZ"], outcome: "handled" }), /No deferred events/);
+
+    const withPacket = await adapter.request<{ assessed: number }>("watch.ack", { packet, events: [ids[0]], outcome: "handled" });
+    assert.equal(withPacket.assessed, 1, "the original packet is accepted");
+    const withoutPacket = await adapter.request<{ assessed: number }>("watch.ack", { events: [ids[1]], outcome: "dismissed" });
+    assert.equal(withoutPacket.assessed, 1);
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0);
+    h.clock.advance(3_700_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 1, "assessed events are not resent");
+  });
+
   it("keeps one outstanding packet per session", async () => {
     await addWatch();
     await cycle();

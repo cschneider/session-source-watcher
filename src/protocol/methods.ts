@@ -63,13 +63,16 @@ export const watchUpdateParams = watchRef.extend({
   reason: z.string().max(200).optional(),
 });
 
-export const ackParams = z.object({
-  packet: id,
-  events: z.array(id).max(200).optional(),
-  outcome: z.enum(["handled", "dismissed", "deferred", "escalated"]),
-  deferUntil: timestamp.optional(),
-  note: z.string().max(500).optional(),
-});
+export const ackParams = z
+  .object({
+    /** The message the events arrived in; optional for deferred events, which belong to none until resent. */
+    packet: id.optional(),
+    events: z.array(id).max(200).optional(),
+    outcome: z.enum(["handled", "dismissed", "deferred", "escalated"]),
+    deferUntil: timestamp.optional(),
+    note: z.string().max(500).optional(),
+  })
+  .refine((params) => params.packet !== undefined || params.events?.length, { message: "packet or events is required" });
 
 export const writeChange = z.enum(["create", "update", "push", "state"]);
 

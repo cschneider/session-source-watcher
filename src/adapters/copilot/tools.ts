@@ -118,17 +118,17 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "watch_ack",
     method: "watch.ack",
     description:
-      "Acknowledge a watcher message after assessing it. Omit events to acknowledge every event of the message. Use deferred with deferUntil to see events again later, or escalated when the user must decide.",
+      "Acknowledge a watcher message after assessing it. Omit events to acknowledge every event of the message. Use deferred with deferUntil to see events again later, or escalated when the user must decide. Deferred events can be assessed early by listing their IDs (from watch_pending), with or without packet.",
     parameters: {
       type: "object",
       properties: {
-        packet: { type: "string", description: "The packet ID from the <watch-update> block" },
+        packet: { type: "string", description: "The packet ID from the <watch-update> block; optional when events are deferred ones" },
         events: { type: "array", items: { type: "string" }, description: "Event IDs in brackets; default all" },
         outcome: { type: "string", enum: ["handled", "dismissed", "deferred", "escalated"] },
         deferUntil: { type: "string", description: "ISO time, required for deferred, at most seven days ahead" },
         note: { type: "string" },
       },
-      required: ["packet", "outcome"],
+      required: ["outcome"],
     },
     format: (result) => {
       const ack = result as { assessed: number; packetClosed: boolean };
