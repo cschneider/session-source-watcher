@@ -7,6 +7,7 @@ import type { PendingView, ReconcileParams, WatchView } from "../src/protocol/me
 import type { ObservedItem, SourceStatus, StatusItem } from "../src/core/source.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
 import { coverageText, writeMatches } from "../src/daemon/app.js";
+import { runRetention } from "../src/daemon/retention.js";
 import type { CheckpointRow } from "../src/daemon/rows.js";
 
 let h: Harness;
@@ -372,6 +373,30 @@ describe("daemon", () => {
     await adapter.request("watch.restore", { watch: watch.label });
     const state = h.daemon.store.get<{ state: string }>("SELECT state FROM events")!.state;
     assert.equal(state, "deferred");
+  });
+
+  it("holds every unsent change of a removed watch until the undo window ends", async () => {
+    const watch = await addWatch(undefined, { policy: { urgency: { comments: "batched" } } });
+    await cycle();
+    // Many unsent changes, and an old deferred one that retention would otherwise delete.
+    h.source.items = Array.from({ length: 600 }, (_, i) => h.source.comment(String(i), `change ${i}`));
+    h.clock.advance(61_000);
+    await h.daemon.collector.tick();
+    const first = h.daemon.store.get<{ id: string }>("SELECT id FROM events ORDER BY id LIMIT 1")!.id;
+    h.daemon.store.run("UPDATE events SET state = 'deferred', defer_until = ?, created_at = ? WHERE id = ?", h.clock.now() + 3_600_000, h.clock.now() - 30 * 86_400_000, first);
+    await adapter.request("watch.remove", { watch: watch.label });
+    runRetention(h.daemon.store, h.clock.now());
+    await adapter.request("watch.restore", { watch: watch.label });
+    const counts = h.daemon.store.get<{ pending: number; deferred: number }>(
+      "SELECT sum(state = 'pending') AS pending, sum(state = 'deferred') AS deferred FROM events",
+    )!;
+    assert.equal(counts.pending, 599, "none is cut off");
+    assert.equal(counts.deferred, 1, "the old deferred change survives retention");
+
+    await adapter.request("watch.remove", { watch: watch.label });
+    h.clock.advance(61_000);
+    runRetention(h.daemon.store, h.clock.now());
+    assert.equal(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM events WHERE state = 'held'")!.n, 0, "discarded after the window");
   });
 
   it("refuses an adapter acting with user authority", async () => {

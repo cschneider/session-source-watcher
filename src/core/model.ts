@@ -16,6 +16,8 @@ export type EventState =
   | "acknowledged"
   | "escalated"
   | "unacknowledged"
+  /** Unsent change of a removed watch, kept while the removal can be undone. */
+  | "held"
   | "invalidated";
 
 export type PacketState = "sending" | "retry" | "unconfirmed" | "admitted" | "consumed" | "closed";

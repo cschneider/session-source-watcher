@@ -30,7 +30,7 @@ export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
 /** A state change such as a merge only explains a transition observed soon after it. */
 /** A source the session just wrote to is read this soon. */
 /** How long a removal can be undone. */
-const RESTORE_WINDOW_MS = 60_000;
+export const RESTORE_WINDOW_MS = 60_000;
 export const OWN_WRITE_READ_MS = 5_000;
 const REFRESH_INTERVAL_MS = 10_000;
 export const STATE_WRITE_TTL_MS = 3 * 60_000;
@@ -479,13 +479,13 @@ export class App {
     const label = this.store.tx(() => {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
-      // Kept for undo: the state and the unsent events the removal discards.
-      const unsent = this.store.all<{ id: string; state: string }>(
-        "SELECT id, state FROM events WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL LIMIT 500",
+      this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
+      // Unsent changes are held, not discarded, so Undo can bring all of them back; retention
+      // discards them once the undo window has passed.
+      this.store.run(
+        "UPDATE events SET state = 'held' WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL",
         subscription.id,
       );
-      this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
-      this.invalidateUnsent(subscription.id);
       this.store.run(
         `INSERT INTO tombstones (binding_id, group_id, removed_by, removed_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (binding_id, group_id) DO UPDATE SET removed_by = excluded.removed_by, removed_at = excluded.removed_at`,
@@ -495,7 +495,7 @@ export class App {
         this.clock.now(),
       );
       this.refreshCadence(subscription.group_id);
-      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, unsent });
+      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state });
       return watchLabel(subscription.id);
     });
     this.emit("watches", binding.id);
@@ -526,25 +526,20 @@ export class App {
       if (!removal || removal.at < now - RESTORE_WINDOW_MS || removal.actor !== name) {
         throw refuse(`The removal of ${watchLabel(subscription.id)} can no longer be undone.`, ERR.refused);
       }
-      const detail = json<{ previous?: string; unsent?: Array<{ id: string; state: string } | string> }>(removal.detail_json, {});
+      const detail = json<{ previous?: string }>(removal.detail_json, {});
       const previous = ["active", "paused", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
       this.store.run("UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?", previous, subscription.id);
       const generation = this.store.get<{ generation: number }>("SELECT generation FROM subscriptions WHERE id = ?", subscription.id)!.generation;
-      // Restored events take the watch's new generation, or delivery would discard them, and keep
-      // a deferral that has not expired yet.
-      for (const entry of detail.unsent ?? []) {
-        const { id, state } = typeof entry === "string" ? { id: entry, state: "pending" } : entry;
-        this.store.run(
-          `UPDATE events SET generation = ?,
-             state = CASE WHEN ? = 'deferred' AND defer_until IS NOT NULL AND defer_until > ? THEN 'deferred' ELSE 'pending' END
-           WHERE id = ? AND subscription_id = ? AND state = 'invalidated'`,
-          generation,
-          state,
-          now,
-          id,
-          subscription.id,
-        );
-      }
+      // Held events take the watch's new generation, or delivery would discard them, and keep a
+      // deferral that has not expired yet.
+      this.store.run(
+        `UPDATE events SET generation = ?,
+           state = CASE WHEN defer_until IS NOT NULL AND defer_until > ? THEN 'deferred' ELSE 'pending' END
+         WHERE subscription_id = ? AND state = 'held'`,
+        generation,
+        now,
+        subscription.id,
+      );
       // The watch is removed only once at a time, so the tombstone belongs to this removal.
       this.store.run("DELETE FROM tombstones WHERE binding_id = ? AND group_id = ?", binding.id, subscription.group_id);
       this.refreshCadence(subscription.group_id);
