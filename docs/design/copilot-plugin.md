@@ -258,6 +258,10 @@ a normal change, or the agent declares it with `watch_expect`.
 
 ## Watch list canvas
 
+The result of a session's first new watch asks the agent to open the panel,
+so the user sees what the agent decided to watch. The suggestion is made once
+per extension process and not after the user opened or closed the panel.
+
 Canvases are an experimental SDK surface. The extension registers one through
 `joinSession({ canvases: { definitions: [createCanvas({ id: "watch-list", ... })] } })`
 when the host supports canvases, and otherwise points users to the daemon's

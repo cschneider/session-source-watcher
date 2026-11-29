@@ -169,7 +169,12 @@ const tools = TOOLS.map((spec) => ({
       const connection = await connect();
       const result = await connection.request(spec.method, args ?? {});
       if (MUTATING.has(spec.method)) await refreshWatched(connection);
-      return { textResultForLlm: spec.format(result), resultType: "success" };
+      let text = spec.format(result);
+      if (spec.name === "watch_add" && (result as { created?: boolean }).created && canvases.length && !panelSuggested) {
+        panelSuggested = true;
+        text += `\n${PANEL_HINT}`;
+      }
+      return { textResultForLlm: text, resultType: "success" };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return failure(`Watcher: ${message}`);
@@ -203,6 +208,12 @@ const canvasServer = new CanvasServer({
   },
 });
 
+// The panel is suggested once, on the session's first new watch, and never
+// after it was opened or closed.
+let panelSuggested = false;
+const PANEL_HINT =
+  'This is the first watch of this session: open the Watches panel with open_canvas (canvasId "watch-list") so the user sees what you watch. Do not reopen it if the user closes it.';
+
 let canvases: Canvas[] = [];
 try {
   canvases = [
@@ -210,8 +221,14 @@ try {
       id: "watch-list",
       displayName: "Watches",
       description: "Watches of this session: what the watcher follows, why, coverage and pending changes.",
-      open: async () => ({ url: await canvasServer.start(), title: "Watches" }),
-      onClose: () => canvasServer.stop(),
+      open: async () => {
+        panelSuggested = true;
+        return { url: await canvasServer.start(), title: "Watches" };
+      },
+      onClose: () => {
+        panelSuggested = true;
+        canvasServer.stop();
+      },
       actions: [
         {
           name: "get_state",

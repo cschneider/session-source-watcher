@@ -107,6 +107,9 @@ try {
   const added = await call({ type: "tool", name: "watch_add", args: { source: "https://github.com/octo/app/pull/7", reason: "e2e check" } });
   assert.equal(added.resultType, "success", added.textResultForLlm);
   assert.match(added.textResultForLlm, /^Watching w-[0-9a-z]{6}: github.com\/octo\/app#7/);
+  assert.match(added.textResultForLlm, /open the Watches panel/, "first watch suggests the panel");
+  const again = await call({ type: "tool", name: "watch_add", args: { source: "https://github.com/octo/app/pull/7", reason: "again" } });
+  assert.doesNotMatch(again.textResultForLlm, /Watches panel/, "the panel is suggested only once");
 
   let listed;
   for (let i = 0; i < 20; i++) {
