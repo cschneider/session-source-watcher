@@ -293,9 +293,15 @@ session's turn, a change needs the user, or the source is blocked), **Waiting
 on others** and **Done** (finished sources and completed or expired watches).
 The header shows the status label in its tone and the status summary below. Pause, resume and
 remove are icon buttons at the end of the header; remove shows only while the
-pointer is over the watch or focus is inside it, and needs a second click within a few seconds,
-because the agent cannot re-add a watch the user removed. **Remove all** next
-to the Done heading removes every finished watch, also after a second click.
+pointer is over the watch or focus is inside it. Removing takes effect at once
+and a bar at the bottom offers **Undo** for eight seconds; **Remove all** next
+to the Done heading removes every finished watch the same way. Undo calls
+`watch.restore`, which within a minute brings a watch back in its previous
+state with its unsent changes and lifts the block on the agent re-adding it;
+only the kind of actor that removed a watch can restore it. Below the groups,
+**Removed** shows the latest removal (linked source, who removed it and when,
+and whether the agent may add it again, with Undo while possible); a chevron
+unfolds the rest.
 A refresh button at the top reads every watch of the session now, all of its
 parts including checks (`watch.refresh`, at most every ten seconds; sources backing off after a rate
 limit or an authentication failure keep their retry time).

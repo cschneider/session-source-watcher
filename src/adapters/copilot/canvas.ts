@@ -4,13 +4,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 export interface CanvasBackend {
   state(): Promise<unknown>;
-  action(action: "pause" | "resume" | "remove" | "resolve" | "refresh", target: string): Promise<unknown>;
+  action(action: "pause" | "resume" | "remove" | "restore" | "resolve" | "refresh", target: string): Promise<unknown>;
 }
 
 const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Watches</title>
 <style>
-body{font:13px -apple-system,system-ui,sans-serif;margin:12px;color:#1f2328;background:#fff}
+body{font:13px -apple-system,system-ui,sans-serif;margin:12px 12px 56px;color:#1f2328;background:#fff}
 @media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}.row{border-color:#30363d}button{color:#e6edf3;background:#21262d;border-color:#30363d}}
 h1{font-size:15px;margin:0 0 8px}.row{border:1px solid #d0d7de;border-radius:6px;padding:8px;margin:6px 0}
 .meta{opacity:.75;font-size:12px;margin-top:2px}.state{font-weight:600}button{margin:4px 4px 0 0;font-size:12px;border:1px solid #d0d7de;border-radius:6px;padding:2px 8px;background:#f6f8fa;cursor:pointer}
@@ -24,11 +24,16 @@ h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8
 @media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
-.ibtn.remove{opacity:0}.row:hover .ibtn.remove,.row:focus-within .ibtn.remove,.ibtn.remove.armed{opacity:.6}.ibtn.remove:hover,.ibtn.remove:focus-visible{opacity:1}
+.ibtn.remove{opacity:0}.row:hover .ibtn.remove,.row:focus-within .ibtn.remove{opacity:.6}.ibtn.remove:hover,.ibtn.remove:focus-visible{opacity:1}
+.chevron .icon{transition:transform .15s}.chevron.open .icon{transform:rotate(180deg)}.removed{margin:2px 0;font-size:12px}
+button.link{border:none;background:none;color:#0969da;padding:0 0 0 8px;margin:0;font-weight:600}
+#toast{position:fixed;left:12px;right:12px;bottom:12px;padding:8px 12px;border-radius:6px;background:#1f2328;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.2)}
+#toast button.link{color:#4493f8}#toast[hidden]{display:none}
+@media(prefers-color-scheme:dark){button.link{color:#4493f8}#toast{background:#e6edf3;color:#1f2328}#toast button.link{color:#0969da}}
 h1 .ibtn{float:right;font-weight:400}.ibtn.busy .icon{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 h2 .ibtn{font-size:11px;text-transform:none;letter-spacing:0;margin-left:6px;opacity:.7}
 .err{color:#cf222e}</style></head>
-<body><h1>Watches<span id="refresh"></span></h1><div id="error" class="err"></div><div id="watches"></div>
+<body><h1>Watches<span id="refresh"></span></h1><div id="error" class="err"></div><div id="watches"></div><div id="toast" role="status" hidden></div>
 <script>
 const token = new URLSearchParams(location.search).get("t");
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; };
@@ -53,6 +58,7 @@ const ACTION_ICONS = {
   resume: [["path", "M5 3.5l7 4.5-7 4.5z"]],
   remove: [["path", "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"]],
   refresh: [["path", "M13 8a5 5 0 1 1-1.46-3.54M13 2.5v3h-3"]],
+  chevron: [["path", "M5 6.5l3 3 3-3"]],
 };
 function svgIcon(action) {
   const ns = "http://www.w3.org/2000/svg";
@@ -74,36 +80,42 @@ function refreshButton() {
   };
   return b;
 }
-// Removes every finished watch after a second click.
-let removeDoneArmed = 0;
+// Removes every finished watch; Undo brings them back.
 function removeDoneButton(ids) {
-  const b = el("button", removeDoneArmed > Date.now() ? "Remove " + ids.length + "?" : "Remove all", "ibtn");
+  const b = el("button", "Remove all", "ibtn");
   b.title = "Remove all finished watches";
-  b.onclick = async (event) => {
-    event.preventDefault(); event.stopPropagation();
-    if (removeDoneArmed <= Date.now()) { removeDoneArmed = Date.now() + 4000; await load(); setTimeout(load, 4100); return; }
-    removeDoneArmed = 0;
-    try { for (const id of ids) await call("/api/action", { action: "remove", target: id }); } catch (e) { document.getElementById("error").textContent = e.message; }
-    await load();
-  };
+  b.onclick = (event) => { event.preventDefault(); event.stopPropagation(); void removeWatches(ids); };
   return b;
 }
-// A remove click arms the button for a few seconds; a second click removes.
-const armed = new Map();
 function iconButton(action, target, title) {
-  const isArmed = action === "remove" && (armed.get(target) ?? 0) > Date.now();
-  const b = el("button", undefined, "ibtn " + action + (isArmed ? " armed" : ""));
-  b.title = isArmed ? "Click again to remove; the agent cannot re-add it" : title;
-  if (isArmed) b.append(el("span", "Remove?"));
-  else b.append(svgIcon(action));
-  b.setAttribute("aria-label", b.title);
+  const b = el("button", undefined, "ibtn " + action);
+  b.title = title; b.setAttribute("aria-label", title);
+  b.append(svgIcon(action));
   b.onclick = async (event) => {
     event.preventDefault(); event.stopPropagation();
-    if (action === "remove" && !isArmed) { armed.set(target, Date.now() + 4000); await load(); setTimeout(load, 4100); return; }
-    armed.delete(target);
+    if (action === "remove") return removeWatches([target]);
     try { await call("/api/action", { action, target }); await load(); } catch (e) { document.getElementById("error").textContent = e.message; }
   };
   return b;
+}
+// Removal takes effect at once; the bar at the bottom offers Undo for a few seconds.
+let undoTimer;
+async function removeWatches(ids) {
+  const done = [];
+  try { for (const id of ids) { await call("/api/action", { action: "remove", target: id }); done.push(id); } }
+  catch (e) { document.getElementById("error").textContent = e.message; }
+  await load();
+  if (!done.length) return;
+  const bar = document.getElementById("toast"); bar.replaceChildren();
+  bar.append(el("span", done.length === 1 ? "Watch removed." : done.length + " watches removed."));
+  const undo = el("button", "Undo", "link");
+  undo.onclick = async () => {
+    clearTimeout(undoTimer); bar.hidden = true;
+    try { for (const id of done) await call("/api/action", { action: "restore", target: id }); } catch (e) { document.getElementById("error").textContent = e.message; }
+    await load();
+  };
+  bar.append(undo); bar.hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(() => { bar.hidden = true; }, 8000);
 }
 function button(label, action, target) {
   const b = el("button", label);
@@ -143,6 +155,43 @@ function changeRow(ev) {
   return row;
 }
 const needsYou = (ev) => ev.state === "escalated" || ev.state === "unacknowledged";
+function ago(iso) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (!Number.isFinite(s)) return "";
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+function removedRow(r) {
+  const row = el("div", undefined, "removed");
+  row.append(link(r.source, r.url));
+  const who = r.removedBy === "user" ? "removed by you" : "removed by the agent";
+  row.append(el("span", " · " + who + (r.removedAt ? " " + ago(r.removedAt) : "") + (r.removedBy === "user" ? " · the agent won't add it again" : ""), "meta inline"));
+  if (r.undoable && r.watch) {
+    const undo = el("button", "Undo", "link");
+    undo.onclick = async () => { try { await call("/api/action", { action: "restore", target: r.watch }); } catch (e) { document.getElementById("error").textContent = e.message; } await load(); };
+    row.append(undo);
+  }
+  return row;
+}
+// The latest removal is shown; the rest unfold with the chevron.
+let showAllRemoved = false;
+function removedSection(list) {
+  const box = el("div", undefined, "removed-list");
+  const head = el("h2", "Removed (" + list.length + ")", "group");
+  if (list.length > 1) {
+    const toggle = el("button", undefined, "ibtn chevron" + (showAllRemoved ? " open" : ""));
+    toggle.title = showAllRemoved ? "Show only the latest" : "Show all " + list.length;
+    toggle.setAttribute("aria-label", toggle.title); toggle.setAttribute("aria-expanded", String(showAllRemoved));
+    toggle.append(svgIcon("chevron"));
+    toggle.onclick = () => { showAllRemoved = !showAllRemoved; void load(); };
+    head.append(toggle);
+  }
+  box.append(head);
+  for (const r of showAllRemoved ? list : list.slice(0, 1)) box.append(removedRow(r));
+  return box;
+}
 document.getElementById("refresh").append(refreshButton());
 async function load() {
   try {
@@ -204,7 +253,7 @@ async function load() {
       for (const ev of orphans) row.append(changeRow(ev));
       w.append(row);
     }
-    for (const r of data.removed) w.append(el("div", "removed by " + r.removedBy + ": " + r.source, "meta"));
+    if (data.removed.length) w.append(removedSection(data.removed));
   } catch (e) { document.getElementById("error").textContent = e.message; }
 }
 load(); setInterval(load, 5000);
@@ -257,7 +306,7 @@ export class CanvasServer {
         const body = await readBody(req);
         const action = body["action"];
         const target = body["target"];
-        if (!["pause", "resume", "remove", "resolve", "refresh"].includes(String(action)) || typeof target !== "string") {
+        if (!["pause", "resume", "remove", "restore", "resolve", "refresh"].includes(String(action)) || typeof target !== "string") {
           return this.send(res, 400, { error: "bad request" });
         }
         return this.send(res, 200, await this.backend.action(action as "pause", target));

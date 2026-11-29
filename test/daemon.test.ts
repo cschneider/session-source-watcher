@@ -318,6 +318,35 @@ describe("daemon", () => {
     }
   });
 
+  it("undoes a user's removal within a minute, with the watch's state and unsent changes", async () => {
+    const watch = await addWatch(undefined, { policy: { urgency: { comments: "batched" } } });
+    await cycle();
+    h.source.items = [h.source.comment("1", "change")];
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    const cli = await user(h.paths);
+    try {
+      await cli.request("watch.remove", { session: adapter.bindingId, watch: watch.label });
+      let list = await cli.request<{ watches: WatchView[]; removed: Array<{ undoable: boolean; watch?: string; url: string }> }>("watch.list", { session: adapter.bindingId });
+      assert.equal(list.watches.length, 0);
+      assert.equal(list.removed[0]?.undoable, true);
+      assert.equal(list.removed[0]?.url, "https://test.example/pr");
+      await assert.rejects(adapter.request("watch.restore", { watch: watch.label }), /no longer be undone/, "the agent cannot undo the user's removal");
+      const restored = await cli.request<WatchView>("watch.restore", { session: adapter.bindingId, watch: list.removed[0]!.watch });
+      assert.equal(restored.state, "active");
+      list = await cli.request("watch.list", { session: adapter.bindingId });
+      assert.equal(list.removed.length, 0, "the removal no longer blocks the agent");
+      const pending = await adapter.request<PendingView>("watch.pending");
+      assert.equal(pending.events.length, 1, "the unsent change is back");
+
+      await cli.request("watch.remove", { session: adapter.bindingId, watch: watch.label });
+      h.clock.advance(61_000);
+      await assert.rejects(cli.request("watch.restore", { session: adapter.bindingId, watch: watch.label }), /no longer be undone/);
+    } finally {
+      cli.close();
+    }
+  });
+
   it("refuses an adapter acting with user authority", async () => {
     await assert.rejects(adapter.request("escalation.resolve", { event: "x" }), /user authority/);
     await assert.rejects(adapter.request("watch.list", { session: "someone-else" }), /own watches/);
