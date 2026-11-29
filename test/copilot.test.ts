@@ -29,6 +29,16 @@ describe("extractWrites", () => {
     assert.deepEqual(extractWrites("bash", { command: "git push" }, "", watched), [], "no named target");
   });
 
+  it("recognizes merges and other state changes of a watched pull request", () => {
+    const state = [{ source: "https://github.com/octo/app/pull/7", item: "pr", change: "state" }];
+    assert.deepEqual(extractWrites("bash", { command: "gh pr merge 7 --repo octo/app --squash --match-head-commit abc" }, "", watched), state);
+    assert.deepEqual(extractWrites("bash", { command: "gh pr merge https://github.com/octo/app/pull/7 --squash" }, "", watched), state);
+    assert.deepEqual(extractWrites("bash", { command: "python3 helper.py gh -- pr close 7 2>&1 | tail -2" }, "", watched), state, "a number only one watch has");
+    assert.deepEqual(extractWrites("bash", { command: "gh pr merge --squash" }, "✓ Squashed and merged pull request octo/app#7", watched), state, "named in the output");
+    assert.deepEqual(extractWrites("bash", { command: "gh pr merge 8 --repo octo/app" }, "", watched), [], "another pull request");
+    assert.deepEqual(extractWrites("bash", { command: "gh pr view 7 --repo octo/app" }, "", watched), [], "read-only");
+  });
+
   it("ignores read-only commands and unwatched pull requests", () => {
     assert.deepEqual(extractWrites("bash", { command: "gh pr view 7 --comments" }, "https://github.com/octo/app/pull/7#issuecomment-123", watched), []);
     assert.deepEqual(extractWrites("bash", { command: "gh pr comment 8 -b x" }, "https://github.com/octo/app/pull/8#issuecomment-5", watched), []);
