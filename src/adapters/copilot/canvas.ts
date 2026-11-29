@@ -15,8 +15,11 @@ body{font:13px -apple-system,system-ui,sans-serif;margin:12px;color:#1f2328;back
 h1{font-size:15px;margin:0 0 8px}.row{border:1px solid #d0d7de;border-radius:6px;padding:8px;margin:6px 0}
 .meta{opacity:.75;font-size:12px;margin-top:2px}.state{font-weight:600}button{margin:4px 4px 0 0;font-size:12px;border:1px solid #d0d7de;border-radius:6px;padding:2px 8px;background:#f6f8fa;cursor:pointer}
 a{color:#0969da}@media(prefers-color-scheme:dark){a{color:#4493f8}}
+summary{cursor:pointer}.icon{width:14px;height:14px;vertical-align:-2px;margin:0 6px 0 2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:.8}.change{border-top:1px solid #d0d7de;margin-top:6px;padding-top:6px}
+.badge{font-size:11px;border-radius:10px;padding:0 6px;background:#ddf4ff;color:#0969da}.badge.attn{background:#fff8c5;color:#9a6700}
+@media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
 .err{color:#cf222e}</style></head>
-<body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div><h1>Pending changes</h1><div id="pending"></div>
+<body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div>
 <script>
 const token = new URLSearchParams(location.search).get("t");
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; };
@@ -40,38 +43,76 @@ function button(label, action, target) {
   b.onclick = async () => { try { await call("/api/action", { action, target }); await load(); } catch (e) { document.getElementById("error").textContent = e.message; } };
   return b;
 }
+// One small icon per source type, drawn here; unknown types get a dot.
+const ICONS = {
+  "github.pull_request": [["circle", { cx: 4, cy: 3.5, r: 1.6 }], ["circle", { cx: 4, cy: 12.5, r: 1.6 }], ["circle", { cx: 12, cy: 12.5, r: 1.6 }],
+    ["path", { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" }]],
+};
+function icon(type) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of ICONS[type] ?? [["circle", { cx: 8, cy: 8, r: 3 }]]) {
+    const part = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) part.setAttribute(k, String(v));
+    svg.append(part);
+  }
+  const wrap = el("span"); wrap.title = type.replace(".", " ").replace("_", " "); wrap.append(svg);
+  return wrap;
+}
+// Expansion chosen by the user, by watch label; kept across refreshes.
+const expanded = new Map();
+function changeRow(ev) {
+  const row = el("div", undefined, "change");
+  const s = ev.summary;
+  const what = el("div");
+  what.append(s.url ? link(s.what || "change", s.url) : el("span", s.what || "change"));
+  const rest = [s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ");
+  if (rest) what.append(el("span", " · " + rest));
+  row.append(what);
+  row.append(el("div", ev.state + " · " + ev.urgency, "meta"));
+  if (ev.state === "escalated" || ev.state === "unacknowledged") row.append(button("Resolve", "resolve", ev.id));
+  return row;
+}
+const needsYou = (ev) => ev.state === "escalated" || ev.state === "unacknowledged";
 async function load() {
   try {
     const data = await call("/api/state");
     document.getElementById("error").textContent = "";
     const w = document.getElementById("watches"); w.replaceChildren();
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
+    const byWatch = new Map();
+    for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
     for (const watch of data.watches) {
-      const row = el("div", undefined, "row");
-      const title = el("div"); title.append(el("span", watch.label + " ", "state"), link(watch.source.key, watch.source.url));
-      row.append(title);
-      row.append(el("div", watch.state + " · " + watch.health + " · " + watch.changes.join(", ") + (watch.pending ? " · " + watch.pending + " pending" : ""), "meta"));
+      const events = byWatch.get(watch.label) ?? [];
+      byWatch.delete(watch.label);
+      const row = el("details", undefined, "row");
+      row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(needsYou);
+      row.ontoggle = () => expanded.set(watch.label, row.open);
+      const head = el("summary");
+      head.append(icon(watch.source.type), link(watch.source.key, watch.source.url));
+      if (events.length) head.append(el("span", " " + events.length + " pending", events.some(needsYou) ? "badge attn" : "badge"));
+      row.append(head);
+      row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
       if (watch.state === "active") row.append(button("Pause", "pause", watch.id));
       if (watch.state === "paused") row.append(button("Resume", "resume", watch.id));
       row.append(button("Remove", "remove", watch.id));
+      if (events.length) for (const ev of events) row.append(changeRow(ev));
+      else row.append(el("div", "Nothing pending.", "meta"));
+      w.append(row);
+    }
+    // Changes of watches no longer listed, such as removed ones, stay visible.
+    const orphans = [...byWatch.values()].flat();
+    if (orphans.length) {
+      const row = el("details", undefined, "row");
+      row.open = expanded.get("") ?? true;
+      row.ontoggle = () => expanded.set("", row.open);
+      row.append(el("summary", "Other pending changes (" + orphans.length + ")"));
+      for (const ev of orphans) row.append(changeRow(ev));
       w.append(row);
     }
     for (const r of data.removed) w.append(el("div", "removed by " + r.removedBy + ": " + r.source, "meta"));
-    const p = document.getElementById("pending"); p.replaceChildren();
-    if (!data.pending.events.length) p.append(el("div", "Nothing pending.", "meta"));
-    for (const ev of data.pending.events) {
-      const row = el("div", undefined, "row");
-      const s = ev.summary;
-      const what = el("div");
-      what.append(s.url ? link(s.what || "change", s.url) : el("span", s.what || "change"));
-      const rest = [s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ");
-      if (rest) what.append(el("span", " · " + rest));
-      row.append(what);
-      row.append(el("div", ev.watch + " · " + ev.state + " · " + ev.urgency, "meta"));
-      if (ev.state === "escalated" || ev.state === "unacknowledged") row.append(button("Resolve", "resolve", ev.id));
-      p.append(row);
-    }
   } catch (e) { document.getElementById("error").textContent = e.message; }
 }
 load(); setInterval(load, 5000);
