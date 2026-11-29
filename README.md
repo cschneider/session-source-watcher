@@ -170,6 +170,8 @@ The steps behind the [overview diagram](#at-a-glance):
 - [Watcher design](docs/design/watcher.md) and
   [Copilot plugin design](docs/design/copilot-plugin.md): concrete modules,
   storage, protocol and algorithms for the first release.
+- [Writing adapters](docs/adapter-guide.md): rules and pitfalls for new
+  source and harness adapters, with a checklist.
 - [Prior art](docs/prior-art.md): how related public projects are built and
   what this design takes from them.
 

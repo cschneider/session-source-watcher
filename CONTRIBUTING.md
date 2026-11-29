@@ -1,7 +1,8 @@
 # Contributing
 
 The repository contains the first release of the watcher and its design.
-Discuss behavior and harness contracts before adding a source or integration.
+Discuss behavior and harness contracts before adding a source or integration,
+and read [Writing adapters](docs/adapter-guide.md) before building one.
 
 ## Development
 
