@@ -120,6 +120,38 @@ bring it forward.
 New PR commits and merges are delivered immediately when observed, including
 those made by the watching account.
 
+### Timing settings
+
+Set optional per-user timing defaults in `settings.json` in the watcher state
+directory (`~/Library/Application Support/session-source-watcher` on macOS;
+`$XDG_STATE_HOME/session-source-watcher` or `~/.local/state/session-source-watcher`
+elsewhere). `SSW_STATE_DIR` overrides this directory. This file is separate from
+the extension's activation configuration. For example:
+
+```json
+{
+  "batchSeconds": 30,
+  "lowSeconds": 1800,
+  "githubIssuePollSeconds": 120,
+  "githubPullRequestPollSeconds": 120
+}
+```
+
+All values are whole seconds. Batch and low wait times range from 5 to 30
+and 604,800 respectively; poll intervals range from 30 to 86,400. Omitted
+values use the defaults shown. Invalid JSON, unknown keys and out-of-range
+values prevent the daemon from starting; the startup error identifies the file.
+Settings are read on daemon startup, so restart the daemon to apply changes.
+Existing watches are updated as well.
+
+Collectors shared by watches use the shortest requested interval. A watch's
+explicit cadence replaces the corresponding default for that watch, subject to
+the source minimum. Notification hints, PR head-change acceleration, rate-limit
+backoff and low-budget throttling can change the actual interval. The wait
+values are scheduling targets: a five-second delivery tick, busy or disconnected
+sessions, failures, and machine sleep affect when a message actually arrives.
+Immediate events or large batches can be sent sooner.
+
 GitHub issue watches follow state, title, description, labels, assignees,
 milestone, comments and timeline activity. Issue watches finish when closed by
 default. When an existing comment or timeline history exceeds 1,000 entries,

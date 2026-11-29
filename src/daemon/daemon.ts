@@ -7,11 +7,12 @@ import { ensureDirs, type Paths } from "../protocol/paths.js";
 import { Store } from "../store/store.js";
 import { App } from "./app.js";
 import { Collector } from "./collector.js";
-import { Delivery } from "./delivery.js";
+import { DELIVERY_INTERVAL_MS, Delivery } from "./delivery.js";
 import { Hints } from "./hints.js";
 import { fileLogger, type Logger } from "./log.js";
 import { SourceRegistry } from "./registry.js";
 import { runRetention } from "./retention.js";
+import { readSettings } from "./settings.js";
 import { IpcServer } from "./server.js";
 
 export interface DaemonOptions {
@@ -70,12 +71,18 @@ export class Daemon {
     ensureDirs(options.paths);
     this.clock = options.clock ?? systemClock;
     this.log = options.logger ?? fileLogger(options.paths.log);
+    const settings = readSettings(options.paths.stateDir);
     this.acquireLock();
     const secret = ensureSecret(options.paths.secret);
     this.store = new Store(options.paths.database);
-    this.app = new App(this.store, options.sources, this.clock);
+    this.app = new App(this.store, options.sources, this.clock, settings);
+    for (const adapter of options.sources.all()) {
+      for (const group of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
+        this.app.refreshCadence(group.id);
+      }
+    }
     this.collector = new Collector(this.app, this.store, this.clock, this.log);
-    this.delivery = new Delivery(this.app, this.store, this.clock, this.log);
+    this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
     this.server = new IpcServer(this.app, this.delivery, secret, this.log);
     this.idleSince = this.clock.now();
@@ -120,7 +127,7 @@ export class Daemon {
     this.log.info(`daemon started pid ${process.pid}`);
     if (this.options.manual) return;
     this.every(1000, () => this.collect());
-    this.every(5000, () => this.deliver());
+    this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
     this.every(3_600_000, () => runRetention(this.store, this.clock.now()));
     this.every(60_000, () => this.checkIdle());
     runRetention(this.store, this.clock.now());

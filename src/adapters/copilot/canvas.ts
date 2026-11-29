@@ -54,6 +54,10 @@ function link(text, href) {
   a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
   return a;
 }
+function sourceLabel(key, url) {
+  try { if (/\\/issues\\/\\d+\\/?$/.test(new URL(url).pathname)) return url; } catch {}
+  return key;
+}
 // Small icon buttons in a row header; clicks never fold or unfold the row.
 const ACTION_ICONS = {
   pause: [["path", "M5.5 3.5v9M10.5 3.5v9"]],
@@ -183,7 +187,7 @@ function updateCountdowns() {
 }
 function removedRow(r) {
   const row = el("div", undefined, "removed");
-  row.append(link(r.source, r.url));
+  row.append(link(sourceLabel(r.source, r.url), r.url));
   const who = r.removedBy === "user" ? "removed by you" : "removed by the agent";
   row.append(el("span", " · " + who + (r.removedAt ? " " + ago(r.removedAt) : "") + (r.removedBy === "user" ? " · the agent won't add it again" : ""), "meta inline"));
   if (r.undoable && r.watch) {
@@ -234,7 +238,7 @@ async function load() {
       row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(needsYou);
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
-      head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.source.key, watch.source.url));
+      head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url), watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
       const active = events.filter((ev) => ev.urgency !== "passive");
