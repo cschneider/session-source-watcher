@@ -48,6 +48,10 @@ dist/copilot-plugin/                    # built by npm run package:copilot
   `--experimental` or experimental features are turned on. In prompt mode
   (`copilot -p`), project extensions also need
   `GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS=true` and an approved launch.
+- `extension.mjs` checks activation first: `ssw disable`, or an opt-in
+  distribution (`ssw.config.json` with `{"activation": "opt-in"}` beside the
+  extension) without `ssw enable`, makes it join the session without tools or
+  hooks and start nothing.
 - The extension starts eagerly. It has no `extension.json` for request-driven
   activation, because event observers, hooks and background delivery must run
   without a tool call first.

@@ -3,7 +3,7 @@
 // the bundled daemon and a fake GitHub API. Run with `npm run test:e2e`.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +31,7 @@ export async function joinSession(c) {
     on: (handler) => { listeners.push(handler); return () => {}; },
     log: async () => {},
   };
-  process.send({ type: "joined", tools: c.tools.definitions.map((t) => t.name), canvases: (c.canvases?.definitions ?? []).length });
+  process.send({ type: "joined", tools: (c.tools?.definitions ?? []).map((t) => t.name), canvases: (c.canvases?.definitions ?? []).length });
   return session;
 }
 process.on("message", async (command) => {
@@ -133,6 +133,16 @@ try {
     body: JSON.stringify({ action: "remove", target: view.watches[0].id }),
   });
   assert.equal(forged.status, 403, "cross-origin action refused");
+
+  // Turned off for the user: the extension joins without tools and starts no daemon.
+  const offState = join(dir, "off-state");
+  mkdirSync(offState, { recursive: true });
+  writeFileSync(join(offState, "disabled"), "");
+  const off = fork(join(ext, "extension.mjs"), [], { env: { ...process.env, SSW_STATE_DIR: offState }, stdio: ["ignore", "inherit", "inherit", "ipc"] });
+  const offJoined = await new Promise((resolve) => off.on("message", (message) => message.type === "joined" && resolve(message)));
+  off.kill("SIGTERM");
+  assert.deepEqual(offJoined.tools, [], "no tools when disabled");
+  assert.equal(existsSync(join(offState, "daemon.lock")), false, "no daemon when disabled");
   console.log("copilot extension e2e: ok");
 } finally {
   child.kill("SIGTERM");

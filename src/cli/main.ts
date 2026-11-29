@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { connectDaemon } from "../protocol/client.js";
 import type { Connection } from "../protocol/connection.js";
 import type { PendingView, WatchView } from "../protocol/methods.js";
+import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 
 const USAGE = `Usage: ssw <command> [options]
@@ -25,6 +26,8 @@ Commands:
   remove <watch> [--session <id>]      Remove a watch; agents cannot re-add it
   pending [--session <id>]             Pending, unconfirmed and escalated changes
   resolve <event> [--session <id>]     Close an escalated or unacknowledged change
+  enable                               Let Copilot sessions use the watcher
+  disable                              Stop new Copilot sessions from using the watcher
   doctor                               Check credentials, socket and daemon
   service install                      Start the daemon at login
 
@@ -118,6 +121,8 @@ function check(label: string, ok: boolean, detail: string): boolean {
 async function doctor(): Promise<void> {
   const paths = resolvePaths();
   let healthy = true;
+  const state = activation(paths, dirname(script));
+  check("Activation", true, state.active ? `on (${state.reason})` : `off (${state.reason}); run "ssw enable" to turn it on`);
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
   healthy &&= check("Node.js", major > 22 || (major === 22 && minor >= 13), process.versions.node);
   try {
@@ -223,6 +228,15 @@ async function main(argv: string[]): Promise<void> {
       return runDaemon(!!values.detach, !values["no-idle-exit"]);
     case "doctor":
       return doctor();
+    case "enable":
+    case "disable":
+      setActivation(resolvePaths(), command === "enable");
+      console.log(
+        command === "enable"
+          ? "Enabled. New Copilot sessions use the watcher; running sessions pick it up after a restart."
+          : "Disabled. New Copilot sessions start without the watcher; existing watches are kept and resume after ssw enable.",
+      );
+      return;
     case "service":
       if (argument !== "install") throw new Error("Usage: ssw service install");
       return installService();
