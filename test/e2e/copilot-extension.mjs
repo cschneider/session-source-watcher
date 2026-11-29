@@ -46,7 +46,9 @@ process.on("message", async (command) => {
     } else if (command.type === "postToolUse") {
       result = await config.hooks.onPostToolUse({ sessionId: "e2e-session", timestamp: new Date(), workingDirectory: "/", toolName: "bash", toolArgs: command.args, toolResult: { textResultForLlm: "", resultType: "success" } });
     } else if (command.type === "canvas") {
-      result = await config.canvases.definitions[0].options.open({ instanceId: "c1" });
+      result = await config.canvases.definitions[0].options.open({ instanceId: command.instanceId ?? "c1" });
+    } else if (command.type === "canvasClose") {
+      result = (await config.canvases.definitions[0].options.onClose?.({ instanceId: command.instanceId })) ?? {};
     }
     process.send({ type: "result", id: command.id, result });
   } catch (error) {
@@ -151,6 +153,10 @@ try {
   assert.equal(bad.resultType, "failure");
 
   const canvas = await call({ type: "canvas" });
+  // A second panel shares the page server; closing it must not break the first.
+  const second = await call({ type: "canvas", instanceId: "c2" });
+  assert.equal(second.url, canvas.url, "panels share one page server");
+  await call({ type: "canvasClose", instanceId: "c2" });
   assert.match(canvas.url, /^http:\/\/127\.0\.0\.1:\d+\/\?t=/);
   const page = await fetch(canvas.url);
   assert.equal(page.status, 200);
