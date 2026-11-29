@@ -128,6 +128,28 @@ describe("GitHub pull-request source", () => {
     assert.equal(mappedAccount("github.com", "octo", join(tmpdir(), "missing-ssw.json")), undefined);
   });
 
+  it("brings reads forward for watched pull requests with newer notifications", async () => {
+    const now = Date.UTC(2027, 0, 4, 10);
+    const thread = (n: number, at: string, type = "PullRequest") => ({ updated_at: at, subject: { type, url: `${base}/repos/octo/app/pulls/${n}` } });
+    routes.set("/notifications", {
+      headers: { "x-poll-interval": "90" },
+      body: [thread(7, "2027-01-04T09:59:00Z"), thread(8, "2027-01-04T09:00:00Z"), thread(9, "2027-01-04T09:59:00Z"), thread(10, "2027-01-04T09:59:00Z", "Issue")],
+    });
+    const group = (n: number, lastReadAt: number) => ({ key: `github.com/octo/app#${n}`, locator: parsePullRequestUrl(`https://github.com/octo/app/pull/${n}`), account: "me", lastReadAt });
+    const s = source();
+    const result = await s.hints([group(7, now - 120_000), group(8, now - 120_000), group(10, now - 120_000)], AbortSignal.timeout(5000), now);
+    assert.deepEqual(result.due, ["github.com/octo/app#7"], "only a newer notification of a watched pull request");
+    assert.equal(result.nextAt, now + 90_000, "GitHub's poll interval");
+    const query = new URLSearchParams(requests.find((r) => r.startsWith("/notifications"))!.split("?")[1]);
+    assert.equal(query.get("all"), "true", "read notifications count too");
+
+    routes.set("/notifications", { status: 403, body: {} });
+    requests.length = 0;
+    assert.deepEqual((await s.hints([group(7, 0)], AbortSignal.timeout(5000), now)).due, []);
+    await s.hints([group(7, 0)], AbortSignal.timeout(5000), now + 60_000);
+    assert.equal(requests.filter((r) => r.startsWith("/notifications")).length, 1, "an account without access is skipped for a while");
+  });
+
   it("canonicalizes pull request URLs", () => {
     const s = source();
     assert.equal(s.canonicalize("https://github.com/Octo/App/pull/7").key, "github.com/octo/app#7");

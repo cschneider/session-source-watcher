@@ -122,7 +122,8 @@ The steps behind the [overview diagram](#at-a-glance):
 2. **Baseline.** The watcher records the current state, so existing content
    does not trigger a flood of updates.
 3. **Wait without tokens.** The watcher polls with conditional requests and
-   cursors, or listens for events, entirely outside the model. Unchanged
+   cursors, uses cheap change feeds such as GitHub's notifications to read a
+   changed source right away, or listens for events, entirely outside the model. Unchanged
    checks only update freshness and never start a model turn.
 4. **Message the session.** When the watcher observes a meaningful change, it
    sends the owning session a message: one compact summary of everything that

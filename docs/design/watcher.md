@@ -358,6 +358,18 @@ Projections:
   an update even when it ends with the same conclusion. Commit
   statuses project `state` per context, including `pending`.
 
+Notification hints: once a minute (or GitHub's `X-Poll-Interval`, if longer)
+the daemon reads `GET /notifications?all=true&since=…` once per host and
+account, with the token of a watched repository of that account. A pull
+request thread newer than the pull request's last complete `state` read makes
+its group due immediately, so comments, reviews and state changes arrive
+within about a minute instead of at the next cadence. The request is read-only
+and marks nothing as read. Notifications cover pull requests the account
+participates in or watches; other pull requests rely on polling alone, which
+also remains the fallback when the feed is unavailable (an account whose feed
+returns 401, 403 or 404 is skipped for an hour). Check runs rarely notify, so
+checks keep their cadence.
+
 Scheduling per unit, each with its own `next_due_at`:
 
 1. `state` every tick with `If-None-Match`. A `304` for an authenticated

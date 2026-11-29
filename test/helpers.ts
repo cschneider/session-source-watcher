@@ -35,6 +35,15 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
     return this.statusOf;
   }
 
+  /** Keys the fake notification feed reports as changed. */
+  hintKeys: string[] = [];
+  hintCalls: Array<{ key: string; lastReadAt: number }[]> = [];
+
+  async hints(groups: readonly { key: string; lastReadAt: number }[], _signal: AbortSignal, now: number) {
+    this.hintCalls.push(groups.map((g) => ({ key: g.key, lastReadAt: g.lastReadAt })));
+    return { due: this.hintKeys, nextAt: this.hintKeys.length ? now + 60_000 : now };
+  }
+
   canonicalize(input: unknown) {
     const raw = typeof input === "string" ? input : String((input as { url?: string }).url);
     const match = /^test:\/\/([\w-]+)$/.exec(raw);

@@ -90,6 +90,27 @@ export interface SourceAdapter<L = unknown> {
   status?: ((items: ReadonlyMap<string, StatusItem>) => SourceStatus | undefined) | undefined;
   /** Default urgency of a change, before subscription policy. */
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency;
+  /**
+   * Optional cheap signal that some watched sources changed, such as a provider's notification
+   * feed. Returns the keys to read now and when to ask again. Hints only bring reads forward;
+   * regular polling stays the source of truth, so a missed hint costs latency, not changes.
+   */
+  hints?(groups: readonly HintGroup<L>[], signal: AbortSignal, now: number): Promise<HintResult>;
+}
+
+export interface HintGroup<L = unknown> {
+  key: string;
+  locator: L;
+  account: string;
+  /** When the source's state was last read completely, epoch ms; 0 if never. */
+  lastReadAt: number;
+}
+
+export interface HintResult {
+  /** Source keys with changes newer than their last read. */
+  due: string[];
+  /** Epoch ms of the next hint request. */
+  nextAt: number;
 }
 
 /** Meaning of a status; user interfaces choose the colors. */

@@ -23,6 +23,8 @@ export interface GitHubResponse<T> {
   body?: T;
   etag?: string;
   next?: string;
+  /** Seconds the provider asks clients to wait between polls (X-Poll-Interval). */
+  pollInterval?: number;
 }
 
 /** Token for a host and, when known, the repository owner the request is about. */
@@ -139,6 +141,8 @@ export class GitHubApi {
       if (etag) result.etag = etag;
       const next = nextLink(response.headers.get("link"));
       if (next) result.next = next;
+      const poll = Number(response.headers.get("x-poll-interval"));
+      if (Number.isFinite(poll) && poll > 0) result.pollInterval = poll;
       return result;
     }
     const retryAfter = Number(response.headers.get("retry-after"));

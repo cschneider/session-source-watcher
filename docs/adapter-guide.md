@@ -73,6 +73,13 @@ Provider responses rarely arrive as clean data. Expect and handle:
 - **Use conditional requests** (ETags, `If-Modified-Since`) and cheap change
   hints (an `updated_at` field) to skip unchanged reads; `unchanged` costs
   almost nothing and never removes items.
+- **Offer a feed as `hints` when the provider has one.** A single request
+  that lists recently changed resources (GitHub's notifications) can bring
+  many reads forward at once. `hints` returns the watched keys with changes
+  newer than their last complete read and when to ask again; the daemon reads
+  those sources right away. Hints never replace polling: a missed or delayed
+  hint costs latency, never a change. Keep them read-only (never mark
+  anything as read) and skip an account whose feed is unavailable.
 
 ### Items and versions
 

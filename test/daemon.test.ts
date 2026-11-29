@@ -91,6 +91,22 @@ describe("daemon", () => {
     assert.equal(adapter.delivered.length, 1, "assessed events are not resent");
   });
 
+  it("reads a source as soon as a hint names it, not at its next cadence", async () => {
+    await addWatch();
+    await cycle();
+    const reads = h.source.reads;
+    h.clock.advance(10_000);
+    await h.daemon.collector.tick();
+    assert.equal(h.source.reads, reads, "not due yet");
+    h.source.hintKeys = ["test/pr"];
+    h.source.hintCalls = [];
+    assert.equal(await h.daemon.hints.tick(), 1);
+    assert.ok((h.source.hintCalls[0]?.[0]?.lastReadAt ?? 0) > 0, "the hint compares with the last complete read");
+    await h.daemon.collector.tick();
+    assert.equal(h.source.reads, reads + 1, "read right after the hint");
+    assert.equal(await h.daemon.hints.tick(), 0, "the next hint request waits for the poll interval");
+  });
+
   it("keeps one outstanding packet per session", async () => {
     await addWatch();
     await cycle();

@@ -8,6 +8,10 @@ export class SourceRegistry {
     this.adapters.set(adapter.type, adapter);
   }
 
+  all(): SourceAdapter[] {
+    return [...this.adapters.values()];
+  }
+
   get(type: string): SourceAdapter {
     const adapter = this.adapters.get(type);
     if (!adapter) throw new Error(`Unknown source type ${type}`);
