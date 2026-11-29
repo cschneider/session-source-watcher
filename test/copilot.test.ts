@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { sessionContext } from "../src/adapters/copilot/guide.js";
 import { TOOLS } from "../src/adapters/copilot/tools.js";
 import { PacketTracker } from "../src/adapters/copilot/tracker.js";
-import { extractWrites, pushCommands, unwrapGh, pushWrites, remoteRepo, type WatchedSource } from "../src/adapters/copilot/writes.js";
+import { expandVariables, extractWrites, pushCommands, unwrapGh, pushWrites, remoteRepo, type WatchedSource } from "../src/adapters/copilot/writes.js";
 import { ulid } from "../src/core/ids.js";
 
 const watched: WatchedSource[] = [{ key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7", headRef: "fix-cache", headRepo: "octo/app" }];
@@ -41,6 +41,20 @@ describe("extractWrites", () => {
   it("recognizes a review", () => {
     const review = extractWrites("bash", { command: "gh pr review 7 --approve" }, "https://github.com/octo/app/pull/7#pullrequestreview-9", watched);
     assert.equal(review[0]?.item, "review:9");
+  });
+});
+
+describe("shell variables", () => {
+  it("expands plain assignments made earlier in the command", () => {
+    assert.equal(expandVariables(`G="helper gh --repo x --"; $G pr merge 7`), `G="helper gh --repo x --"; helper gh --repo x -- pr merge 7`);
+    assert.equal(expandVariables(`export R=octo/app && gh pr merge 7 --repo \${R}`), `export R=octo/app && gh pr merge 7 --repo octo/app`);
+    assert.equal(expandVariables(`gh pr merge 7 --repo $UNSET`), `gh pr merge 7 --repo $UNSET`, "unknown variables stay");
+    assert.equal(expandVariables(`H=$(pwd); git -C $H push`), `H=$(pwd); git -C $H push`, "command substitutions are not evaluated");
+  });
+
+  it("recognizes a merge run through a variable", () => {
+    const writes = extractWrites("bash", { command: `G="python3 helper.py gh --repo github.com/octo/app --"; $G pr merge 7 --repo octo/app --squash` }, "", watched);
+    assert.deepEqual(writes, [{ source: "https://github.com/octo/app/pull/7", item: "pr", change: "state" }]);
   });
 });
 

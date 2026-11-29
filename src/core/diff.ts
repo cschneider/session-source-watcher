@@ -83,6 +83,12 @@ export function diffRead(
         if (prior.missingCount > 0 || summaryChanged) items.set(item.key, { ...toWrite(prior), summary: item.summary, missingCount: 0 });
         continue;
       }
+      // A newer adapter version may add or drop projection fields. When every field both versions
+      // have is equal, the item did not change: refresh it without an observation.
+      if (prior && !prior.removed && sameSharedFields(prior.projection, item.projection)) {
+        items.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0 });
+        continue;
+      }
       const revision = (prior?.revision ?? 0) + 1;
       items.set(item.key, {
         key: item.key,
@@ -139,6 +145,12 @@ function classify(prior: KnownItemState | undefined, item: ObservedItem): Observ
     if (stableStringify(prior.projection[field]) !== stableStringify(item.projection[field])) return "transition";
   }
   return "updated";
+}
+
+function sameSharedFields(before: Record<string, unknown>, after: Record<string, unknown>): boolean {
+  const shared = Object.keys(before).filter((key) => key in after);
+  if (shared.length === Object.keys(before).length && shared.length === Object.keys(after).length) return false;
+  return shared.length > 0 && shared.every((key) => stableStringify(before[key]) === stableStringify(after[key]));
 }
 
 function toWrite(item: KnownItemState): ItemWrite {

@@ -22,6 +22,19 @@ describe("diffRead", () => {
     assert.equal(result.items.length, 1);
   });
 
+  it("refreshes an item silently when only fields were added or dropped", () => {
+    const known = new Map<string, KnownItemState>();
+    apply(known, diffRead({ u: { outcome: "full", items: [item("a", { state: "open", line: 10 })] } }, known, new Set(["u"])).items);
+    const dropped = diffRead({ u: { outcome: "full", items: [item("a", { state: "open" })] } }, known, new Set());
+    assert.equal(dropped.observations.length, 0, "a dropped field is no change");
+    apply(known, dropped.items);
+    const added = diffRead({ u: { outcome: "full", items: [item("a", { state: "open", hash: "x" })] } }, known, new Set());
+    assert.equal(added.observations.length, 0, "an added field is no change");
+    apply(known, added.items);
+    const changed = diffRead({ u: { outcome: "full", items: [item("a", { state: "closed", hash: "x" })] } }, known, new Set());
+    assert.equal(changed.observations.length, 1, "a changed shared field is a change");
+  });
+
   it("refreshes the summary of an unchanged item without an observation", () => {
     const known = new Map<string, KnownItemState>();
     apply(known, diffRead({ u: { outcome: "full", items: [item("a", { state: "open" })] } }, known, new Set(["u"])).items);

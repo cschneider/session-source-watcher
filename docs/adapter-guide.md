@@ -156,6 +156,14 @@ which changes are worth one. The rules that held up in real use:
 - **Keep stored summaries current.** An unchanged item produces no event, but its stored
   summary should still follow the adapter, so fields a newer version adds (such as a pull
   request's head repository) reach watches created before the upgrade.
+- **Project only what a reader would call a change.** Positional data, such as a review
+  comment's line, moves with unrelated commits; show it in the summary, not the projection.
+  Adding or dropping projection fields is safe across upgrades: when every field both versions
+  have is equal, the daemon refreshes the item without an event. Changing what an existing
+  field means is not; give it a new name instead.
+- **Rate the noise you can predict.** Bots delete their own progress comments, and GitHub
+  creates a text-less "commented" review for each thread reply. Neither needs the session:
+  make them passive rather than relying on every writer being recognized.
 
 ### Status and icon
 

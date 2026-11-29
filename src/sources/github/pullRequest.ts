@@ -176,8 +176,13 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     // Readiness only feeds the status, which reports the change.
     if (summary["what"] === "merge readiness") return "passive";
     if (kind === "transition" || kind === "removed" && category === "reviews") return "immediate";
+    // Bots delete their own progress comments; a deleted comment needs no action.
+    if (kind === "removed" && category === "comments") return "passive";
     switch (category) {
       case "reviews":
+        // A comment-only review without text, as GitHub creates for each thread reply,
+        // carries nothing beyond its inline comments, which are reported themselves.
+        if (summary["detail"] === "commented" && !summary["quote"]) return "passive";
         return "immediate";
       case "checks":
         if (summary["failing"] === 1) return "immediate";
@@ -438,7 +443,8 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         key: `${prefix}:${str(comment["id"])}`,
         category: "comments",
         version: updatedAt,
-        projection: { ...body(comment["body"]), author: login(comment["user"]), path: filePath, line: line ?? null },
+        // The line moves with later commits; it is shown, but a move is not a change of the comment.
+        projection: { ...body(comment["body"]), author: login(comment["user"]), path: filePath },
         actor: login(comment["user"]),
         occurredAt: time(updatedAt),
         summary: {
