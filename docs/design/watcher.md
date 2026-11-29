@@ -357,10 +357,14 @@ Projections:
   statuses project `state` per context, including `pending`.
 
 Actors: comments and reviews carry their author. For a new head commit the
-source reads `GET /repos/{o}/{r}/commits/{sha}` and uses the commit's author
-login, or its committer login, as the actor of the `head` item, so a push by
-the watching account is rated by the [identity rule](#importance-and-the-identity-rule).
-An unchanged head is not looked up again.
+source reads the head repository's activity
+(`GET /repos/{head_owner}/{head_repo}/activity?ref=refs/heads/{head_ref}&activity_type=push`)
+and uses the actor of the push whose `after` is the new head as the actor of
+the `head` item, so a push by the watching account is rated by the
+[identity rule](#importance-and-the-identity-rule). A commit's author is not
+used: whoever creates a commit chooses its author email, so it cannot prove
+who pushed. Without a matching push the head has no actor. An unchanged head
+is not looked up again.
 
 Notification hints: once a minute (or GitHub's `X-Poll-Interval`, if longer)
 the daemon reads `GET /notifications?all=true&since=…` once per host and
