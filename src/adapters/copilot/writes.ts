@@ -48,6 +48,22 @@ export function commandOf(args: unknown): string {
  * The command with gh wrapper arguments removed, so `helper gh --repo-dir . -- api ...` reads as
  * `gh api ...`: a wrapper's own options end with `--` before the gh arguments.
  */
+/**
+ * The command with simple shell variables expanded, so `G="helper gh --"; $G pr merge 7` reads
+ * as the gh command it runs. Only plain `NAME=value` and `export NAME=value` assignments in the
+ * same command are used; anything else is left as written.
+ */
+export function expandVariables(command: string): string {
+  const values = new Map<string, string>();
+  let out = "";
+  for (const part of command.split(/(&&|\|\||;|\|)/)) {
+    const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"$`]*)"|'([^']*)'|([^\s"'$`;&|]*))\s*$/.exec(part);
+    if (assignment) values.set(assignment[1]!, assignment[2] ?? assignment[3] ?? assignment[4] ?? "");
+    out += part.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (match, name: string) => values.get(name) ?? match);
+  }
+  return out;
+}
+
 export function unwrapGh(command: string): string {
   // Option values may be quoted and contain spaces, e.g. --repo-dir "/tmp/my worktree".
   return command.replace(/\bgh(?:\s+--?[\w-]+(?:[= ](?!-)(?:"[^"]*"|'[^']*'|[^\s;&|"']+))?)*\s+--\s+/g, "gh ");
@@ -68,7 +84,7 @@ export function extractWrites(toolName: string, toolArgs: unknown, resultText: s
   const writes: ObservedWrite[] = [];
 
   if (SHELL_TOOLS.has(name)) {
-    const command = unwrapGh(commandOf(toolArgs));
+    const command = unwrapGh(expandVariables(commandOf(toolArgs)));
     if (isMutatingGh(command)) {
       const created = fromUrls(resultText, watched);
       writes.push(...created);

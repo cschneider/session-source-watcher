@@ -13,7 +13,7 @@ import { sessionContext } from "./guide.js";
 import { TOOLS } from "./tools.js";
 import { PacketTracker } from "./tracker.js";
 import { execFile } from "node:child_process";
-import { SHELL_TOOLS, commandOf, extractWrites, pushCommands, pushWrites, remoteRepo, type ObservedWrite, type WatchedSource } from "./writes.js";
+import { SHELL_TOOLS, commandOf, expandVariables, extractWrites, pushCommands, pushWrites, remoteRepo, type ObservedWrite, type WatchedSource } from "./writes.js";
 
 const paths = resolvePaths();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -338,7 +338,8 @@ session = await joinSession({
     onPostToolUse: (input) => {
       const resultText = input.toolResult?.textResultForLlm ?? "";
       const report = (found: ObservedWrite[]) => connect().then((connection) => connection.request("writes.report", { writes: found }));
-      if (!MAYBE_WRITE.test(JSON.stringify(input.toolArgs ?? ""))) {
+      const shell = SHELL_TOOLS.has(input.toolName.toLowerCase());
+      if (!MAYBE_WRITE.test(shell ? expandVariables(commandOf(input.toolArgs)) : JSON.stringify(input.toolArgs ?? ""))) {
         const writes = extractWrites(input.toolName, input.toolArgs, resultText, watched);
         debug("onPostToolUse", { toolName: input.toolName, writes });
         if (writes.length) void report(writes).catch(() => {});
@@ -351,7 +352,7 @@ session = await joinSession({
           await refreshWatched(connection);
           const writes = extractWrites(input.toolName, input.toolArgs, resultText, watched);
           if (SHELL_TOOLS.has(input.toolName.toLowerCase())) {
-            writes.push(...(await resolvePushes(commandOf(input.toolArgs), resultText, input.workingDirectory)));
+            writes.push(...(await resolvePushes(expandVariables(commandOf(input.toolArgs)), resultText, input.workingDirectory)));
           }
           debug("onPostToolUse", { toolName: input.toolName, resultText: resultText.slice(0, 500), writes });
           if (writes.length) await report(writes);

@@ -266,7 +266,9 @@ normal change. A push to a same-named branch of another repository, such as a
 fork, never matches.
 
 `gh` called through a wrapper that ends its own options with `--`, such as
-`helper gh --repo-dir . -- api ...`, is read as plain `gh`.
+`helper gh --repo-dir . -- api ...`, is read as plain `gh`. Plain variable
+assignments earlier in the same command (`G="helper gh --"; $G pr merge 7`) are
+expanded first; command substitutions are never evaluated.
 
 URLs that merely appear in the output of read-only commands are ignored.
 Writes are sent with `writes.report` and expire after ten minutes; tool output

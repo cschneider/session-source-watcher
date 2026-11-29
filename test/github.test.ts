@@ -243,6 +243,24 @@ describe("GitHub pull-request status", () => {
     assert.equal(status([]), undefined);
   });
 
+  it("keeps deleted comments and text-less reply reviews informational", () => {
+    const s = source();
+    assert.equal(s.urgency("comments", { what: "comment" }, "removed"), "passive", "a bot deleting its progress comment");
+    assert.equal(s.urgency("reviews", { what: "review", detail: "commented", quote: "" }, "created"), "passive", "the review a thread reply creates");
+    assert.equal(s.urgency("reviews", { what: "review", detail: "commented", quote: "Outcome: action required" }, "created"), "immediate");
+    assert.equal(s.urgency("reviews", { what: "review", detail: "approved", quote: "" }, "created"), "immediate", "an approval without text");
+    assert.equal(s.urgency("reviews", { what: "review" }, "removed"), "immediate", "a dismissed review");
+  });
+
+  it("does not report a review comment that only moved to another line", async () => {
+    routes.set(`${repo}/pulls/7/comments`, { body: [{ id: 31, body: "nit", path: "a.ts", line: 10, updated_at: "2027-01-04T09:41:00Z", user: { login: "rev" }, html_url: "https://github.com/octo/app/pull/7#discussion_r31" }] });
+    const first = itemsOf(await source().read(input()), "comments.review")[0]!;
+    routes.set(`${repo}/pulls/7/comments`, { body: [{ id: 31, body: "nit", path: "a.ts", line: 20, updated_at: "2027-01-04T09:41:00Z", user: { login: "rev" }, html_url: "https://github.com/octo/app/pull/7#discussion_r31" }] });
+    const moved = itemsOf(await source().read(input()), "comments.review")[0]!;
+    assert.deepEqual(first.projection, moved.projection);
+    assert.equal(moved.summary["path"], "a.ts:20", "the current line is still shown");
+  });
+
   it("explains whose turn it is", () => {
     const running = status([...open, ["check:abc:1:Linux", { status: "in_progress", conclusion: "" }, { what: "check Linux" }]])!;
     assert.deepEqual([running.state, running.turn, running.summary], ["checks-running", "others", "checks 0/1 done · no reviews yet"]);
