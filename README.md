@@ -126,11 +126,11 @@ default. When an existing comment or timeline history exceeds 1,000 entries,
 the watch starts tracking that category from its creation time instead of
 traversing the old history. GitHub timestamps have second precision, so activity
 in the same second as watch creation can be included. Historical assessment then omits that category's
-older entries, and incremental reads cannot detect deleted comments.
-
-Each incremental read is bounded to 10 pages of 100: if more activity occurs
-between reads, coverage stays partial and the watch cannot complete its final
-sweep. Unknown timeline formats also show partial coverage.
+older entries, and those oversized histories cannot detect deleted comments.
+Other histories use incremental reads and a daily full reconciliation to detect
+deletions. Incremental traversals read at most 10 pages per tick and resume
+until complete, with coverage partial until the watermark advances. Unrecognized
+timeline events are retained as generic activity without event-specific details.
 
 ## How it works
 

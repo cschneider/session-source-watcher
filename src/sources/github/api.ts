@@ -124,7 +124,7 @@ export class GitHubApi {
 
   async graphql<T>(host: string, query: string, variables: Record<string, unknown>, options: { signal: AbortSignal; scope?: string }): Promise<T> {
     const base = apiBaseFor(host, this.options.apiBase);
-    const url = base.endsWith("/api/v3") ? `${base.slice(0, -3)}graphql` : `${base}/graphql`;
+    const url = base.endsWith("/api/v3") ? `${base.slice(0, -3)}/graphql` : `${base}/graphql`;
     const response = await this.request<{ data?: T; errors?: Array<{ message?: string }> }>(host, url, options, { query, variables });
     if (response.body?.errors?.length || !response.body?.data) {
       throw new GitHubError("server", `GitHub GraphQL: ${response.body?.errors?.map((error) => error.message ?? "unknown error").join("; ") || "missing data"}`);
