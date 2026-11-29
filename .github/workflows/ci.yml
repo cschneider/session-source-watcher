@@ -35,3 +35,14 @@ jobs:
       - run: npm test
       - run: npm run test:e2e
       - run: npm run build
+
+  # One stable check for branch rules, whatever the matrix contains.
+  result:
+    name: CI
+    if: always()
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All test jobs passed
+        run: test "${{ needs.test.result }}" = success
