@@ -194,3 +194,15 @@ describe("GitHub pull-request source", () => {
     assert.equal(result.units["state"]?.outcome, "failed");
   });
 });
+
+describe("GitHub pull-request status", () => {
+  it("maps the pull request state to a display status", () => {
+    const status = (projection: Record<string, unknown>) => source().status(new Map([["pr", projection]]));
+    assert.equal(status({ state: "open", draft: false })?.tone, "active");
+    assert.equal(status({ state: "open", draft: true })?.state, "draft");
+    assert.equal(status({ state: "merged" })?.label, "Merged");
+    assert.equal(status({ state: "closed" })?.tone, "closed");
+    assert.equal(source().status(new Map()), undefined);
+    assert.ok(status({ state: "merged" })!.icon.length > 0);
+  });
+});

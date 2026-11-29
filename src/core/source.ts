@@ -81,6 +81,64 @@ export interface SourceAdapter<L = unknown> {
   canonicalize(input: unknown): { key: string; locator: L; url: string };
   resolveAccount(locator: L): Promise<string>;
   read(input: ReadInput<L>): Promise<ReadResult>;
+  /** Icon shown before the source has been read. */
+  icon?: readonly IconPart[];
+  /** Display state of the source, such as an open or merged pull request, from its known items. */
+  status?(items: ReadonlyMap<string, Record<string, unknown>>): SourceStatus | undefined;
   /** Default urgency of a change, before subscription policy. */
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency;
+}
+
+/** Meaning of a status; user interfaces choose the colors. */
+export type StatusTone = "active" | "draft" | "done" | "closed" | "attention";
+
+/** One shape of a 16x16 icon. Icons are data, never markup. */
+export interface IconPart {
+  shape: "path" | "circle" | "rect" | "line";
+  attrs: Record<string, number | string>;
+}
+
+export interface SourceStatus {
+  /** Stable machine value, such as "merged". */
+  state: string;
+  /** Short text for people, such as "Merged". */
+  label: string;
+  tone: StatusTone;
+  icon: readonly IconPart[];
+}
+
+const ICON_ATTRS: Record<IconPart["shape"], readonly string[]> = {
+  path: ["d"],
+  circle: ["cx", "cy", "r"],
+  rect: ["x", "y", "width", "height", "rx"],
+  line: ["x1", "y1", "x2", "y2"],
+};
+const TONES: readonly StatusTone[] = ["active", "draft", "done", "closed", "attention"];
+
+/** Keep only well-formed icon shapes: known shapes, their geometry attributes, numbers or path data. */
+export function safeIcon(parts: unknown): IconPart[] {
+  if (!Array.isArray(parts)) return [];
+  const safe: IconPart[] = [];
+  for (const part of parts.slice(0, 12)) {
+    const shape = (part as IconPart)?.shape;
+    if (!shape || !Object.hasOwn(ICON_ATTRS, shape)) continue;
+    const attrs: Record<string, number | string> = {};
+    for (const name of ICON_ATTRS[shape]) {
+      const value = (part as IconPart).attrs?.[name];
+      if (typeof value === "number" && Number.isFinite(value)) attrs[name] = value;
+      else if (name === "d" && typeof value === "string" && value.length <= 500 && /^[MmLlHhVvCcSsQqTtAaZz0-9.,\s-]+$/.test(value)) attrs[name] = value;
+    }
+    if (Object.keys(attrs).length) safe.push({ shape, attrs });
+  }
+  return safe;
+}
+
+export function safeStatus(status: SourceStatus | undefined): SourceStatus | undefined {
+  if (!status || typeof status.state !== "string" || typeof status.label !== "string") return undefined;
+  return {
+    state: status.state.slice(0, 40),
+    label: status.label.slice(0, 40),
+    tone: TONES.includes(status.tone) ? status.tone : "active",
+    icon: safeIcon(status.icon),
+  };
 }

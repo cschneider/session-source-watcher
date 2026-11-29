@@ -15,9 +15,13 @@ body{font:13px -apple-system,system-ui,sans-serif;margin:12px;color:#1f2328;back
 h1{font-size:15px;margin:0 0 8px}.row{border:1px solid #d0d7de;border-radius:6px;padding:8px;margin:6px 0}
 .meta{opacity:.75;font-size:12px;margin-top:2px}.state{font-weight:600}button{margin:4px 4px 0 0;font-size:12px;border:1px solid #d0d7de;border-radius:6px;padding:2px 8px;background:#f6f8fa;cursor:pointer}
 a{color:#0969da}@media(prefers-color-scheme:dark){a{color:#4493f8}}
-summary{cursor:pointer}.icon{width:14px;height:14px;vertical-align:-2px;margin:0 6px 0 2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:.8}.change{border-top:1px solid #d0d7de;margin-top:6px;padding-top:6px}
+summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.tone-done{color:#8250df}.tone-closed{color:#cf222e}.tone-attention{color:#9a6700}.done>summary{opacity:.7}.inline{display:inline;margin:0}
+@media(prefers-color-scheme:dark){.tone-active{color:#3fb950}.tone-draft{color:#9198a1}.tone-done{color:#ab7df8}.tone-closed{color:#f85149}.tone-attention{color:#d29922}}
+.icon{width:14px;height:14px;vertical-align:-2px;margin:0 6px 0 2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:1}.change{border-top:1px solid #d0d7de;margin-top:6px;padding-top:6px}
 .badge{font-size:11px;border-radius:10px;padding:0 6px;background:#ddf4ff;color:#0969da}.badge.attn{background:#fff8c5;color:#9a6700}
 @media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
+h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-you{color:#9a6700;opacity:1}
+@media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
 .err{color:#cf222e}</style></head>
 <body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div>
 <script>
@@ -43,21 +47,22 @@ function button(label, action, target) {
   b.onclick = async () => { try { await call("/api/action", { action, target }); await load(); } catch (e) { document.getElementById("error").textContent = e.message; } };
   return b;
 }
-// One small icon per source type, drawn here; unknown types get a dot.
-const ICONS = {
-  "github.pull_request": [["circle", { cx: 4, cy: 3.5, r: 1.6 }], ["circle", { cx: 4, cy: 12.5, r: 1.6 }], ["circle", { cx: 12, cy: 12.5, r: 1.6 }],
-    ["path", { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" }]],
-};
-function icon(type) {
+// Icons come from the source as data; only known shapes and geometry attributes are drawn.
+const ICON_ATTRS = { path: ["d"], circle: ["cx", "cy", "r"], rect: ["x", "y", "width", "height", "rx"], line: ["x1", "y1", "x2", "y2"] };
+function icon(parts, status, type) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
-  for (const [tag, attrs] of ICONS[type] ?? [["circle", { cx: 8, cy: 8, r: 3 }]]) {
-    const part = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) part.setAttribute(k, String(v));
-    svg.append(part);
+  const shapes = Array.isArray(parts) && parts.length ? parts : [{ shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } }];
+  for (const { shape, attrs } of shapes) {
+    if (!Object.hasOwn(ICON_ATTRS, shape)) continue;
+    const node = document.createElementNS(ns, shape);
+    for (const name of ICON_ATTRS[shape]) if (attrs && attrs[name] !== undefined) node.setAttribute(name, String(attrs[name]));
+    svg.append(node);
   }
-  const wrap = el("span"); wrap.title = type.replace(".", " ").replace("_", " "); wrap.append(svg);
+  const wrap = el("span", undefined, status ? "tone-" + status.tone : "");
+  wrap.title = type.replace(".", " ").replace("_", " ") + (status ? " · " + status.label : "");
+  wrap.append(svg);
   return wrap;
 }
 // Expansion chosen by the user, by watch label; kept across refreshes.
@@ -83,14 +88,19 @@ async function load() {
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
     const byWatch = new Map();
     for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
+    // Groups: what needs the user, what is being waited on, and what is finished.
+    const groups = { you: [], waiting: [], done: [] };
+    const groupOf = (watch, events) =>
+      events.some(needsYou) || watch.health === "blocked" ? "you" : ["completed", "expired"].includes(watch.state) ? "done" : "waiting";
     for (const watch of data.watches) {
       const events = byWatch.get(watch.label) ?? [];
       byWatch.delete(watch.label);
-      const row = el("details", undefined, "row");
+      const row = el("details", undefined, watch.state === "completed" ? "row done" : "row");
       row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(needsYou);
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
-      head.append(icon(watch.source.type), link(watch.source.key, watch.source.url));
+      head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.source.key, watch.source.url));
+      if (watch.status && watch.status.tone !== "active") head.append(el("span", " " + watch.status.label, "meta inline"));
       if (events.length) head.append(el("span", " " + events.length + " pending", events.some(needsYou) ? "badge attn" : "badge"));
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
@@ -100,7 +110,12 @@ async function load() {
       row.append(button("Remove", "remove", watch.id));
       if (events.length) for (const ev of events) row.append(changeRow(ev));
       else row.append(el("div", "Nothing pending.", "meta"));
-      w.append(row);
+      groups[groupOf(watch, events)].push(row);
+    }
+    for (const [key, title] of [["you", "Needs you"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
+      if (!groups[key].length) continue;
+      w.append(el("h2", title + " (" + groups[key].length + ")", "group group-" + key));
+      w.append(...groups[key]);
     }
     // Changes of watches no longer listed, such as removed ones, stay visible.
     const orphans = [...byWatch.values()].flat();

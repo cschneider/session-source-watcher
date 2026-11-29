@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { IconPart, SourceStatus } from "../core/source.js";
 import { z } from "zod";
 
 const id = z.string().min(1).max(200);
@@ -157,6 +158,10 @@ export interface WatchView {
   coverage: string;
   pending: number;
   headRef?: string | undefined;
+  /** Display state reported by the source, validated by the daemon. */
+  status?: SourceStatus | undefined;
+  /** Icon of the current status, or of the source type before the first read. */
+  icon: IconPart[];
 }
 
 export interface PendingView {

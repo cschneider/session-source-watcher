@@ -107,6 +107,7 @@ describe("sessionContext", () => {
         label: "w-abc123",
         source: { type: "github.pull_request", key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7" },
         changes: ["reviews"],
+        icon: [],
         origin: "agent",
         reason: "waiting for review",
         state: "active",

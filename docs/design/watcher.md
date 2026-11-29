@@ -228,6 +228,17 @@ interface SourceAdapter<L = unknown> {
 
   /** One bounded read of the due units. Never throws for provider errors. */
   read(input: ReadInput<L>): Promise<ReadResult>;
+
+  /** Optional display: an icon before the first read, and a status from known items. */
+  icon?: IconPart[];
+  status?(items: ReadonlyMap<string, Record<string, unknown>>): SourceStatus | undefined;
+}
+
+interface SourceStatus {
+  state: string;                                 // "merged"
+  label: string;                                 // "Merged"
+  tone: "active" | "draft" | "done" | "closed" | "attention";
+  icon: IconPart[];                              // 16x16 shapes: path, circle, rect, line
 }
 
 interface ReadUnit {
@@ -291,6 +302,13 @@ provider:
 Deletion is therefore only ever inferred from complete full snapshots.
 [Writing adapters](../adapter-guide.md) collects the rules for building a
 reliable source adapter.
+
+The daemon validates a source's status before user interfaces see it: icons
+keep only the four shapes and their geometry attributes, with numbers or path
+data as values, and an unknown tone becomes `active`. Interfaces map tones to
+colors, so a source never supplies markup or styles. A watch that ends with
+its source, such as a merged pull request, stays in the session's list as
+`completed` with its final status.
 Sources whose delta endpoints cannot report deletions schedule a periodic
 `full` read of the same unit.
 

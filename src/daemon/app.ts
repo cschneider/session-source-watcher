@@ -16,6 +16,7 @@ import type {
   WritesReportParams,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
+import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
 import type { SourceRegistry } from "./registry.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, PacketRow, SubscriptionRow } from "./rows.js";
 
@@ -501,6 +502,18 @@ export class App {
     const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
     const lastRead = checkpoints.reduce<number | null>((max, row) => (row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max), null);
     const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
+    let status: SourceStatus | undefined;
+    let icon: IconPart[] = [];
+    try {
+      const adapter = this.sources.get(group.source_type);
+      icon = safeIcon(adapter.icon);
+      if (adapter.status) {
+        const items = this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id);
+        status = safeStatus(adapter.status(new Map(items.map((item) => [item.item_key, json<Record<string, unknown>>(item.projection_json, {})]))));
+      }
+    } catch {
+      status = undefined;
+    }
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
@@ -517,6 +530,8 @@ export class App {
       coverage: coverageText(checkpoints),
       pending,
       headRef,
+      ...(status ? { status } : {}),
+      icon: status?.icon.length ? [...status.icon] : icon,
     };
   }
 

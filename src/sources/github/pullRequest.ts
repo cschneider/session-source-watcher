@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Urgency } from "../../core/model.js";
-import type { ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../../core/source.js";
+import type { IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError } from "./api.js";
 
 export interface PullRequestLocator {
@@ -64,6 +64,14 @@ export function parsePullRequestUrl(input: string): PullRequestLocator {
   return { host: url.host.toLowerCase(), owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
 }
 
+const circle = (cx: number, cy: number): IconPart => ({ shape: "circle", attrs: { cx, cy, r: 1.6 } });
+/** 16x16 icons for pull-request states. */
+const PR_ICONS = {
+  open: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" } }],
+  merged: [circle(4, 3.5), circle(4, 12.5), circle(12, 8), { shape: "path", attrs: { d: "M4 5.1v5.8M4 5.1c0 2.5 2.5 2.9 6.4 2.9" } }],
+  closed: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M10.2 3l3.6 3.6M13.8 3l-3.6 3.6" } }],
+} satisfies Record<string, IconPart[]>;
+
 export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator> {
   readonly type = "github.pull_request";
   readonly categories = ["state", "commits", "reviews", "comments", "checks"] as const;
@@ -84,6 +92,19 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
 
   resolveAccount(locator: PullRequestLocator): Promise<string> {
     return this.api.login(locator.host);
+  }
+
+  readonly icon = PR_ICONS.open;
+
+  status(items: ReadonlyMap<string, Record<string, unknown>>): SourceStatus | undefined {
+    const pr = items.get("pr");
+    const state = pr && typeof pr["state"] === "string" ? pr["state"] : undefined;
+    if (state === "merged") return { state, label: "Merged", tone: "done", icon: PR_ICONS.merged };
+    if (state === "closed") return { state, label: "Closed", tone: "closed", icon: PR_ICONS.closed };
+    if (state !== "open") return undefined;
+    return pr!["draft"] === true
+      ? { state: "draft", label: "Draft", tone: "draft", icon: PR_ICONS.open }
+      : { state, label: "Open", tone: "active", icon: PR_ICONS.open };
   }
 
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {

@@ -262,11 +262,15 @@ a normal change, or the agent declares it with `watch_expect`.
 The result of a session's first new watch asks the agent to open the panel,
 so the user sees what the agent decided to watch. Each watch links to its source, and
 each pending change to the item it is about, such as the comment; only
-`http` and `https` URLs become links. Each watch is a collapsible row: the header shows an
-icon for the source type, the linked source and a pending count, highlighted
+`http` and `https` URLs become links. Each watch is a collapsible row: the header shows the
+source's status icon in the color of its tone, and its label unless it is
+active, the linked source and a pending count, highlighted
 when a change needs the user; the expanded row shows the watch label, details,
 controls and that watch's pending changes. A row opens by itself only when a
-change needs the user, and the user's choice persists across refreshes. The suggestion is made once
+change needs the user, and the user's choice persists across refreshes. Rows are
+grouped as **Needs you** (an escalated or unacknowledged change, or a
+blocked source), **Waiting on others** (active and paused watches) and
+**Done** (completed or expired watches, such as merged pull requests). The suggestion is made once
 per extension process and not after the user opened or closed the panel.
 
 Canvases are an experimental SDK surface. The extension registers one through

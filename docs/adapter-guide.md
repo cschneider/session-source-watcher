@@ -116,6 +116,15 @@ for private or company-internal servers belong in a separate private
 package that registers them with the daemon; they are configuration, not
 changes to this repository.
 
+### Status and icon
+
+A source can describe its current state for the watch list with `status()`:
+a stable `state`, a short `label`, a `tone` (`active`, `draft`, `done`,
+`closed`, `attention`) and a 16x16 icon made of `path`, `circle`, `rect` and
+`line` shapes. Derive it from the items the source already read; it is never a
+reason for an extra request. Keep icons as plain geometry: the daemon drops
+anything else, and interfaces choose the colors.
+
 ### Testing a source
 
 - **Replay recorded payloads.** Keep anonymized, minimal fixtures of real
