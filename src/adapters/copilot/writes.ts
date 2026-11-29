@@ -56,7 +56,7 @@ export function commandOf(args: unknown): string {
 export function expandVariables(command: string): string {
   const values = new Map<string, string>();
   let out = "";
-  for (const part of command.split(/(&&|\|\||;|\|)/)) {
+  for (const part of command.split(/(&&|\|\||;|\||\n)/)) {
     const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"$`]*)"|'([^']*)'|([^\s"'$`;&|]*))\s*$/.exec(part);
     if (assignment) values.set(assignment[1]!, assignment[2] ?? assignment[3] ?? assignment[4] ?? "");
     out += part.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (match, name: string) => values.get(name) ?? match);

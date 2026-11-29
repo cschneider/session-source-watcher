@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Checkpoint, KnownItem, ReadInput, ReadResult } from "../src/core/source.js";
+import { diffRead, fingerprint } from "../src/core/diff.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -128,6 +129,22 @@ describe("GitHub pull-request source", () => {
     assert.equal(mappedAccount("github.com", "octo", join(tmpdir(), "missing-ssw.json")), undefined);
   });
 
+  it("follows notification pages", async () => {
+    const now = Date.UTC(2027, 0, 4, 10);
+    const filler = Array.from({ length: 100 }, (_, i) => ({ updated_at: "2027-01-04T09:59:00Z", subject: { type: "PullRequest", url: `${base}/repos/octo/other/pulls/${i}` } }));
+    routes.set("/notifications", (query) =>
+      query.get("page") === "2"
+        ? { body: [{ updated_at: "2027-01-04T09:59:00Z", subject: { type: "PullRequest", url: `${base}/repos/octo/app/pulls/7` } }] }
+        : { body: filler, headers: { link: `<${base}/notifications?all=true&page=2>; rel="next"` } },
+    );
+    const result = await source().hints(
+      [{ key: "github.com/octo/app#7", locator: parsePullRequestUrl("https://github.com/octo/app/pull/7"), account: "me", lastReadAt: now - 120_000 }],
+      AbortSignal.timeout(5000),
+      now,
+    );
+    assert.deepEqual(result.due, ["github.com/octo/app#7"]);
+  });
+
   it("brings reads forward for watched pull requests with newer notifications", async () => {
     const now = Date.UTC(2027, 0, 4, 10);
     const thread = (n: number, at: string, type = "PullRequest") => ({ updated_at: at, subject: { type, url: `${base}/repos/octo/app/pulls/${n}` } });
@@ -178,9 +195,17 @@ describe("GitHub pull-request source", () => {
     routes.set(`${repo}/issues/7/comments`, { body: long("b") });
     const second = itemsOf(await source().read(input()), "comments.issue")[0]!;
     assert.notDeepEqual(first.projection, second.projection, "a change past the limit is a change");
-    routes.set(`${repo}/issues/7/comments`, { body: [{ id: 21, body: "LGTM", updated_at: "2027-01-04T09:40:00Z", user: { login: "rev" }, html_url: "https://github.com/octo/app/pull/7#issuecomment-21" }] });
-    const plain = itemsOf(await source().read(input()), "comments.issue")[0]!;
-    assert.equal("bodyHash" in plain.projection, false, "short comments keep their projection unchanged");
+    // A comment of exactly the stored length that is then extended still changes a shared field.
+    const exact = (text: string) => [{ id: 23, body: text, updated_at: "2027-01-04T09:42:00Z", user: { login: "rev" }, html_url: "https://github.com/octo/app/pull/7#issuecomment-23" }];
+    routes.set(`${repo}/issues/7/comments`, { body: exact("y".repeat(2000)) });
+    const before = itemsOf(await source().read(input()), "comments.issue")[0]!;
+    routes.set(`${repo}/issues/7/comments`, { body: exact("y".repeat(2000) + " and more") });
+    const after = itemsOf(await source().read(input()), "comments.issue")[0]!;
+    assert.equal(before.projection["body"], after.projection["body"], "the stored text is the same");
+    assert.notEqual(before.projection["bodyHash"], after.projection["bodyHash"], "the hash differs");
+    const known = new Map([[before.key, { key: before.key, unit: "comments.issue", revision: 1, fingerprint: fingerprint(before.projection), projection: before.projection, missingCount: 0, summary: before.summary, removed: false }]]);
+    const diff = diffRead({ "comments.issue": { outcome: "delta", items: [after], cursor: "2027-01-04T09:42:00Z" } }, known, new Set());
+    assert.equal(diff.observations.length, 1, "the edit is reported");
   });
 
   it("names the head repository in the pull request summary", async () => {

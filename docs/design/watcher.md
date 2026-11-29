@@ -367,8 +367,9 @@ within about a minute instead of at the next cadence. The request is read-only
 and marks nothing as read. Notifications cover pull requests the account
 participates in or watches; other pull requests rely on polling alone, which
 also remains the fallback when the feed is unavailable (an account whose feed
-returns 401, 403 or 404 is skipped for an hour). Check runs rarely notify, so
-checks keep their cadence.
+returns 401, 403 or 404 is skipped for an hour). Up to five pages of 100
+notifications are read per account. A group backing off after a failed read
+keeps its retry time. Check runs rarely notify, so checks keep their cadence.
 
 Scheduling per unit, each with its own `next_due_at`:
 
