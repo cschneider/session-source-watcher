@@ -275,7 +275,9 @@ const canvasServer = new CanvasServer({
     const result =
       action === "resolve"
         ? await connection.request("escalation.resolve", { session: bindingId, event: target })
-        : await connection.request(`watch.${action}`, { session: bindingId, watch: target });
+        : action === "refresh"
+          ? await connection.request("watch.refresh", { session: bindingId })
+          : await connection.request(`watch.${action}`, { session: bindingId, watch: target });
     if (agent) await refreshWatched(agent);
     return result;
   },

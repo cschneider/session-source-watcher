@@ -122,6 +122,32 @@ describe("daemon", () => {
     assert.equal(h.source.reads, reads, "still backing off");
   });
 
+  it("reads a source soon after the session's own write", async () => {
+    await addWatch();
+    await cycle();
+    const reads = h.source.reads;
+    h.clock.advance(10_000);
+    await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "pr", change: "state" }] });
+    h.clock.advance(4_000);
+    await h.daemon.collector.tick();
+    assert.equal(h.source.reads, reads, "not before five seconds");
+    h.clock.advance(1_500);
+    await h.daemon.collector.tick();
+    assert.equal(h.source.reads, reads + 1, "well before the cadence");
+  });
+
+  it("refreshes all of a session's watches at most every ten seconds", async () => {
+    await addWatch();
+    await cycle();
+    const reads = h.source.reads;
+    h.clock.advance(5_000);
+    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 1 });
+    await h.daemon.collector.tick();
+    assert.equal(h.source.reads, reads + 1);
+    h.clock.advance(5_000);
+    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 0 }, "throttled");
+  });
+
   it("keeps one outstanding packet per session", async () => {
     await addWatch();
     await cycle();

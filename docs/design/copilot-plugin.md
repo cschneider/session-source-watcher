@@ -271,7 +271,9 @@ assignments earlier in the same command (`G="helper gh --"; $G pr merge 7`) are
 expanded first; command substitutions are never evaluated.
 
 URLs that merely appear in the output of read-only commands are ignored.
-Writes are sent with `writes.report` and expire after ten minutes; tool output
+Writes are sent with `writes.report` and expire after ten minutes; the daemon
+reads a source within five seconds of a reported write, so the session's own
+merge or push is reflected right away; tool output
 content is never forwarded. A write the extension cannot recognize arrives as
 a normal change, or the agent declares it with `watch_expect`.
 
@@ -290,8 +292,13 @@ grouped by whose turn it is: **Needs action** (the source's status is the
 session's turn, a change needs the user, or the source is blocked), **Waiting
 on others** and **Done** (finished sources and completed or expired watches).
 The header shows the status label in its tone and the status summary below. Pause, resume and
-remove are icon buttons at the end of the header; remove needs a second click
-within a few seconds, because the agent cannot re-add a watch the user removed.
+remove are icon buttons at the end of the header; remove shows only while the
+pointer is over the watch and needs a second click within a few seconds,
+because the agent cannot re-add a watch the user removed. **Remove all** next
+to the Done heading removes every finished watch, also after a second click.
+A refresh button at the top reads every watch of the session now
+(`watch.refresh`, at most every ten seconds; sources backing off after a rate
+limit or an authentication failure keep their retry time).
 Passive changes are not listed; the status summary covers them. The suggestion is made once
 per extension process and not after the user opened or closed the panel.
 
