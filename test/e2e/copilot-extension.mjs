@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,6 +43,8 @@ process.on("message", async (command) => {
       result = await tool.handler(command.args, { sessionId: "e2e-session", toolCallId: "c1", toolName: command.name });
     } else if (command.type === "sessionStart") {
       result = await config.hooks.onSessionStart({ source: "startup", sessionId: "e2e-session", timestamp: new Date(), workingDirectory: "/" });
+    } else if (command.type === "postToolUse") {
+      result = await config.hooks.onPostToolUse({ sessionId: "e2e-session", timestamp: new Date(), workingDirectory: "/", toolName: "bash", toolArgs: command.args, toolResult: { textResultForLlm: "", resultType: "success" } });
     } else if (command.type === "canvas") {
       result = await config.canvases.definitions[0].options.open({ instanceId: "c1" });
     }
@@ -118,6 +121,19 @@ try {
     if (/coverage complete/.test(listed.textResultForLlm)) break;
   }
   assert.match(listed.textResultForLlm, /coverage complete/, "daemon read the pull request");
+
+  // A quiet push right after the watch was added: the extension learns the head branch from the daemon.
+  await call({ type: "postToolUse", args: { command: "git push -q origin HEAD:refs/heads/fix" } });
+  let pending;
+  for (let i = 0; i < 20; i++) {
+    await sleep(100);
+    pending = (await call({ type: "tool", name: "watch_pending", args: {} })).textResultForLlm;
+    const db = new DatabaseSync(join(state, "state.db"), { readOnly: true });
+    const writes = db.prepare("SELECT change FROM expected_writes WHERE item_key = 'head'").all();
+    db.close();
+    if (writes.length) break;
+    if (i === 19) assert.fail("the quiet push was not reported as an own write");
+  }
 
   const bad = await call({ type: "tool", name: "watch_add", args: { source: "https://example.com/nope", reason: "x" } });
   assert.equal(bad.resultType, "failure");

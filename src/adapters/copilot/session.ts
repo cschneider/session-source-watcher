@@ -17,6 +17,8 @@ import { extractWrites, type WatchedSource } from "./writes.js";
 const paths = resolvePaths();
 const here = dirname(fileURLToPath(import.meta.url));
 const tracker = new PacketTracker();
+/** Commands that may write to a watched source even when the first extraction found nothing. */
+const MAYBE_WRITE = /\bgit\s+push\b|\bgh\b[^"]*\bpr\s+(merge|close|reopen|ready|comment|review)\b/;
 const MUTATING = new Set(["watch.add", "watch.update", "watch.pause", "watch.resume", "watch.remove"]);
 
 let session: JoinedSession | undefined;
@@ -271,7 +273,21 @@ session = await joinSession({
         resultText: (input.toolResult?.textResultForLlm ?? "").slice(0, 500),
         writes,
       });
-      if (writes.length) void connect().then((connection) => connection.request("writes.report", { writes })).catch(() => {});
+      const report = (found: typeof writes) => connect().then((connection) => connection.request("writes.report", { writes: found }));
+      if (writes.length) {
+        void report(writes).catch(() => {});
+      } else if (MAYBE_WRITE.test(JSON.stringify(input.toolArgs ?? ""))) {
+        // The local watch list can predate the first read of a source (for example its head branch);
+        // refresh it once before concluding that a push or state change touched nothing watched.
+        void connect()
+          .then(async (connection) => {
+            await refreshWatched(connection);
+            const retry = extractWrites(input.toolName, input.toolArgs, input.toolResult?.textResultForLlm ?? "", watched);
+            debug("onPostToolUse.retry", { writes: retry });
+            if (retry.length) await report(retry);
+          })
+          .catch(() => {});
+      }
     },
     onAgentStop: (input) => {
       debug("onAgentStop", { input });
