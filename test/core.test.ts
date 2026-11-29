@@ -134,9 +134,14 @@ describe("source status and icons", () => {
     ]);
   });
 
-  it("normalizes a status and its tone", () => {
-    assert.deepEqual(safeStatus({ state: "merged", label: "Merged", tone: "done", icon: [] }), { state: "merged", label: "Merged", tone: "done", icon: [] });
-    assert.equal(safeStatus({ state: "x", label: "X", tone: "neon" as never, icon: [] })?.tone, "active");
+  it("normalizes a status, its turn, urgency and summary", () => {
+    const merged = safeStatus({ state: "merged", label: "Merged", turn: "none", tone: "done", icon: [] });
+    assert.deepEqual(merged, { state: "merged", label: "Merged", turn: "none", urgency: "passive", tone: "done", icon: [] });
+    const odd = safeStatus({ state: "x", label: "X", summary: "a\nb", turn: "bogus" as never, tone: "neon" as never, icon: [] })!;
+    assert.equal(odd.tone, "active");
+    assert.equal(odd.turn, "others");
+    assert.equal(odd.summary, "a b");
+    assert.equal(safeStatus({ state: "ready", label: "Ready", turn: "session", tone: "active", icon: [] })?.urgency, "batched");
     assert.equal(safeStatus(undefined), undefined);
   });
 });

@@ -13,7 +13,10 @@ export function sessionContext(watches: readonly WatchView[]): string {
   const active = watches.filter((watch) => watch.state === "active" || watch.state === "paused");
   if (!active.length) return GUIDE;
   const lines = active.map(
-    (watch) => `- ${watch.label} ${watch.source.key} (${watch.changes.join(", ")}) ${watch.state}${watch.reason ? `: ${watch.reason}` : ""}`,
+    (watch) =>
+      `- ${watch.label} ${watch.source.key} (${watch.changes.join(", ")}) ${watch.state}` +
+      (watch.status ? `, ${watch.status.label}${watch.status.turn === "session" ? " (your turn)" : ""}` : "") +
+      (watch.reason ? `: ${watch.reason}` : ""),
   );
   return `${GUIDE}\n\nCurrent watches of this session:\n${lines.join("\n")}`;
 }

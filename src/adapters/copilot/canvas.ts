@@ -23,6 +23,7 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-you{color:#9a6700;opacity:1}
 @media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
 .fyi{margin-top:6px}.fyi .change{opacity:.75}
+.label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
 .err{color:#cf222e}</style></head>
 <body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div>
 <script>
@@ -91,8 +92,11 @@ async function load() {
     for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
     // Groups: what needs the user, what is being waited on, and what is finished.
     const groups = { you: [], waiting: [], done: [] };
+    // The source's status says whose turn it is; changes that need the user and blocked sources come first.
     const groupOf = (watch, events) =>
-      events.some(needsYou) || watch.health === "blocked" ? "you" : ["completed", "expired"].includes(watch.state) ? "done" : "waiting";
+      events.some(needsYou) || watch.health === "blocked" || watch.status?.turn === "session"
+        ? "you"
+        : ["completed", "expired"].includes(watch.state) || watch.status?.turn === "none" ? "done" : "waiting";
     for (const watch of data.watches) {
       const events = byWatch.get(watch.label) ?? [];
       byWatch.delete(watch.label);
@@ -101,11 +105,12 @@ async function load() {
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
       head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.source.key, watch.source.url));
-      if (watch.status && watch.status.tone !== "active") head.append(el("span", " " + watch.status.label, "meta inline"));
+      if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
       // Passive changes, such as passing checks, never wake the session; they are not counted.
       const active = events.filter((ev) => ev.urgency !== "passive");
       const passive = events.filter((ev) => ev.urgency === "passive");
       if (active.length) head.append(el("span", " " + active.length + " pending", active.some(needsYou) ? "badge attn" : "badge"));
+      if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
@@ -122,7 +127,7 @@ async function load() {
       }
       groups[groupOf(watch, events)].push(row);
     }
-    for (const [key, title] of [["you", "Needs you"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
+    for (const [key, title] of [["you", "Needs action"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
       if (!groups[key].length) continue;
       w.append(el("h2", title + " (" + groups[key].length + ")", "group group-" + key));
       w.append(...groups[key]);

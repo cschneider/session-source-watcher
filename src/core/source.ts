@@ -83,8 +83,11 @@ export interface SourceAdapter<L = unknown> {
   read(input: ReadInput<L>): Promise<ReadResult>;
   /** Icon shown before the source has been read. */
   icon?: readonly IconPart[];
-  /** Display state of the source, such as an open or merged pull request, from its known items. */
-  status?(items: ReadonlyMap<string, Record<string, unknown>>): SourceStatus | undefined;
+  /**
+   * The source's status from its known items, such as a pull request that is ready to merge.
+   * Return undefined when it cannot be determined; the daemon keeps the previous status.
+   */
+  status?: ((items: ReadonlyMap<string, StatusItem>) => SourceStatus | undefined) | undefined;
   /** Default urgency of a change, before subscription policy. */
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency;
 }
@@ -98,11 +101,24 @@ export interface IconPart {
   attrs: Record<string, number | string>;
 }
 
+/** Who has to act next: the watching session, someone else, or nobody because the source is finished. */
+export type StatusTurn = "session" | "others" | "none";
+
+export interface StatusItem {
+  projection: Record<string, unknown>;
+  summary: Record<string, string | number>;
+}
+
 export interface SourceStatus {
-  /** Stable machine value, such as "merged". */
+  /** Stable machine value, such as "ready". A change of state is a status change. */
   state: string;
-  /** Short text for people, such as "Merged". */
+  /** Short text for people, such as "Ready to merge". */
   label: string;
+  /** One line explaining the state, such as "2 approvals · 2/2 checks passed". Changes of it alone are not reported. */
+  summary?: string;
+  turn: StatusTurn;
+  /** Urgency of a change into this status; defaults to batched when it is the session's turn, otherwise passive. */
+  urgency?: Urgency;
   tone: StatusTone;
   icon: readonly IconPart[];
 }
@@ -133,11 +149,19 @@ export function safeIcon(parts: unknown): IconPart[] {
   return safe;
 }
 
+const TURNS: readonly StatusTurn[] = ["session", "others", "none"];
+const URGENCIES: readonly Urgency[] = ["immediate", "batched", "passive"];
+
 export function safeStatus(status: SourceStatus | undefined): SourceStatus | undefined {
-  if (!status || typeof status.state !== "string" || typeof status.label !== "string") return undefined;
+  if (!status || typeof status.state !== "string" || !status.state || typeof status.label !== "string") return undefined;
+  const turn = TURNS.includes(status.turn) ? status.turn : "others";
+  const summary = typeof status.summary === "string" ? status.summary.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) : "";
   return {
     state: status.state.slice(0, 40),
-    label: status.label.slice(0, 40),
+    label: status.label.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 40),
+    ...(summary ? { summary } : {}),
+    turn,
+    urgency: status.urgency && URGENCIES.includes(status.urgency) ? status.urgency : turn === "session" ? "batched" : "passive",
     tone: TONES.includes(status.tone) ? status.tone : "active",
     icon: safeIcon(status.icon),
   };

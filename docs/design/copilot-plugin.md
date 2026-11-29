@@ -268,9 +268,10 @@ active, the linked source and a pending count, highlighted
 when a change needs the user; the expanded row shows the watch label, details,
 controls and that watch's pending changes. A row opens by itself only when a
 change needs the user, and the user's choice persists across refreshes. Rows are
-grouped as **Needs you** (an escalated or unacknowledged change, or a
-blocked source), **Waiting on others** (active and paused watches) and
-**Done** (completed or expired watches, such as merged pull requests). The suggestion is made once
+grouped by whose turn it is: **Needs action** (the source's status is the
+session's turn, a change needs the user, or the source is blocked), **Waiting
+on others** and **Done** (finished sources and completed or expired watches).
+The header shows the status label in its tone and the status summary below. The suggestion is made once
 per extension process and not after the user opened or closed the panel.
 
 Canvases are an experimental SDK surface. The extension registers one through

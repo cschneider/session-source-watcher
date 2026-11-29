@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Urgency } from "../../core/model.js";
-import type { IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, UnitResult } from "../../core/source.js";
+import type { IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError } from "./api.js";
 
 export interface PullRequestLocator {
@@ -96,18 +96,75 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
 
   readonly icon = PR_ICONS.open;
 
-  status(items: ReadonlyMap<string, Record<string, unknown>>): SourceStatus | undefined {
-    const pr = items.get("pr");
-    const state = pr && typeof pr["state"] === "string" ? pr["state"] : undefined;
-    if (state === "merged") return { state, label: "Merged", tone: "done", icon: PR_ICONS.merged };
-    if (state === "closed") return { state, label: "Closed", tone: "closed", icon: PR_ICONS.closed };
-    if (state !== "open") return undefined;
-    return pr!["draft"] === true
-      ? { state: "draft", label: "Draft", tone: "draft", icon: PR_ICONS.open }
-      : { state, label: "Open", tone: "active", icon: PR_ICONS.open };
+  status(items: ReadonlyMap<string, StatusItem>): SourceStatus | undefined {
+    const pr = items.get("pr")?.projection;
+    const state = typeof pr?.["state"] === "string" ? pr["state"] : undefined;
+    if (!pr || !state) return undefined;
+    const merged = (summary: string): SourceStatus => ({ state: "merged", label: "Merged", summary, turn: "none", tone: "done", icon: PR_ICONS.merged });
+    if (state === "merged") return merged(items.get("pr")?.summary["actor"] ? `merged by @${items.get("pr")!.summary["actor"]}` : "merged");
+    if (state === "closed") return { state: "closed", label: "Closed", summary: "closed without merging", turn: "none", tone: "closed", icon: PR_ICONS.closed };
+
+    // Latest decisive review per reviewer.
+    const reviews = new Map<string, string>();
+    for (const [key, item] of items) {
+      if (!key.startsWith("review:")) continue;
+      const decision = String(item.projection["state"] ?? "");
+      const actor = String(item.summary["actor"] ?? "");
+      if (actor && (decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "DISMISSED")) reviews.set(actor, decision);
+    }
+    const approvals = [...reviews.values()].filter((d) => d === "APPROVED").length;
+    const requesters = [...reviews].filter(([, d]) => d === "CHANGES_REQUESTED").map(([actor]) => `@${actor}`);
+
+    // Checks and commit statuses of the current head commit only.
+    const sha = String(items.get("head")?.projection["sha"] ?? "");
+    let total = 0;
+    let done = 0;
+    const failing: string[] = [];
+    for (const [key, item] of items) {
+      if (!sha || !(key.startsWith(`check:${sha}:`) || key.startsWith(`status:${sha}:`))) continue;
+      total++;
+      const name = String(item.summary["what"] ?? "").replace(/^(check|status) /, "");
+      if (key.startsWith("check:")) {
+        if (item.projection["status"] === "completed") done++;
+        if (FAILING.has(String(item.projection["conclusion"] ?? ""))) failing.push(name);
+      } else {
+        const s = String(item.projection["state"] ?? "");
+        if (s !== "pending") done++;
+        if (s === "failure" || s === "error") failing.push(name);
+      }
+    }
+    const checks = !total
+      ? ""
+      : failing.length
+        ? `${failing.length} check${failing.length > 1 ? "s" : ""} failing (${failing.slice(0, 3).join(", ")})`
+        : done < total
+          ? `checks ${done}/${total} done`
+          : `${total}/${total} checks passed`;
+    const parts = (...values: string[]) => values.filter(Boolean).join(" · ");
+    const reviewText = requesters.length
+      ? `${requesters.slice(0, 3).join(", ")} requested changes`
+      : approvals
+        ? `${approvals} approval${approvals > 1 ? "s" : ""}`
+        : "no reviews yet";
+    const readiness = items.get("merge")?.projection["readiness"];
+    const open = (status: string, label: string, turn: SourceStatus["turn"], tone: SourceStatus["tone"], summary: string): SourceStatus => ({
+      state: status, label, summary, turn, tone, icon: PR_ICONS.open,
+    });
+
+    if (pr["draft"] === true) return open("draft", "Draft", "session", "draft", parts(checks, reviewText));
+    if (readiness === "conflicts") return open("conflicts", "Merge conflicts", "session", "attention", parts("conflicts with the base branch", checks));
+    if (failing.length) return open("checks-failing", "Checks failing", "session", "attention", parts(checks, reviewText));
+    if (requesters.length) return open("changes-requested", "Changes requested", "session", "attention", parts(reviewText, checks));
+    if (total && done < total) return open("checks-running", "Checks running", "others", "active", parts(checks, reviewText));
+    if (readiness === "ready") return open("ready", "Ready to merge", "session", "active", parts(reviewText, checks));
+    if (readiness === "behind") return open("behind", "Behind base", "session", "attention", parts("the base branch has newer commits", checks));
+    if (readiness === "pending") return undefined; // GitHub has not computed mergeability yet
+    return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
   }
 
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {
+    // Readiness only feeds the status, which reports the change.
+    if (summary["what"] === "merge readiness") return "passive";
     if (kind === "transition" || kind === "removed" && category === "reviews") return "immediate";
     switch (category) {
       case "reviews":
@@ -152,7 +209,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         updatedHint = cache["state.updatedAt"] !== updatedAt;
         cache["state.updatedAt"] = updatedAt;
         headSha = str((pr["head"] as Json)?.["sha"]);
-        units["state"] = { outcome: "full", items: this.stateItems(pr) };
+        units["state"] = { outcome: "full", items: this.stateItems(pr, input.items.get("merge")) };
       }
       nextDueS["state"] = input.cadenceS;
     } catch (error) {
@@ -225,7 +282,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     return result;
   }
 
-  private stateItems(pr: Json): ObservedItem[] {
+  private stateItems(pr: Json, previous?: KnownItem): ObservedItem[] {
     const head = pr["head"] as Json;
     const base = pr["base"] as Json;
     const merged = pr["merged"] === true;
@@ -255,6 +312,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
           settled: 1,
         },
       },
+      this.readinessItem(pr, state, htmlUrl, previous),
       {
         key: "head",
         category: "commits",
@@ -263,6 +321,39 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         summary: { what: "new commit", detail: sha.slice(0, 7), url: `${htmlUrl}/commits/${sha}` },
       },
     ];
+  }
+
+  /**
+   * Whether the pull request can be merged, from GitHub's mergeable_state. GitHub computes it
+   * asynchronously and reports "unknown" meanwhile; the previous value is kept then.
+   */
+  private readinessItem(pr: Json, state: string, htmlUrl: string, previous?: KnownItem): ObservedItem {
+    const known: Record<string, string> = {
+      clean: "ready",
+      dirty: "conflicts",
+      behind: "behind",
+      blocked: "not-ready",
+      unstable: "not-ready",
+      has_hooks: "not-ready",
+      draft: "draft",
+    };
+    const prior = typeof previous?.projection["readiness"] === "string" ? (previous.projection["readiness"] as string) : "pending";
+    const readiness = state !== "open" ? "closed" : pr["draft"] === true ? "draft" : (known[str(pr["mergeable_state"])] ?? prior);
+    const detail: Record<string, string> = {
+      ready: "ready to merge",
+      conflicts: "has merge conflicts",
+      behind: "behind its base branch",
+      "not-ready": "not ready to merge yet",
+      draft: "draft",
+      closed: state,
+      pending: "readiness not computed yet",
+    };
+    return {
+      key: "merge",
+      category: "state",
+      projection: { readiness },
+      summary: { what: "merge readiness", detail: detail[readiness] ?? readiness, url: htmlUrl },
+    };
   }
 
   private async pages<T>(

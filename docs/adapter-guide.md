@@ -118,12 +118,25 @@ changes to this repository.
 
 ### Status and icon
 
-A source can describe its current state for the watch list with `status()`:
-a stable `state`, a short `label`, a `tone` (`active`, `draft`, `done`,
-`closed`, `attention`) and a 16x16 icon made of `path`, `circle`, `rect` and
-`line` shapes. Derive it from the items the source already read; it is never a
-reason for an extra request. Keep icons as plain geometry: the daemon drops
-anything else, and interfaces choose the colors.
+A source describes where its lifecycle stands with `status()`. Sessions care
+about milestones, such as a pull request that is ready to merge or a build that
+failed, more than about the individual items behind them. A status has a stable
+`state`, a short `label`, a one-line `summary` of why, whose `turn` it is
+(`session`, `others`, or `none` when finished), an optional `urgency`, a `tone`
+(`active`, `draft`, `done`, `closed`, `attention`) and a 16x16 icon made of
+`path`, `circle`, `rect` and `line` shapes.
+
+- Derive it from the items the source already read; it is never a reason for
+  an extra request.
+- Return `undefined` while the provider has not settled a value (GitHub's
+  `mergeable_state` is `unknown` until it is computed); the daemon keeps the
+  previous status.
+- Only `state` changes are reported. Put changing counts, such as "checks 3/5
+  done", in the summary.
+- Items that only feed the status, such as a readiness flag, should be
+  `passive`, so the status reports the change once.
+- Keep icons as plain geometry: the daemon drops anything else, and interfaces
+  choose the colors.
 
 ### Testing a source
 

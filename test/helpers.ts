@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock } from "../src/core/clock.js";
 import type { Urgency } from "../src/core/model.js";
-import type { ObservedItem, ReadInput, ReadResult, SourceAdapter, UnitResult } from "../src/core/source.js";
+import type { ObservedItem, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
 import { Daemon } from "../src/daemon/daemon.js";
 import { silentLogger } from "../src/daemon/log.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
@@ -27,6 +27,13 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
   fail: ReadResult["error"] | undefined;
   reads = 0;
   lastInput: ReadInput<{ name: string }> | undefined;
+  /** Status for tests; undefined disables the status feature. */
+  statusOf: ((items: ReadonlyMap<string, StatusItem>) => SourceStatus | undefined) | undefined;
+  partial = false;
+
+  get status() {
+    return this.statusOf;
+  }
 
   canonicalize(input: unknown) {
     const raw = typeof input === "string" ? input : String((input as { url?: string }).url);
@@ -49,7 +56,9 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
     if (this.fail) return { units: { state: { outcome: "failed", error: this.fail.message } }, cache: input.cache, error: this.fail };
     const units: Record<string, UnitResult> = {
       state: { outcome: "full", items: this.items.filter((i) => i.category === "state") },
-      comments: { outcome: "full", items: this.items.filter((i) => i.category === "comments") },
+      comments: this.partial
+        ? { outcome: "partial", items: this.items.filter((i) => i.category === "comments") }
+        : { outcome: "full", items: this.items.filter((i) => i.category === "comments") },
     };
     return { units, cache: input.cache, terminal: this.terminal };
   }

@@ -4,6 +4,7 @@ import { connect } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Connection } from "../src/protocol/connection.js";
 import type { PendingView, ReconcileParams, WatchView } from "../src/protocol/methods.js";
+import type { ObservedItem, SourceStatus, StatusItem } from "../src/core/source.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
 import { coverageText, writeMatches } from "../src/daemon/app.js";
 import type { CheckpointRow } from "../src/daemon/rows.js";
@@ -396,5 +397,48 @@ describe("writeMatches", () => {
     assert.equal(writeMatches("push", undefined, "created", "abc1234def"), false);
     assert.equal(writeMatches("push", "abc1234", "updated", "abc1234def"), true);
     assert.equal(writeMatches("push", "fff0000", "updated", "abc1234def"), false);
+  });
+});
+
+describe("source status", () => {
+  const state = (value: string): ObservedItem => ({ key: "s", category: "state", projection: { value }, summary: { what: "state", detail: value } });
+  const status = (items: ReadonlyMap<string, StatusItem>): SourceStatus => {
+    const value = String(items.get("s")?.projection["value"] ?? "waiting");
+    return value === "ready"
+      ? { state: "ready", label: "Ready", summary: "all good", turn: "session", tone: "active", icon: [] }
+      : { state: "waiting", label: "Waiting", turn: "others", tone: "active", icon: [] };
+  };
+  const statusEvents = async () => (await adapter.request<PendingView>("watch.pending")).events.filter((e) => e.summary["what"] === "status");
+
+  it("takes the first status as baseline and reports a change seen by two complete reads", async () => {
+    h.source.statusOf = status;
+    h.source.items = [{ ...state("waiting"), summary: { what: "state", detail: "waiting", urgency: "passive" } }];
+    await addWatch();
+    await cycle();
+    let view = (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal(view.status?.state, "waiting");
+
+    h.source.items = [{ ...state("ready"), summary: { what: "state", detail: "ready", urgency: "passive" } }];
+    h.clock.advance(61_000);
+    await cycle();
+    view = (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal(view.status?.state, "waiting", "one read is not enough");
+    assert.equal((await statusEvents()).length, 0);
+
+    h.source.partial = true;
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal((await statusEvents()).length, 0, "a partial read does not count");
+
+    h.source.partial = false;
+    h.clock.advance(61_000);
+    await cycle();
+    view = (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal(view.status?.state, "ready");
+    assert.equal(view.status?.summary, "all good");
+    const events = await statusEvents();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.urgency, "batched", "the session's turn wakes the session");
+    assert.equal(events[0]!.summary["detail"], "Ready");
   });
 });

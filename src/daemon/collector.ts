@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Clock } from "../core/clock.js";
-import { diffRead, type KnownItemState } from "../core/diff.js";
+import { diffRead, type DiffObservation, type KnownItemState } from "../core/diff.js";
 import { ulid } from "../core/ids.js";
-import type { SubscriptionPolicy } from "../core/model.js";
-import type { Checkpoint, ReadResult, SourceAdapter } from "../core/source.js";
+import type { SubscriptionPolicy, Urgency } from "../core/model.js";
+import { safeStatus, type Checkpoint, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
 import { json, type Store } from "../store/store.js";
 import { writeMatches, type App } from "./app.js";
 import type { Logger } from "./log.js";
@@ -164,6 +164,58 @@ export class Collector {
     );
   }
 
+  /**
+   * Recompute the source's status after a read. Only reads that leave every unit complete count,
+   * and a new state must be seen by two such reads before it replaces the current one, so a
+   * partial read or a brief flip never produces a status change. Returns the change, if any.
+   */
+  private evaluateStatus(group: GroupRow, adapter: SourceAdapter): (DiffObservation & { urgency?: Urgency }) | undefined {
+    if (!adapter.status) return undefined;
+    const incomplete = this.store.get<{ n: number }>(
+      "SELECT count(*) AS n FROM checkpoints WHERE group_id = ? AND (coverage <> 'complete' OR complete_through IS NULL)",
+      group.id,
+    )!.n;
+    if (incomplete) return undefined;
+    const items = new Map(
+      [...this.loadItems(group.id).values()].filter((item) => !item.removed).map((item) => [item.key, { projection: item.projection, summary: item.summary }]),
+    );
+    let next: SourceStatus | undefined;
+    try {
+      next = safeStatus(adapter.status(items));
+    } catch {
+      next = undefined;
+    }
+    if (!next) return undefined;
+    const stored = group.status_json ? json<SourceStatus & { revision?: number }>(group.status_json, undefined as never) : undefined;
+    const save = (status: SourceStatus, revision: number, candidate: string | null) =>
+      this.store.run("UPDATE collection_groups SET status_json = ?, status_candidate = ? WHERE id = ?", JSON.stringify({ ...status, revision }), candidate, group.id);
+    if (!stored) {
+      save(next, 0, null); // the first status is the baseline
+      return undefined;
+    }
+    const revision = stored.revision ?? 0;
+    if (stored.state === next.state) {
+      save(next, revision, null); // same state: refresh label, summary and icon without an event
+      return undefined;
+    }
+    if (group.status_candidate !== next.state) {
+      this.store.run("UPDATE collection_groups SET status_candidate = ? WHERE id = ?", next.state, group.id);
+      return undefined;
+    }
+    save(next, revision + 1, null);
+    return {
+      itemKey: "status",
+      unit: "status",
+      revision: revision + 1,
+      kind: "transition",
+      category: "state",
+      version: next.state,
+      summary: { what: "status", detail: next.label, ...(next.summary ? { quote: next.summary } : {}), url: group.source_url, turn: next.turn },
+      previous: { detail: stored.label },
+      ...(next.urgency ? { urgency: next.urgency } : {}),
+    };
+  }
+
   /** Apply one read atomically. Returns the bindings that received events. */
   commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number): Set<string> {
     const now = this.clock.now();
@@ -227,11 +279,14 @@ export class Collector {
         );
       }
 
+      const statusObservation = this.evaluateStatus(current, adapter);
+      const observations: Array<DiffObservation & { urgency?: Urgency }> = [...diff.observations, ...(statusObservation ? [statusObservation] : [])];
+
       const subscriptions = captured
         .map((c) => ({ captured: c, row: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", c.id) }))
         .filter((entry): entry is { captured: Captured; row: SubscriptionRow } => !!entry.row && entry.row.state === "active" && entry.row.generation === entry.captured.generation);
 
-      for (const observation of diff.observations) {
+      for (const observation of observations) {
         const observationId = ulid(now);
         this.store.run(
           `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, actor, occurred_at, observed_at, summary_json, previous_json)
@@ -253,7 +308,8 @@ export class Collector {
           const changes = json<string[]>(row.changes_json, []);
           if (!changes.includes(observation.category)) continue;
           const policy = json<SubscriptionPolicy>(row.policy_json, {});
-          const urgency = policy.urgency?.[observation.category] ?? adapter.urgency(observation.category, observation.summary, observation.kind);
+          const urgency =
+            policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
           // A newer change supersedes passive events of the same item that were never sent.
           this.store.run(
             `UPDATE events SET state = 'superseded'

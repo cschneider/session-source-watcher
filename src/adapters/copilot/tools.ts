@@ -19,7 +19,7 @@ const changesArg = {
 
 function describe(watch: WatchView): string {
   const until = watch.until.length ? ` until ${watch.until.join(" or ")}` : "";
-  const status = watch.status ? ` [${watch.status.label}]` : "";
+  const status = watch.status ? ` [${watch.status.label}${watch.status.summary ? `: ${watch.status.summary}` : ""}]` : "";
   return `${watch.label}: ${watch.source.key}${status} (${watch.changes.join(", ")}) ${watch.state}${until}`;
 }
 

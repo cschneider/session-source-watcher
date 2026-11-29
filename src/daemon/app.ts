@@ -502,18 +502,15 @@ export class App {
     const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
     const lastRead = checkpoints.reduce<number | null>((max, row) => (row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max), null);
     const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
-    let status: SourceStatus | undefined;
+    // The status kept by the collector, which only changes after complete reads.
+    const stored = group.status_json ? safeStatus(json<SourceStatus>(group.status_json, undefined as never)) : undefined;
     let icon: IconPart[] = [];
     try {
-      const adapter = this.sources.get(group.source_type);
-      icon = safeIcon(adapter.icon);
-      if (adapter.status) {
-        const items = this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id);
-        status = safeStatus(adapter.status(new Map(items.map((item) => [item.item_key, json<Record<string, unknown>>(item.projection_json, {})]))));
-      }
+      icon = safeIcon(this.sources.get(group.source_type).icon);
     } catch {
-      status = undefined;
+      icon = [];
     }
+    const status = stored;
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
