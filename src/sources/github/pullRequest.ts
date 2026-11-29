@@ -53,9 +53,13 @@ function login(value: unknown): string {
  * A body for change detection: the text itself, plus a hash of the complete text when it is
  * longer than what is stored, so an edit past the stored prefix is still a change.
  */
-function body(value: unknown): { body: string; bodyHash?: string } {
+/**
+ * The stored text and a hash of the full text. Every body carries the hash, so an edit past the
+ * stored text always changes a shared field (items stored without it gain it silently once).
+ */
+function body(value: unknown): { body: string; bodyHash: string } {
   const full = str(value);
-  return full.length > TEXT_LIMIT ? { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash("sha256").update(full).digest("hex") } : { body: full };
+  return { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash("sha256").update(full).digest("hex") };
 }
 
 function text(value: unknown): string {
@@ -86,6 +90,8 @@ const PR_ICONS = {
 const NOTIFICATION_POLL_S = 60;
 /** Notifications older than this are never hints; regular polling has covered them. */
 const NOTIFICATION_WINDOW_MS = 60 * 60_000;
+/** Pages of 100 notifications read per account; busy accounts beyond that rely on polling. */
+const NOTIFICATION_PAGES = 5;
 
 export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator> {
   readonly type = "github.pull_request";
@@ -117,13 +123,16 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       const oldest = Math.min(...members.map((member) => member.lastReadAt || now - NOTIFICATION_WINDOW_MS));
       const since = new Date(Math.max(oldest - 60_000, now - NOTIFICATION_WINDOW_MS)).toISOString();
       try {
-        const response = await this.api.get<Json[]>(first.host, `/notifications?all=true&per_page=50&since=${encodeURIComponent(since)}`, {
-          signal,
-          scope: `${first.owner}/${first.repo}`,
-        });
-        if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+        const threads: Json[] = [];
+        let next: string | undefined = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
+        for (let page = 0; next && page < NOTIFICATION_PAGES; page++) {
+          const response: Awaited<ReturnType<GitHubApi["get"]>> = await this.api.get<Json[]>(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
+          if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+          threads.push(...((response.body as Json[] | undefined) ?? []));
+          next = response.next;
+        }
         const updated = new Map<string, number>();
-        for (const thread of response.body ?? []) {
+        for (const thread of threads) {
           const subject = thread["subject"] as Json | undefined;
           if (str(subject?.["type"]) !== "PullRequest") continue;
           const match = /\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(str(subject?.["url"]));

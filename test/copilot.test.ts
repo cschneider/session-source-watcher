@@ -49,6 +49,7 @@ describe("shell variables", () => {
     assert.equal(expandVariables(`G="helper gh --repo x --"; $G pr merge 7`), `G="helper gh --repo x --"; helper gh --repo x -- pr merge 7`);
     assert.equal(expandVariables(`export R=octo/app && gh pr merge 7 --repo \${R}`), `export R=octo/app && gh pr merge 7 --repo octo/app`);
     assert.equal(expandVariables(`gh pr merge 7 --repo $UNSET`), `gh pr merge 7 --repo $UNSET`, "unknown variables stay");
+    assert.equal(expandVariables("ACTION=comment\ngh pr $ACTION 7 --body x"), "ACTION=comment\ngh pr comment 7 --body x", "a multiline script");
     assert.equal(expandVariables(`H=$(pwd); git -C $H push`), `H=$(pwd); git -C $H push`, "command substitutions are not evaluated");
   });
 

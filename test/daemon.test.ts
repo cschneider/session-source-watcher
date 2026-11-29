@@ -107,6 +107,21 @@ describe("daemon", () => {
     assert.equal(await h.daemon.hints.tick(), 0, "the next hint request waits for the poll interval");
   });
 
+  it("keeps a failing source's backoff when a hint names it", async () => {
+    await addWatch();
+    await cycle();
+    h.source.fail = { kind: "server", message: "down" };
+    h.clock.advance(130_000);
+    await h.daemon.collector.tick();
+    const reads = h.source.reads;
+    h.source.fail = undefined;
+    h.source.hintKeys = ["test/pr"];
+    h.clock.advance(20_000);
+    assert.equal(await h.daemon.hints.tick(), 0, "not brought forward");
+    await h.daemon.collector.tick();
+    assert.equal(h.source.reads, reads, "still backing off");
+  });
+
   it("keeps one outstanding packet per session", async () => {
     await addWatch();
     await cycle();

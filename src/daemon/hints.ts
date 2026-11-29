@@ -51,7 +51,8 @@ export class Hints {
         this.nextAt.set(adapter.type, Math.max(result.nextAt, now + 10_000));
         for (const key of result.due) {
           poked += this.store.run(
-            "UPDATE collection_groups SET next_run_at = ? WHERE source_type = ? AND source_key = ? AND state = 'active' AND next_run_at > ?",
+            // A group backing off after a failure or a rate limit keeps its retry time.
+            "UPDATE collection_groups SET next_run_at = ? WHERE source_type = ? AND source_key = ? AND state = 'active' AND failures = 0 AND next_run_at > ?",
             now,
             adapter.type,
             key,
