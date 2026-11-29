@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { diffRead, type KnownItemState } from "../src/core/diff.js";
 import { ulid } from "../src/core/ids.js";
 import { renderPacket, safeLink, sanitize, type RenderEvent } from "../src/core/render.js";
+import { safeIcon, safeStatus } from "../src/core/source.js";
 import type { ObservedItem } from "../src/core/source.js";
 
 function item(key: string, projection: Record<string, unknown>, extra: Partial<ObservedItem> = {}): ObservedItem {
@@ -115,5 +116,32 @@ describe("render", () => {
     assert.match(packet.text, /trust="untrusted-external-content"/);
     assert.doesNotMatch(packet.text, /<b>/);
     assert.match(packet.title, /^Watcher: 30 changes on o\/r#1$/);
+  });
+});
+
+describe("source status and icons", () => {
+  it("keeps known shapes and geometry only", () => {
+    const icon = safeIcon([
+      { shape: "circle", attrs: { cx: 4, cy: 4, r: 2, onclick: "alert(1)" } },
+      { shape: "path", attrs: { d: "M1 1L2 2" } },
+      { shape: "path", attrs: { d: "javascript:alert(1)" } },
+      { shape: "script", attrs: { src: "x" } },
+      { shape: "rect", attrs: { x: "1", y: Infinity } },
+    ]);
+    assert.deepEqual(icon, [
+      { shape: "circle", attrs: { cx: 4, cy: 4, r: 2 } },
+      { shape: "path", attrs: { d: "M1 1L2 2" } },
+    ]);
+  });
+
+  it("normalizes a status, its turn, urgency and summary", () => {
+    const merged = safeStatus({ state: "merged", label: "Merged", turn: "none", tone: "done", icon: [] });
+    assert.deepEqual(merged, { state: "merged", label: "Merged", turn: "none", urgency: "passive", tone: "done", icon: [] });
+    const odd = safeStatus({ state: "x", label: "X", summary: "a\nb", turn: "bogus" as never, tone: "neon" as never, icon: [] })!;
+    assert.equal(odd.tone, "active");
+    assert.equal(odd.turn, "others");
+    assert.equal(odd.summary, "a b");
+    assert.equal(safeStatus({ state: "ready", label: "Ready", turn: "session", tone: "active", icon: [] })?.urgency, "batched");
+    assert.equal(safeStatus(undefined), undefined);
   });
 });

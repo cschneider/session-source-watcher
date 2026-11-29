@@ -22,8 +22,8 @@ export function runRetention(store: Store, now: number): void {
       now - 30 * DAY,
     );
     for (const event of stale) store.run("UPDATE events SET state = 'acknowledged' WHERE id = ?", event.id);
-    // Passive events are informational; they expire after a week.
-    store.run("UPDATE events SET state = 'invalidated' WHERE urgency = 'passive' AND state = 'pending' AND created_at < ?", now - 7 * DAY);
+    // Passive events are informational and summarized by the source status; they expire after a day.
+    store.run("UPDATE events SET state = 'invalidated' WHERE urgency = 'passive' AND state = 'pending' AND created_at < ?", now - DAY);
     // Events that never reached a packet and are closed.
     store.run(
       "DELETE FROM events WHERE packet_id IS NULL AND state IN ('suppressed', 'superseded', 'invalidated', 'acknowledged') AND created_at < ?",

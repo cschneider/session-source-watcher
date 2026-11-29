@@ -20,4 +20,5 @@ behavior elsewhere is not implemented behavior.
   runtime behavior; it costs AI credits.
 - `src/core` is pure; only `src/sources` performs provider I/O, and only
   `src/adapters` knows a harness SDK.
-- Do not enable deployment or package publication without explicit approval.
+- Push release tags only when a release is explicitly requested; do not enable
+  npm publication or other deployment without explicit approval.

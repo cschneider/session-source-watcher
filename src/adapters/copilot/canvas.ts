@@ -14,8 +14,18 @@ body{font:13px -apple-system,system-ui,sans-serif;margin:12px;color:#1f2328;back
 @media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}.row{border-color:#30363d}button{color:#e6edf3;background:#21262d;border-color:#30363d}}
 h1{font-size:15px;margin:0 0 8px}.row{border:1px solid #d0d7de;border-radius:6px;padding:8px;margin:6px 0}
 .meta{opacity:.75;font-size:12px;margin-top:2px}.state{font-weight:600}button{margin:4px 4px 0 0;font-size:12px;border:1px solid #d0d7de;border-radius:6px;padding:2px 8px;background:#f6f8fa;cursor:pointer}
+a{color:#0969da}@media(prefers-color-scheme:dark){a{color:#4493f8}}
+summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.tone-done{color:#8250df}.tone-closed{color:#cf222e}.tone-attention{color:#9a6700}.done>summary{opacity:.7}.inline{display:inline;margin:0}
+@media(prefers-color-scheme:dark){.tone-active{color:#3fb950}.tone-draft{color:#9198a1}.tone-done{color:#ab7df8}.tone-closed{color:#f85149}.tone-attention{color:#d29922}}
+.icon{width:14px;height:14px;vertical-align:-2px;margin:0 6px 0 2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:1}.change{border-top:1px solid #d0d7de;margin-top:6px;padding-top:6px}
+.badge{font-size:11px;border-radius:10px;padding:0 6px;background:#ddf4ff;color:#0969da}.badge.attn{background:#fff8c5;color:#9a6700}
+@media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
+h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-you{color:#9a6700;opacity:1}
+@media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
+.label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
+.actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
 .err{color:#cf222e}</style></head>
-<body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div><h1>Pending changes</h1><div id="pending"></div>
+<body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div>
 <script>
 const token = new URLSearchParams(location.search).get("t");
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; };
@@ -25,39 +35,138 @@ async function call(path, body) {
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
+// Links open the source in a new window; only web URLs become links.
+function link(text, href) {
+  let ok = false;
+  try { ok = ["https:", "http:"].includes(new URL(href).protocol); } catch {}
+  if (!ok) return el("span", text);
+  const a = el("a", text);
+  a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
+}
+// Small icon buttons in a row header; clicks never fold or unfold the row.
+const ACTION_ICONS = {
+  pause: [["path", "M5.5 3.5v9M10.5 3.5v9"]],
+  resume: [["path", "M5 3.5l7 4.5-7 4.5z"]],
+  remove: [["path", "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"]],
+};
+// A remove click arms the button for a few seconds; a second click removes.
+const armed = new Map();
+function iconButton(action, target, title) {
+  const b = el("button", undefined, "ibtn");
+  const isArmed = action === "remove" && (armed.get(target) ?? 0) > Date.now();
+  b.title = isArmed ? "Click again to remove; the agent cannot re-add it" : title;
+  if (isArmed) b.append(el("span", "Remove?"));
+  else {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+    for (const [tag, d] of ACTION_ICONS[action]) { const p = document.createElementNS(ns, tag); p.setAttribute("d", d); svg.append(p); }
+    b.append(svg);
+  }
+  b.setAttribute("aria-label", b.title);
+  b.onclick = async (event) => {
+    event.preventDefault(); event.stopPropagation();
+    if (action === "remove" && !isArmed) { armed.set(target, Date.now() + 4000); await load(); setTimeout(load, 4100); return; }
+    armed.delete(target);
+    try { await call("/api/action", { action, target }); await load(); } catch (e) { document.getElementById("error").textContent = e.message; }
+  };
+  return b;
+}
 function button(label, action, target) {
   const b = el("button", label);
   b.onclick = async () => { try { await call("/api/action", { action, target }); await load(); } catch (e) { document.getElementById("error").textContent = e.message; } };
   return b;
 }
+// Icons come from the source as data; only known shapes and geometry attributes are drawn.
+const ICON_ATTRS = { path: ["d"], circle: ["cx", "cy", "r"], rect: ["x", "y", "width", "height", "rx"], line: ["x1", "y1", "x2", "y2"] };
+function icon(parts, status, type) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+  const shapes = Array.isArray(parts) && parts.length ? parts : [{ shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } }];
+  for (const { shape, attrs } of shapes) {
+    if (!Object.hasOwn(ICON_ATTRS, shape)) continue;
+    const node = document.createElementNS(ns, shape);
+    for (const name of ICON_ATTRS[shape]) if (attrs && attrs[name] !== undefined) node.setAttribute(name, String(attrs[name]));
+    svg.append(node);
+  }
+  const wrap = el("span", undefined, status ? "tone-" + status.tone : "");
+  wrap.title = type.replace(".", " ").replace("_", " ") + (status ? " · " + status.label : "");
+  wrap.append(svg);
+  return wrap;
+}
+// Expansion chosen by the user, by watch label; kept across refreshes.
+const expanded = new Map();
+function changeRow(ev) {
+  const row = el("div", undefined, "change");
+  const s = ev.summary;
+  const what = el("div");
+  what.append(s.url ? link(s.what || "change", s.url) : el("span", s.what || "change"));
+  const rest = [s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ");
+  if (rest) what.append(el("span", " · " + rest));
+  row.append(what);
+  row.append(el("div", ev.state + " · " + ev.urgency, "meta"));
+  if (ev.state === "escalated" || ev.state === "unacknowledged") row.append(button("Resolve", "resolve", ev.id));
+  return row;
+}
+const needsYou = (ev) => ev.state === "escalated" || ev.state === "unacknowledged";
 async function load() {
   try {
     const data = await call("/api/state");
     document.getElementById("error").textContent = "";
     const w = document.getElementById("watches"); w.replaceChildren();
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
+    const byWatch = new Map();
+    for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
+    // Groups: what needs the user, what is being waited on, and what is finished.
+    const groups = { you: [], waiting: [], done: [] };
+    // The source's status says whose turn it is; changes that need the user and blocked sources come first.
+    const groupOf = (watch, events) =>
+      events.some(needsYou) || watch.health === "blocked" || watch.status?.turn === "session"
+        ? "you"
+        : ["completed", "expired"].includes(watch.state) || watch.status?.turn === "none" ? "done" : "waiting";
     for (const watch of data.watches) {
-      const row = el("div", undefined, "row");
-      const title = el("div"); title.append(el("span", watch.label + " ", "state"), el("span", watch.source.key));
-      row.append(title);
-      row.append(el("div", watch.state + " · " + watch.health + " · " + watch.changes.join(", ") + (watch.pending ? " · " + watch.pending + " pending" : ""), "meta"));
+      const events = byWatch.get(watch.label) ?? [];
+      byWatch.delete(watch.label);
+      const row = el("details", undefined, watch.state === "completed" ? "row done" : "row");
+      row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(needsYou);
+      row.ontoggle = () => expanded.set(watch.label, row.open);
+      const head = el("summary");
+      head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.source.key, watch.source.url));
+      if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
+      // Passive changes, such as passing checks, never wake the session; the status summarizes them.
+      const active = events.filter((ev) => ev.urgency !== "passive");
+      if (active.length) head.append(el("span", " " + active.length + " pending", active.some(needsYou) ? "badge attn" : "badge"));
+      const actions = el("span", undefined, "actions");
+      if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
+      if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
+      actions.append(iconButton("remove", watch.id, "Remove this watch"));
+      head.append(actions);
+      if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      row.append(head);
+      row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
-      if (watch.state === "active") row.append(button("Pause", "pause", watch.id));
-      if (watch.state === "paused") row.append(button("Resume", "resume", watch.id));
-      row.append(button("Remove", "remove", watch.id));
+      for (const ev of active) row.append(changeRow(ev));
+      if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
+      groups[groupOf(watch, events)].push(row);
+    }
+    for (const [key, title] of [["you", "Needs action"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
+      if (!groups[key].length) continue;
+      w.append(el("h2", title + " (" + groups[key].length + ")", "group group-" + key));
+      w.append(...groups[key]);
+    }
+    // Changes of watches no longer listed, such as removed ones, stay visible.
+    const orphans = [...byWatch.values()].flat().filter((ev) => ev.urgency !== "passive");
+    if (orphans.length) {
+      const row = el("details", undefined, "row");
+      row.open = expanded.get("") ?? true;
+      row.ontoggle = () => expanded.set("", row.open);
+      row.append(el("summary", "Other pending changes (" + orphans.length + ")"));
+      for (const ev of orphans) row.append(changeRow(ev));
       w.append(row);
     }
     for (const r of data.removed) w.append(el("div", "removed by " + r.removedBy + ": " + r.source, "meta"));
-    const p = document.getElementById("pending"); p.replaceChildren();
-    if (!data.pending.events.length) p.append(el("div", "Nothing pending.", "meta"));
-    for (const ev of data.pending.events) {
-      const row = el("div", undefined, "row");
-      const s = ev.summary;
-      row.append(el("div", [s.what, s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ")));
-      row.append(el("div", ev.watch + " · " + ev.state + " · " + ev.urgency, "meta"));
-      if (ev.state === "escalated" || ev.state === "unacknowledged") row.append(button("Resolve", "resolve", ev.id));
-      p.append(row);
-    }
   } catch (e) { document.getElementById("error").textContent = e.message; }
 }
 load(); setInterval(load, 5000);

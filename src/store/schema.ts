@@ -188,4 +188,9 @@ CREATE TABLE budgets (
   PRIMARY KEY (provider, account)
 );
 `,
+  `
+-- The source's current status, and a different status seen by the last complete read.
+ALTER TABLE collection_groups ADD COLUMN status_json TEXT;
+ALTER TABLE collection_groups ADD COLUMN status_candidate TEXT;
+`,
 ];

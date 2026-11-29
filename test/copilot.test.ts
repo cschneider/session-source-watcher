@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { sessionContext } from "../src/adapters/copilot/guide.js";
+import { TOOLS } from "../src/adapters/copilot/tools.js";
 import { PacketTracker } from "../src/adapters/copilot/tracker.js";
 import { extractWrites, type WatchedSource } from "../src/adapters/copilot/writes.js";
 import { ulid } from "../src/core/ids.js";
@@ -19,6 +20,13 @@ describe("extractWrites", () => {
     assert.equal(review[0]?.item, "review:9");
     const push = extractWrites("bash", { command: "git push origin fix-cache" }, "To github.com:octo/app.git\n   1a2b3c4..5d6e7f8  fix-cache -> fix-cache\n", watched);
     assert.deepEqual(push, [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push", version: "5d6e7f8" }]);
+  });
+
+  it("recognizes a quiet push by its target branch", () => {
+    const quiet = extractWrites("bash", { command: "cd /tmp/wt && git add -A && git commit -q -m x && git push -q git@github.com:octo/app.git HEAD:refs/heads/fix-cache 2>&1 | grep -v remote" }, "", watched);
+    assert.deepEqual(quiet, [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push" }]);
+    assert.deepEqual(extractWrites("bash", { command: "git push -q origin other-branch" }, "", watched), [], "another branch");
+    assert.deepEqual(extractWrites("bash", { command: "git push" }, "", watched), [], "no named target");
   });
 
   it("ignores read-only commands and unwatched pull requests", () => {
@@ -100,6 +108,7 @@ describe("sessionContext", () => {
         label: "w-abc123",
         source: { type: "github.pull_request", key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7" },
         changes: ["reviews"],
+        icon: [],
         origin: "agent",
         reason: "waiting for review",
         state: "active",
@@ -114,5 +123,17 @@ describe("sessionContext", () => {
     ]);
     assert.match(text, /watch_add/);
     assert.match(text, /w-abc123 github.com\/octo\/app#7 \(reviews\) active: waiting for review/);
+  });
+});
+
+describe("watch_pending result", () => {
+  it("lists changes that need an answer and only counts passive ones", () => {
+    const tool = TOOLS.find((spec) => spec.name === "watch_pending")!;
+    const event = (id: string, urgency: string, what: string) =>
+      ({ id, watch: "w-abc123", state: "pending", urgency, kind: "created", category: "checks", summary: { what }, packet: null, deferUntil: null });
+    const text = tool.format({ events: [event("e1", "batched", "comment"), event("e2", "passive", "check Linux"), event("e3", "passive", "check macOS")], packets: [] });
+    assert.match(text, /\[e1\] w-abc123 pending: comment/);
+    assert.doesNotMatch(text, /check Linux/);
+    assert.match(text, /2 informational changes/);
   });
 });

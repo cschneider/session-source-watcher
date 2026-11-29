@@ -48,6 +48,10 @@ dist/copilot-plugin/                    # built by npm run package:copilot
   `--experimental` or experimental features are turned on. In prompt mode
   (`copilot -p`), project extensions also need
   `GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS=true` and an approved launch.
+- `extension.mjs` checks activation first: `ssw disable`, or an opt-in
+  distribution (`ssw.config.json` with `{"activation": "opt-in"}` beside the
+  extension) without `ssw enable`, makes it join the session without tools or
+  hooks and start nothing.
 - The extension starts eagerly. It has no `extension.json` for request-driven
   activation, because event observers, hooks and background delivery must run
   without a tool call first.
@@ -245,6 +249,7 @@ call is a recognized mutation of a watched source:
 | Shell `gh pr review` | Printed review URL `...#pullrequestreview-{id}` | `review:{id}` with version `{id}` |
 | Shell `gh api` with `POST` or `PATCH` on a watched pull request's comments or reviews | Response `id` | matching item key with version `{id}` |
 | Shell `git push` updating a watched head branch | `{old}..{new}  {branch} -> {branch}` | `head` with version `{new}` |
+| Quiet `git push` (`-q`, no output) naming a watched head branch in the command | The target branch of the refspec | `head` without a version; it explains only the next head change within three minutes |
 | GitHub MCP tools that create or update comments and reviews on a watched pull request | Result `id` and `html_url` | matching item key with version `{id}` |
 
 URLs that merely appear in the output of read-only commands are ignored.
@@ -253,6 +258,24 @@ content is never forwarded. A write the extension cannot recognize arrives as
 a normal change, or the agent declares it with `watch_expect`.
 
 ## Watch list canvas
+
+The result of a session's first new watch asks the agent to open the panel,
+so the user sees what the agent decided to watch. Each watch links to its source, and
+each pending change to the item it is about, such as the comment; only
+`http` and `https` URLs become links. Each watch is a collapsible row: the header shows the
+source's status icon in the color of its tone, and its label unless it is
+active, the linked source and a pending count, highlighted
+when a change needs the user; the expanded row shows the watch label, details,
+controls and that watch's pending changes. A row opens by itself only when a
+change needs the user, and the user's choice persists across refreshes. Rows are
+grouped by whose turn it is: **Needs action** (the source's status is the
+session's turn, a change needs the user, or the source is blocked), **Waiting
+on others** and **Done** (finished sources and completed or expired watches).
+The header shows the status label in its tone and the status summary below. Pause, resume and
+remove are icon buttons at the end of the header; remove needs a second click
+within a few seconds, because the agent cannot re-add a watch the user removed.
+Passive changes are not listed; the status summary covers them. The suggestion is made once
+per extension process and not after the user opened or closed the panel.
 
 Canvases are an experimental SDK surface. The extension registers one through
 `joinSession({ canvases: { definitions: [createCanvas({ id: "watch-list", ... })] } })`

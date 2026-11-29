@@ -3,7 +3,7 @@
 // the bundled daemon and a fake GitHub API. Run with `npm run test:e2e`.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +31,7 @@ export async function joinSession(c) {
     on: (handler) => { listeners.push(handler); return () => {}; },
     log: async () => {},
   };
-  process.send({ type: "joined", tools: c.tools.definitions.map((t) => t.name), canvases: (c.canvases?.definitions ?? []).length });
+  process.send({ type: "joined", tools: (c.tools?.definitions ?? []).map((t) => t.name), canvases: (c.canvases?.definitions ?? []).length });
   return session;
 }
 process.on("message", async (command) => {
@@ -107,6 +107,9 @@ try {
   const added = await call({ type: "tool", name: "watch_add", args: { source: "https://github.com/octo/app/pull/7", reason: "e2e check" } });
   assert.equal(added.resultType, "success", added.textResultForLlm);
   assert.match(added.textResultForLlm, /^Watching w-[0-9a-z]{6}: github.com\/octo\/app#7/);
+  assert.match(added.textResultForLlm, /open the Watches panel/, "first watch suggests the panel");
+  const again = await call({ type: "tool", name: "watch_add", args: { source: "https://github.com/octo/app/pull/7", reason: "again" } });
+  assert.doesNotMatch(again.textResultForLlm, /Watches panel/, "the panel is suggested only once");
 
   let listed;
   for (let i = 0; i < 20; i++) {
@@ -123,16 +126,29 @@ try {
   assert.match(canvas.url, /^http:\/\/127\.0\.0\.1:\d+\/\?t=/);
   const page = await fetch(canvas.url);
   assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /function link\(text, href\)/, "the page links sources");
   const token = new URL(canvas.url).searchParams.get("t");
   const stateResponse = await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } });
   const view = await stateResponse.json();
   assert.equal(view.watches.length, 1);
+  assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
   const forged = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",
     headers: { "x-token": token, "content-type": "application/json", origin: "http://evil.example" },
     body: JSON.stringify({ action: "remove", target: view.watches[0].id }),
   });
   assert.equal(forged.status, 403, "cross-origin action refused");
+
+  // Turned off for the user: the extension joins without tools and starts no daemon.
+  const offState = join(dir, "off-state");
+  mkdirSync(offState, { recursive: true });
+  writeFileSync(join(offState, "disabled"), "");
+  const off = fork(join(ext, "extension.mjs"), [], { env: { ...process.env, SSW_STATE_DIR: offState }, stdio: ["ignore", "inherit", "inherit", "ipc"] });
+  const offJoined = await new Promise((resolve) => off.on("message", (message) => message.type === "joined" && resolve(message)));
+  off.kill("SIGTERM");
+  assert.deepEqual(offJoined.tools, [], "no tools when disabled");
+  assert.equal(existsSync(join(offState, "daemon.lock")), false, "no daemon when disabled");
   console.log("copilot extension e2e: ok");
 } finally {
   child.kill("SIGTERM");

@@ -94,6 +94,14 @@ asserts against that trace, the daemon store and the session's event log.
 scratch directory. GitHub MCP tool payloads, Protected Mode and the Copilot
 app stay manual checks.
 
+### Releases
+
+Set `version` in `package.json` in a pull request, merge it, then push a tag
+`v<version>` on that commit. The `Release` workflow checks that the tag
+matches, runs the tests, and publishes `extension.mjs`, `ssw.mjs`,
+`copilot-plugin.tar.gz` and `SHA256SUMS` as a GitHub release. npm package
+publication stays disabled.
+
 ## Changes
 
 Use feature branches and pull requests with plain Conventional Commits subjects.

@@ -116,6 +116,65 @@ for private or company-internal servers belong in a separate private
 package that registers them with the daemon; they are configuration, not
 changes to this repository.
 
+### Deciding what wakes the session
+
+Every message costs the session a model turn, so a source decides carefully
+which changes are worth one. The rules that held up in real use:
+
+| Change | Urgency | Why |
+| --- | --- | --- |
+| A person asks something of the session: a review, a comment, a question | `immediate` or `batched` | Someone is waiting on the session |
+| Something the session must fix: a failing check, a conflict | `immediate` | The longer it waits, the more work is blocked |
+| A milestone in the source's lifecycle: ready to merge, build finished | Via `status()` | One message for the milestone, not one per item behind it |
+| A routine result: a passing check, a pending check, a recomputed flag | `passive` | Never worth a turn; the status summary covers it |
+| The session's own write: its comment, its push | Suppressed | Report the write from the harness adapter so the echo is matched |
+
+- **Count only the current revision.** A pull request's checks belong to its
+  head commit; results of earlier commits are history, not state. Likewise
+  only the latest decisive review of each reviewer counts.
+- **Expect providers to compute values late.** Some fields read as unknown
+  right after a change (GitHub's `mergeable_state` after a push). Keep the
+  previous value until the provider settles, rather than reporting a flip.
+- **Read parts on their own cadence.** Cheap, change-prone parts (state,
+  comments) can be read often; expensive or stable parts (all reviews) less
+  often. Coverage is reported per part, so the user sees which part is older.
+- **A finished source stays visible.** When a watch ends because its source
+  finished, such as a merged pull request, it stays in the session's list
+  with its final status. Agents should not remove such watches.
+- **Make own-write detection robust to quiet output.** Commands can run with
+  `-q` or with their output filtered. When the result does not name the
+  written version, report the write from the command itself (for a push, the
+  target branch) without a version; the daemon then matches only the next
+  change of that item, and only for a few minutes.
+
+### Status and icon
+
+A source describes where its lifecycle stands with `status()`. Sessions care
+about milestones, such as a pull request that is ready to merge or a build that
+failed, more than about the individual items behind them. A status has a stable
+`state`, a short `label`, a one-line `summary` of why, whose `turn` it is
+(`session`, `others`, or `none` when finished), an optional `urgency`, a `tone`
+(`active`, `draft`, `done`, `closed`, `attention`) and a 16x16 icon made of
+`path`, `circle`, `rect` and `line` shapes.
+
+- Derive it from the items the source already read; it is never a reason for
+  an extra request.
+- Return `undefined` while the provider has not settled a value (GitHub's
+  `mergeable_state` is `unknown` until it is computed); the daemon keeps the
+  previous status.
+- Only `state` changes are reported. Put changing counts, such as "checks 3/5
+  done", in the summary.
+- Items that only feed the status, such as a readiness flag, should be
+  `passive`, so the status reports the change once.
+- Keep icons as plain geometry: the daemon drops anything else, and interfaces
+  choose the colors.
+- Order the states by what the session must do first, and give every state a
+  turn: a list of open watches grouped by "needs action", "waiting on others"
+  and "done" is only useful when each source answers that question.
+- Write the summary for a person glancing at a list: "1 approval · 2/2 checks
+  passed", not field names. Names and titles in it come from the source, so it
+  is shown as plain text and never as instructions.
+
 ### Testing a source
 
 - **Replay recorded payloads.** Keep anonymized, minimal fixtures of real
@@ -126,6 +185,11 @@ changes to this repository.
   removal; a failed read must produce none.
 - **Run against a fake HTTP server or MCP server** in the daemon tests, as
   `test/github.test.ts` does, so paging and retries are exercised for real.
+- **Use it on your own work before shipping it.** Watch a real resource of
+  your own from a real session for a while: every message that arrives should
+  be worth a turn, and every change you care about should arrive. Messages
+  about your own actions, a pile-up of routine results, or a misleading
+  coverage or count line each point to a missing rule above.
 
 ## Harness adapters
 
@@ -150,7 +214,12 @@ the pattern for Copilot.
 - [ ] Paging style, page size, ceilings and retries are declared per read and bounded by a deadline and request budget.
 - [ ] Item keys are stable, projections exclude volatile fields, versions support echo matching.
 - [ ] Unknown content is kept and reported with a diagnostic.
+- [ ] Each kind of change has a deliberate urgency; routine results are `passive`.
+- [ ] `status()` covers the lifecycle with a turn and a summary, and returns `undefined` while the provider computes.
+- [ ] Only the current revision's items feed the status.
+- [ ] Own writes are matched even when the command's output is quiet.
 - [ ] MCP reads have a profile validated against the server's schema.
 - [ ] Fixtures of real responses cover errors, truncation, paging and unfamiliar formats.
+- [ ] The source was used on real work in a real session before release.
 - [ ] Harness assumptions about admission, consumption, completion and restart are verified in a live session.
 - [ ] No private names, identifiers or payloads in fixtures, examples or documentation.

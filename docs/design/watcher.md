@@ -228,6 +228,20 @@ interface SourceAdapter<L = unknown> {
 
   /** One bounded read of the due units. Never throws for provider errors. */
   read(input: ReadInput<L>): Promise<ReadResult>;
+
+  /** Optional: an icon before the first read, and the status from known items. */
+  icon?: IconPart[];
+  status?(items: ReadonlyMap<string, { projection; summary }>): SourceStatus | undefined;
+}
+
+interface SourceStatus {
+  state: string;                                 // "ready"; a change of state is a status change
+  label: string;                                 // "Ready to merge"
+  summary?: string;                              // "1 approval · 2/2 checks passed"; never an event by itself
+  turn: "session" | "others" | "none";           // who acts next; none when finished
+  urgency?: Urgency;                             // default: batched for the session's turn, else passive
+  tone: "active" | "draft" | "done" | "closed" | "attention";
+  icon: IconPart[];                              // 16x16 shapes: path, circle, rect, line
 }
 
 interface ReadUnit {
@@ -291,6 +305,22 @@ provider:
 Deletion is therefore only ever inferred from complete full snapshots.
 [Writing adapters](../adapter-guide.md) collects the rules for building a
 reliable source adapter.
+
+After each read that leaves every unit of a source complete, the collector
+computes its status from the known items. The first status is a baseline. A
+different `state` replaces the current one only when two such reads agree, so
+a partial read, a value the provider is still computing (the source returns
+`undefined`) or a brief flip never reports a change. A replacement creates one
+`transition` observation on the `status` item in the `state` category, with
+the source's urgency for the new status; the message shows the previous and
+new label and the summary. Label, summary and icon refresh without an event.
+
+The daemon validates a source's status before user interfaces see it: icons
+keep only the four shapes and their geometry attributes, with numbers or path
+data as values, and an unknown tone becomes `active`. Interfaces map tones to
+colors, so a source never supplies markup or styles. A watch that ends with
+its source, such as a merged pull request, stays in the session's list as
+`completed` with its final status.
 Sources whose delta endpoints cannot report deletions schedule a periodic
 `full` read of the same unit.
 
@@ -360,6 +390,29 @@ an explicit gap on the final packet.
 Normalization drops volatile fields (`*_url` except `html_url`, reactions,
 avatar data) and limits text fields to 2,000 characters before hashing.
 
+### Pull-request status
+
+The state read also yields a `merge` item from `mergeable_state` (`clean` is
+ready, `dirty` conflicts, `behind`, others not ready); `unknown` keeps the
+previous value. The status takes the first matching row; only checks and
+statuses of the current head commit count, and the latest approving or
+change-requesting review per reviewer decides.
+
+| State | Turn | When |
+| --- | --- | --- |
+| `merged`, `closed` | none | The pull request is finished |
+| `draft` | session | Marked as draft |
+| `conflicts` | session | Conflicts with the base branch |
+| `checks-failing` | session | A check or commit status failed |
+| `changes-requested` | session | A reviewer's latest decision requests changes |
+| `checks-running` | others | Checks are not finished |
+| `ready` | session | GitHub reports it mergeable: required checks and reviews are satisfied |
+| `behind` | session | The base branch has newer commits that must be merged first |
+| `awaiting-review` | others | Otherwise |
+
+The summary combines the reviews ("1 approval", "@sam requested changes") with
+the checks ("2/2 checks passed", "checks 3/5 done", "1 check failing (Linux)").
+
 ## Scheduling and budgets
 
 ```mermaid
@@ -423,7 +476,9 @@ expected write of the same binding matches its observation:
 - the change matches the write: a reported new comment or review matches
   only that item's `created` observation; an edit matches only when the
   report carries the resulting `updated_at`; a push matches only the `head`
-  observation with that exact SHA.
+  observation with that exact SHA. A push whose output carried no SHA, such
+  as `git push -q`, expires after three minutes instead of ten and matches the
+  next `head` update.
 
 The match consumes that expected write, so one write suppresses one change,
 and a later edit of the same comment by someone else is delivered. Expiry is
@@ -475,7 +530,8 @@ stateDiagram-v2
   `immediate` event is due at once. `batched` events are due 60 seconds after
   the first of them, at 20 events, or at most 10 minutes after the first,
   whichever comes first. `passive` events are never sent; they appear in
-  `watch.pending` and the UI.
+  `watch.pending` and expire after a day. The watch list does not show them,
+  because the source status summarizes them.
 - **Preconditions.** The binding is `connected` with a message-tier adapter
   and has no open packet. Disconnected and archived bindings keep their
   events pending.

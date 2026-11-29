@@ -178,7 +178,13 @@ The steps behind the [overview diagram](#at-a-glance):
 ## Try it with GitHub Copilot
 
 Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in
-(`gh auth login`), whose credentials the watcher uses to read pull requests.
+(`gh auth login`, plus `gh auth login --hostname <host>` for GitHub Enterprise
+Server), whose credentials the watcher uses to read pull requests.
+
+Download `extension.mjs` and `ssw.mjs` from the
+[latest release](https://github.com/cschneider/session-source-watcher/releases/latest),
+check them against `SHA256SUMS`, and put both in
+`~/.copilot/extensions/session-source-watcher/`. Or build from a clone:
 
 ```sh
 npm ci
@@ -197,7 +203,13 @@ npx ssw list --session <id>        # a session's watches, with origin and covera
 npx ssw pending --session <id>     # pending, unconfirmed and escalated changes
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
+npx ssw disable                    # new sessions start without the watcher
+npx ssw enable                     # turn it back on
 ```
+
+A shared repository can bundle the extension under `.github/extensions/` with
+`ssw.config.json` containing `{"activation": "opt-in"}` next to it; the
+watcher then stays off for each user until they run `ssw enable`.
 
 Changes made with `ssw` act with your authority and ask for confirmation on a
 terminal; a watch you remove cannot be re-added by the agent.

@@ -81,6 +81,88 @@ export interface SourceAdapter<L = unknown> {
   canonicalize(input: unknown): { key: string; locator: L; url: string };
   resolveAccount(locator: L): Promise<string>;
   read(input: ReadInput<L>): Promise<ReadResult>;
+  /** Icon shown before the source has been read. */
+  icon?: readonly IconPart[];
+  /**
+   * The source's status from its known items, such as a pull request that is ready to merge.
+   * Return undefined when it cannot be determined; the daemon keeps the previous status.
+   */
+  status?: ((items: ReadonlyMap<string, StatusItem>) => SourceStatus | undefined) | undefined;
   /** Default urgency of a change, before subscription policy. */
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency;
+}
+
+/** Meaning of a status; user interfaces choose the colors. */
+export type StatusTone = "active" | "draft" | "done" | "closed" | "attention";
+
+/** One shape of a 16x16 icon. Icons are data, never markup. */
+export interface IconPart {
+  shape: "path" | "circle" | "rect" | "line";
+  attrs: Record<string, number | string>;
+}
+
+/** Who has to act next: the watching session, someone else, or nobody because the source is finished. */
+export type StatusTurn = "session" | "others" | "none";
+
+export interface StatusItem {
+  projection: Record<string, unknown>;
+  summary: Record<string, string | number>;
+}
+
+export interface SourceStatus {
+  /** Stable machine value, such as "ready". A change of state is a status change. */
+  state: string;
+  /** Short text for people, such as "Ready to merge". */
+  label: string;
+  /** One line explaining the state, such as "2 approvals · 2/2 checks passed". Changes of it alone are not reported. */
+  summary?: string;
+  turn: StatusTurn;
+  /** Urgency of a change into this status; defaults to batched when it is the session's turn, otherwise passive. */
+  urgency?: Urgency;
+  tone: StatusTone;
+  icon: readonly IconPart[];
+}
+
+const ICON_ATTRS: Record<IconPart["shape"], readonly string[]> = {
+  path: ["d"],
+  circle: ["cx", "cy", "r"],
+  rect: ["x", "y", "width", "height", "rx"],
+  line: ["x1", "y1", "x2", "y2"],
+};
+const TONES: readonly StatusTone[] = ["active", "draft", "done", "closed", "attention"];
+
+/** Keep only well-formed icon shapes: known shapes, their geometry attributes, numbers or path data. */
+export function safeIcon(parts: unknown): IconPart[] {
+  if (!Array.isArray(parts)) return [];
+  const safe: IconPart[] = [];
+  for (const part of parts.slice(0, 12)) {
+    const shape = (part as IconPart)?.shape;
+    if (!shape || !Object.hasOwn(ICON_ATTRS, shape)) continue;
+    const attrs: Record<string, number | string> = {};
+    for (const name of ICON_ATTRS[shape]) {
+      const value = (part as IconPart).attrs?.[name];
+      if (typeof value === "number" && Number.isFinite(value)) attrs[name] = value;
+      else if (name === "d" && typeof value === "string" && value.length <= 500 && /^[MmLlHhVvCcSsQqTtAaZz0-9.,\s-]+$/.test(value)) attrs[name] = value;
+    }
+    if (Object.keys(attrs).length) safe.push({ shape, attrs });
+  }
+  return safe;
+}
+
+const TURNS: readonly StatusTurn[] = ["session", "others", "none"];
+const URGENCIES: readonly Urgency[] = ["immediate", "batched", "passive"];
+
+export function safeStatus(status: SourceStatus | undefined): SourceStatus | undefined {
+  if (!status || typeof status.state !== "string" || !status.state || typeof status.label !== "string") return undefined;
+  const turn = TURNS.includes(status.turn) ? status.turn : "others";
+  const summary = typeof status.summary === "string" ? status.summary.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) : "";
+  return {
+    state: status.state.slice(0, 40),
+    label: status.label.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 40),
+    ...(summary ? { summary } : {}),
+    turn,
+    urgency: status.urgency && URGENCIES.includes(status.urgency) ? status.urgency : turn === "session" ? "batched" : "passive",
+    tone: TONES.includes(status.tone) ? status.tone : "active",
+    icon: safeIcon(status.icon),
+  };
 }

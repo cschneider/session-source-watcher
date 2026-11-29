@@ -31,6 +31,8 @@ export interface GroupRow {
   health: string;
   last_error: string | null;
   cache_json: string;
+  status_json: string | null;
+  status_candidate: string | null;
 }
 
 export interface SubscriptionRow {

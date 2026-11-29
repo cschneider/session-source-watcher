@@ -16,6 +16,7 @@ import type {
   WritesReportParams,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
+import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
 import type { SourceRegistry } from "./registry.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, PacketRow, SubscriptionRow } from "./rows.js";
 
@@ -26,6 +27,8 @@ export const AGENT_DEFAULT_EXPIRY_MS = 7 * 24 * 3_600_000;
 export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
 export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
 export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
+/** A push without a commit ID only explains a head change observed soon after it. */
+export const UNVERSIONED_PUSH_TTL_MS = 3 * 60_000;
 
 export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
@@ -499,6 +502,15 @@ export class App {
     const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
     const lastRead = checkpoints.reduce<number | null>((max, row) => (row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max), null);
     const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
+    // The status kept by the collector, which only changes after complete reads.
+    const stored = group.status_json ? safeStatus(json<SourceStatus>(group.status_json, undefined as never)) : undefined;
+    let icon: IconPart[] = [];
+    try {
+      icon = safeIcon(this.sources.get(group.source_type).icon);
+    } catch {
+      icon = [];
+    }
+    const status = stored;
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
@@ -515,6 +527,8 @@ export class App {
       coverage: coverageText(checkpoints),
       pending,
       headRef,
+      ...(status ? { status } : {}),
+      icon: status?.icon.length ? [...status.icon] : icon,
     };
   }
 
@@ -683,7 +697,7 @@ export class App {
           write.change,
           write.version,
           now,
-          now + EXPECTED_WRITE_TTL_MS,
+          now + (write.change === "push" && !write.version ? UNVERSIONED_PUSH_TTL_MS : EXPECTED_WRITE_TTL_MS),
         );
         recorded++;
         // The poll may already have seen the write: suppress a matching event not yet sent.
@@ -745,7 +759,9 @@ export function writeMatches(change: string, version: string | null | undefined,
     case "update":
       return (kind === "updated" || kind === "transition") && !!version && version === observed;
     case "push":
-      return !!version && !!observed && version.length >= 7 && observed.startsWith(version);
+      // A quiet push names the branch but not the commit: it explains the next head change.
+      if (!version) return kind === "updated";
+      return !!observed && version.length >= 7 && observed.startsWith(version);
     default:
       return false;
   }
@@ -755,8 +771,21 @@ export function coverageText(checkpoints: CheckpointRow[]): string {
   if (!checkpoints.length) return "not read yet";
   const hhmm = (ms: number | null) => (ms === null ? "?" : `${new Date(ms).toISOString().slice(11, 16)}Z`);
   const gaps = checkpoints.filter((row) => row.coverage !== "complete");
-  const through = checkpoints.reduce<number | null>((min, row) => (row.complete_through !== null && (min === null || row.complete_through < min) ? row.complete_through : min), null);
-  if (!gaps.length) return `complete through ${hhmm(through)}`;
+  if (!gaps.length) {
+    // Parts of a source are read on different cadences; show when each was last complete.
+    const byPart = new Map<string, number | null>();
+    for (const row of checkpoints) {
+      const part = row.unit.split(".")[0]!;
+      const prev = byPart.get(part);
+      byPart.set(part, prev === undefined ? row.complete_through : prev === null || row.complete_through === null ? null : Math.min(prev, row.complete_through));
+    }
+    const byTime = new Map<string, string[]>();
+    for (const [part, at] of byPart) byTime.set(hhmm(at), [...(byTime.get(hhmm(at)) ?? []), part]);
+    const times = [...byTime].sort(([a], [b]) => b.localeCompare(a));
+    return times.length === 1
+      ? `complete, read ${times[0]![0]}`
+      : `complete, read ${times.map(([at, parts]) => `${parts.join(", ")} ${at}`).join("; ")}`;
+  }
   const units = gaps.map((row) => row.unit).join(", ");
   const since = gaps.reduce<number | null>((min, row) => (row.gap_from !== null && (min === null || row.gap_from < min) ? row.gap_from : min), null);
   return `partial, ${units} unavailable since ${hhmm(since)}`;

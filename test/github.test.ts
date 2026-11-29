@@ -123,7 +123,7 @@ describe("GitHub pull-request source", () => {
   it("reads every unit and keys checks by head SHA and app", async () => {
     const result = await source().read(input());
     assert.equal(result.error, undefined);
-    assert.deepEqual(itemsOf(result, "state").map((i) => i.key), ["pr", "head"]);
+    assert.deepEqual(itemsOf(result, "state").map((i) => i.key), ["pr", "merge", "head"]);
     assert.equal(itemsOf(result, "reviews")[0]?.summary["detail"], "changes requested");
     const checks = itemsOf(result, "checks");
     assert.equal(checks.length, 1, "latest run per app and name");
@@ -192,5 +192,58 @@ describe("GitHub pull-request source", () => {
     const result = await source().read(input());
     assert.equal(result.error?.kind, "auth");
     assert.equal(result.units["state"]?.outcome, "failed");
+  });
+});
+
+describe("GitHub pull-request status", () => {
+  type Items = Array<[string, Record<string, unknown>, Record<string, string | number>?]>;
+  const status = (entries: Items) => source().status(new Map(entries.map(([key, projection, summary]) => [key, { projection, summary: summary ?? {} }])));
+  const open: Items = [["pr", { state: "open", draft: false }], ["head", { sha: "abc" }], ["merge", { readiness: "not-ready" }]];
+
+  it("reports finished pull requests", () => {
+    assert.deepEqual(
+      [status([["pr", { state: "merged" }, { actor: "sam" }]])?.state, status([["pr", { state: "merged" }, { actor: "sam" }]])?.summary],
+      ["merged", "merged by @sam"],
+    );
+    assert.equal(status([["pr", { state: "closed" }]])?.turn, "none");
+    assert.equal(status([]), undefined);
+  });
+
+  it("explains whose turn it is", () => {
+    const running = status([...open, ["check:abc:1:Linux", { status: "in_progress", conclusion: "" }, { what: "check Linux" }]])!;
+    assert.deepEqual([running.state, running.turn, running.summary], ["checks-running", "others", "checks 0/1 done · no reviews yet"]);
+
+    const failing = status([...open, ["check:abc:1:Linux", { status: "completed", conclusion: "failure" }, { what: "check Linux" }]])!;
+    assert.deepEqual([failing.state, failing.turn, failing.summary], ["checks-failing", "session", "1 check failing (Linux) · no reviews yet"]);
+
+    const changes = status([...open, ["review:1", { state: "CHANGES_REQUESTED" }, { actor: "sam" }]])!;
+    assert.deepEqual([changes.state, changes.summary], ["changes-requested", "@sam requested changes"]);
+
+    const ready = status([
+      ["pr", { state: "open", draft: false }], ["head", { sha: "abc" }], ["merge", { readiness: "ready" }],
+      ["review:1", { state: "CHANGES_REQUESTED" }, { actor: "sam" }], ["review:2", { state: "APPROVED" }, { actor: "sam" }],
+      ["check:abc:1:Linux", { status: "completed", conclusion: "success" }, { what: "check Linux" }],
+      ["check:old:1:Linux", { status: "completed", conclusion: "failure" }, { what: "check Linux" }],
+    ])!;
+    assert.deepEqual([ready.state, ready.label, ready.turn, ready.summary], ["ready", "Ready to merge", "session", "1 approval · 1/1 checks passed"]);
+  });
+
+  it("waits while GitHub computes mergeability", () => {
+    assert.equal(status([["pr", { state: "open", draft: false }], ["head", { sha: "abc" }], ["merge", { readiness: "pending" }]]), undefined);
+  });
+});
+
+describe("GitHub pull-request merge readiness", () => {
+  const readiness = (result: ReadResult) => itemsOf(result, "state").find((item) => item.key === "merge");
+
+  it("reads readiness from mergeable_state and keeps it while GitHub computes it", async () => {
+    routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "clean" }) });
+    const ready = readiness(await source().read(input()))!;
+    assert.equal(ready.projection["readiness"], "ready");
+    assert.equal(source().urgency("state", ready.summary, "updated"), "passive", "the status reports it, not the item");
+
+    routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "unknown" }) });
+    const known = new Map<string, KnownItem>([["merge", { key: "merge", unit: "state", revision: 1, fingerprint: "f", projection: { readiness: "ready" }, missingCount: 0 }]]);
+    assert.equal(readiness(await source().read(input({ items: known })))!.projection["readiness"], "ready", "unknown keeps the previous value");
   });
 });
