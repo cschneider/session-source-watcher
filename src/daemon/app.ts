@@ -26,6 +26,8 @@ export const AGENT_DEFAULT_EXPIRY_MS = 7 * 24 * 3_600_000;
 export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
 export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
 export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
+/** A push without a commit ID only explains a head change observed soon after it. */
+export const UNVERSIONED_PUSH_TTL_MS = 3 * 60_000;
 
 export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
@@ -683,7 +685,7 @@ export class App {
           write.change,
           write.version,
           now,
-          now + EXPECTED_WRITE_TTL_MS,
+          now + (write.change === "push" && !write.version ? UNVERSIONED_PUSH_TTL_MS : EXPECTED_WRITE_TTL_MS),
         );
         recorded++;
         // The poll may already have seen the write: suppress a matching event not yet sent.
@@ -745,7 +747,9 @@ export function writeMatches(change: string, version: string | null | undefined,
     case "update":
       return (kind === "updated" || kind === "transition") && !!version && version === observed;
     case "push":
-      return !!version && !!observed && version.length >= 7 && observed.startsWith(version);
+      // A quiet push names the branch but not the commit: it explains the next head change.
+      if (!version) return kind === "updated";
+      return !!observed && version.length >= 7 && observed.startsWith(version);
     default:
       return false;
   }

@@ -21,6 +21,13 @@ describe("extractWrites", () => {
     assert.deepEqual(push, [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push", version: "5d6e7f8" }]);
   });
 
+  it("recognizes a quiet push by its target branch", () => {
+    const quiet = extractWrites("bash", { command: "cd /tmp/wt && git add -A && git commit -q -m x && git push -q git@github.com:octo/app.git HEAD:refs/heads/fix-cache 2>&1 | grep -v remote" }, "", watched);
+    assert.deepEqual(quiet, [{ source: "https://github.com/octo/app/pull/7", item: "head", change: "push" }]);
+    assert.deepEqual(extractWrites("bash", { command: "git push -q origin other-branch" }, "", watched), [], "another branch");
+    assert.deepEqual(extractWrites("bash", { command: "git push" }, "", watched), [], "no named target");
+  });
+
   it("ignores read-only commands and unwatched pull requests", () => {
     assert.deepEqual(extractWrites("bash", { command: "gh pr view 7 --comments" }, "https://github.com/octo/app/pull/7#issuecomment-123", watched), []);
     assert.deepEqual(extractWrites("bash", { command: "gh pr comment 8 -b x" }, "https://github.com/octo/app/pull/8#issuecomment-5", watched), []);

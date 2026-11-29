@@ -68,10 +68,21 @@ export function extractWrites(toolName: string, toolArgs: unknown, resultText: s
       }
     }
     if (/\bgit\s+push\b/.test(command)) {
+      const reported = new Set<string>();
       for (const match of resultText.matchAll(/\b([0-9a-f]{7,40})\.\.\.?([0-9a-f]{7,40})\s+(\S+)\s+->\s+(\S+)/g)) {
         const branch = match[4]!;
         for (const source of sources) {
-          if (source.headRef && source.headRef === branch) writes.push({ source: source.url, item: "head", change: "push", version: match[2]! });
+          if (source.headRef && source.headRef === branch) {
+            writes.push({ source: source.url, item: "head", change: "push", version: match[2]! });
+            reported.add(branch);
+          }
+        }
+      }
+      // Quiet pushes print no commit IDs; the target branch then comes from the command.
+      for (const branch of pushTargets(command)) {
+        if (reported.has(branch)) continue;
+        for (const source of sources) {
+          if (source.headRef && source.headRef === branch) writes.push({ source: source.url, item: "head", change: "push" });
         }
       }
     }
@@ -102,4 +113,20 @@ function dedupe(writes: ObservedWrite[]): ObservedWrite[] {
     seen.add(key);
     return true;
   });
+}
+
+/** Branches named as push targets in a command, such as `git push origin a` or `git push url HEAD:refs/heads/a`. */
+export function pushTargets(command: string): string[] {
+  const targets: string[] = [];
+  for (const segment of command.split(/&&|\|\||;|\|/)) {
+    const words = segment.trim().split(/\s+/);
+    const at = words.findIndex((word, i) => word === "push" && words[i - 1] === "git");
+    if (at < 0) continue;
+    const args = words.slice(at + 1).filter((word) => !word.startsWith("-"));
+    for (const spec of args.slice(1)) {
+      const target = (spec.includes(":") ? spec.slice(spec.lastIndexOf(":") + 1) : spec).replace(/^\+/, "").replace(/^refs\/heads\//, "");
+      if (target && target !== "HEAD") targets.push(target);
+    }
+  }
+  return targets;
 }

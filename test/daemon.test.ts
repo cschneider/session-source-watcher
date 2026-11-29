@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { Connection } from "../src/protocol/connection.js";
 import type { PendingView, ReconcileParams, WatchView } from "../src/protocol/methods.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
-import { coverageText } from "../src/daemon/app.js";
+import { coverageText, writeMatches } from "../src/daemon/app.js";
 import type { CheckpointRow } from "../src/daemon/rows.js";
 
 let h: Harness;
@@ -387,5 +387,14 @@ describe("coverageText", () => {
 
   it("uses one time when every part was read together", () => {
     assert.equal(coverageText([row("state", "2027-01-04T09:47:00Z"), row("checks", "2027-01-04T09:47:00Z")]), "complete, read 09:47Z");
+  });
+});
+
+describe("writeMatches", () => {
+  it("matches a quiet push to the next head change and a versioned push only to its commit", () => {
+    assert.equal(writeMatches("push", undefined, "updated", "abc1234def"), true);
+    assert.equal(writeMatches("push", undefined, "created", "abc1234def"), false);
+    assert.equal(writeMatches("push", "abc1234", "updated", "abc1234def"), true);
+    assert.equal(writeMatches("push", "fff0000", "updated", "abc1234def"), false);
   });
 });

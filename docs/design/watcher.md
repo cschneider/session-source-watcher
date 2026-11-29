@@ -423,7 +423,9 @@ expected write of the same binding matches its observation:
 - the change matches the write: a reported new comment or review matches
   only that item's `created` observation; an edit matches only when the
   report carries the resulting `updated_at`; a push matches only the `head`
-  observation with that exact SHA.
+  observation with that exact SHA. A push whose output carried no SHA, such
+  as `git push -q`, expires after three minutes instead of ten and matches the
+  next `head` update.
 
 The match consumes that expected write, so one write suppresses one change,
 and a later edit of the same comment by someone else is delivered. Expiry is
