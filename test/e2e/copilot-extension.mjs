@@ -126,10 +126,13 @@ try {
   assert.match(canvas.url, /^http:\/\/127\.0\.0\.1:\d+\/\?t=/);
   const page = await fetch(canvas.url);
   assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /function link\(text, href\)/, "the page links sources");
   const token = new URL(canvas.url).searchParams.get("t");
   const stateResponse = await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } });
   const view = await stateResponse.json();
   assert.equal(view.watches.length, 1);
+  assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
   const forged = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",
     headers: { "x-token": token, "content-type": "application/json", origin: "http://evil.example" },

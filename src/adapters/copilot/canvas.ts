@@ -14,6 +14,7 @@ body{font:13px -apple-system,system-ui,sans-serif;margin:12px;color:#1f2328;back
 @media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}.row{border-color:#30363d}button{color:#e6edf3;background:#21262d;border-color:#30363d}}
 h1{font-size:15px;margin:0 0 8px}.row{border:1px solid #d0d7de;border-radius:6px;padding:8px;margin:6px 0}
 .meta{opacity:.75;font-size:12px;margin-top:2px}.state{font-weight:600}button{margin:4px 4px 0 0;font-size:12px;border:1px solid #d0d7de;border-radius:6px;padding:2px 8px;background:#f6f8fa;cursor:pointer}
+a{color:#0969da}@media(prefers-color-scheme:dark){a{color:#4493f8}}
 .err{color:#cf222e}</style></head>
 <body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div><h1>Pending changes</h1><div id="pending"></div>
 <script>
@@ -24,6 +25,15 @@ async function call(path, body) {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+// Links open the source in a new window; only web URLs become links.
+function link(text, href) {
+  let ok = false;
+  try { ok = ["https:", "http:"].includes(new URL(href).protocol); } catch {}
+  if (!ok) return el("span", text);
+  const a = el("a", text);
+  a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
 }
 function button(label, action, target) {
   const b = el("button", label);
@@ -38,7 +48,7 @@ async function load() {
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
     for (const watch of data.watches) {
       const row = el("div", undefined, "row");
-      const title = el("div"); title.append(el("span", watch.label + " ", "state"), el("span", watch.source.key));
+      const title = el("div"); title.append(el("span", watch.label + " ", "state"), link(watch.source.key, watch.source.url));
       row.append(title);
       row.append(el("div", watch.state + " · " + watch.health + " · " + watch.changes.join(", ") + (watch.pending ? " · " + watch.pending + " pending" : ""), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
@@ -53,7 +63,11 @@ async function load() {
     for (const ev of data.pending.events) {
       const row = el("div", undefined, "row");
       const s = ev.summary;
-      row.append(el("div", [s.what, s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ")));
+      const what = el("div");
+      what.append(s.url ? link(s.what || "change", s.url) : el("span", s.what || "change"));
+      const rest = [s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ");
+      if (rest) what.append(el("span", " · " + rest));
+      row.append(what);
       row.append(el("div", ev.watch + " · " + ev.state + " · " + ev.urgency, "meta"));
       if (ev.state === "escalated" || ev.state === "unacknowledged") row.append(button("Resolve", "resolve", ev.id));
       p.append(row);
