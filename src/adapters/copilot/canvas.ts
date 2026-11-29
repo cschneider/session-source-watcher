@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 export interface CanvasBackend {
   state(): Promise<unknown>;
-  action(action: "pause" | "resume" | "remove" | "resolve", target: string): Promise<unknown>;
+  action(action: "pause" | "resume" | "remove" | "resolve" | "refresh", target: string): Promise<unknown>;
 }
 
 const PAGE = `<!doctype html>
@@ -24,8 +24,11 @@ h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8
 @media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
+.ibtn.remove{visibility:hidden}.row:hover .ibtn.remove,.ibtn.remove:focus-visible,.ibtn.remove.armed{visibility:visible}
+h1 .ibtn{float:right;font-weight:400}.ibtn.busy .icon{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+h2 .ibtn{font-size:11px;text-transform:none;letter-spacing:0;margin-left:6px;opacity:.7}
 .err{color:#cf222e}</style></head>
-<body><h1>Watches</h1><div id="error" class="err"></div><div id="watches"></div>
+<body><h1>Watches<span id="refresh"></span></h1><div id="error" class="err"></div><div id="watches"></div>
 <script>
 const token = new URLSearchParams(location.search).get("t");
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = String(text); if (cls) e.className = cls; return e; };
@@ -49,21 +52,50 @@ const ACTION_ICONS = {
   pause: [["path", "M5.5 3.5v9M10.5 3.5v9"]],
   resume: [["path", "M5 3.5l7 4.5-7 4.5z"]],
   remove: [["path", "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"]],
+  refresh: [["path", "M13 8a5 5 0 1 1-1.46-3.54M13 2.5v3h-3"]],
 };
+function svgIcon(action) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+  for (const [tag, d] of ACTION_ICONS[action]) { const p = document.createElementNS(ns, tag); p.setAttribute("d", d); svg.append(p); }
+  return svg;
+}
+// Reads every watch now; the list reloads while the reads finish.
+function refreshButton() {
+  const b = el("button", undefined, "ibtn");
+  b.title = "Read all watches now"; b.setAttribute("aria-label", b.title);
+  b.append(svgIcon("refresh"));
+  b.onclick = async () => {
+    b.classList.add("busy");
+    try { await call("/api/action", { action: "refresh", target: "" }); } catch (e) { document.getElementById("error").textContent = e.message; }
+    for (const ms of [1500, 3500, 6000]) setTimeout(load, ms);
+    setTimeout(() => b.classList.remove("busy"), 6000);
+  };
+  return b;
+}
+// Removes every finished watch after a second click.
+let removeDoneArmed = 0;
+function removeDoneButton(ids) {
+  const b = el("button", removeDoneArmed > Date.now() ? "Remove " + ids.length + "?" : "Remove all", "ibtn");
+  b.title = "Remove all finished watches";
+  b.onclick = async (event) => {
+    event.preventDefault(); event.stopPropagation();
+    if (removeDoneArmed <= Date.now()) { removeDoneArmed = Date.now() + 4000; await load(); setTimeout(load, 4100); return; }
+    removeDoneArmed = 0;
+    try { for (const id of ids) await call("/api/action", { action: "remove", target: id }); } catch (e) { document.getElementById("error").textContent = e.message; }
+    await load();
+  };
+  return b;
+}
 // A remove click arms the button for a few seconds; a second click removes.
 const armed = new Map();
 function iconButton(action, target, title) {
-  const b = el("button", undefined, "ibtn");
   const isArmed = action === "remove" && (armed.get(target) ?? 0) > Date.now();
+  const b = el("button", undefined, "ibtn " + action + (isArmed ? " armed" : ""));
   b.title = isArmed ? "Click again to remove; the agent cannot re-add it" : title;
   if (isArmed) b.append(el("span", "Remove?"));
-  else {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
-    for (const [tag, d] of ACTION_ICONS[action]) { const p = document.createElementNS(ns, tag); p.setAttribute("d", d); svg.append(p); }
-    b.append(svg);
-  }
+  else b.append(svgIcon(action));
   b.setAttribute("aria-label", b.title);
   b.onclick = async (event) => {
     event.preventDefault(); event.stopPropagation();
@@ -111,6 +143,7 @@ function changeRow(ev) {
   return row;
 }
 const needsYou = (ev) => ev.state === "escalated" || ev.state === "unacknowledged";
+document.getElementById("refresh").append(refreshButton());
 async function load() {
   try {
     const data = await call("/api/state");
@@ -121,6 +154,7 @@ async function load() {
     for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
     // Groups: what needs the user, what is being waited on, and what is finished.
     const groups = { you: [], waiting: [], done: [] };
+    const doneIds = [];
     // The source's status says whose turn it is; changes that need the user and blocked sources come first.
     const groupOf = (watch, events) =>
       events.some(needsYou) || watch.health === "blocked" || watch.status?.turn === "session"
@@ -149,11 +183,15 @@ async function load() {
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
       for (const ev of active) row.append(changeRow(ev));
       if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
-      groups[groupOf(watch, events)].push(row);
+      const group = groupOf(watch, events);
+      groups[group].push(row);
+      if (group === "done") doneIds.push(watch.id);
     }
     for (const [key, title] of [["you", "Needs action"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
       if (!groups[key].length) continue;
-      w.append(el("h2", title + " (" + groups[key].length + ")", "group group-" + key));
+      const heading = el("h2", title + " (" + groups[key].length + ")", "group group-" + key);
+      if (key === "done") heading.append(removeDoneButton(doneIds));
+      w.append(heading);
       w.append(...groups[key]);
     }
     // Changes of watches no longer listed, such as removed ones, stay visible.
@@ -219,7 +257,7 @@ export class CanvasServer {
         const body = await readBody(req);
         const action = body["action"];
         const target = body["target"];
-        if (!["pause", "resume", "remove", "resolve"].includes(String(action)) || typeof target !== "string") {
+        if (!["pause", "resume", "remove", "resolve", "refresh"].includes(String(action)) || typeof target !== "string") {
           return this.send(res, 400, { error: "bad request" });
         }
         return this.send(res, 200, await this.backend.action(action as "pause", target));

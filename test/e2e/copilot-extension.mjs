@@ -161,6 +161,15 @@ try {
   const view = await stateResponse.json();
   assert.equal(view.watches.length, 1);
   assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
+  assert.match(html, /\.row:hover \.ibtn\.remove/, "remove shows on hover");
+  assert.match(html, /function removeDoneButton/, "finished watches can be removed together");
+  const refreshed = await fetch(new URL("/api/action", canvas.url), {
+    method: "POST",
+    headers: { "x-token": token, "content-type": "application/json", origin: new URL(canvas.url).origin },
+    body: JSON.stringify({ action: "refresh", target: "" }),
+  });
+  assert.equal(refreshed.status, 200, "the refresh button reaches the daemon");
+  assert.equal(typeof (await refreshed.json()).refreshed, "number");
   const forged = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",
     headers: { "x-token": token, "content-type": "application/json", origin: "http://evil.example" },

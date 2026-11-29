@@ -28,6 +28,9 @@ export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
 export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
 export const EXPECTED_WRITE_TTL_MS = 10 * 60_000;
 /** A state change such as a merge only explains a transition observed soon after it. */
+/** A source the session just wrote to is read this soon. */
+export const OWN_WRITE_READ_MS = 5_000;
+const REFRESH_INTERVAL_MS = 10_000;
 export const STATE_WRITE_TTL_MS = 3 * 60_000;
 
 export function watchLabel(id: string): string {
@@ -56,6 +59,7 @@ export type ChangeListener = (kind: "watches" | "events" | "binding", bindingId?
 
 export class App {
   private readonly listeners: ChangeListener[] = [];
+  private readonly lastRefresh = new Map<string, number>();
 
   constructor(
     readonly store: Store,
@@ -720,6 +724,12 @@ export class App {
           now + (!write.version && write.change === "state" ? STATE_WRITE_TTL_MS : EXPECTED_WRITE_TTL_MS),
         );
         recorded++;
+        // Read the source soon, so the session's own change (a merge, a push) shows within seconds.
+        this.store.run(
+          "UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ? AND state = 'active' AND failures = 0",
+          now + OWN_WRITE_READ_MS,
+          group.group_id,
+        );
         // The poll may already have seen the write: suppress a matching event not yet sent.
         const candidates = this.store.all<EventRow & { kind: string; version: string | null; item_key: string }>(
           `SELECT e.*, o.kind, o.version, o.item_key FROM events e
@@ -741,6 +751,28 @@ export class App {
       return { recorded, suppressed };
     });
     return result;
+  }
+
+  /**
+   * Read every active watch of a session now, as the panel's refresh button asks. Sources backing
+   * off after a rate limit or an authentication failure keep their retry time; a refresh within
+   * ten seconds of the previous one does nothing.
+   */
+  refresh(actor: Actor, session: string | undefined): { refreshed: number } {
+    const binding = this.resolveBinding(actor, session);
+    const now = this.clock.now();
+    if ((this.lastRefresh.get(binding.id) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0 };
+    this.lastRefresh.set(binding.id, now);
+    const refreshed = this.store.run(
+      `UPDATE collection_groups SET next_run_at = ?
+       WHERE state = 'active'
+         AND id IN (SELECT group_id FROM subscriptions WHERE binding_id = ? AND state = 'active')
+         AND (failures = 0 OR (last_error NOT LIKE 'rate-limit:%' AND last_error NOT LIKE 'auth:%'))`,
+      now,
+      binding.id,
+    );
+    if (refreshed) this.emit("watches");
+    return { refreshed };
   }
 
   expect(actor: Actor & { role: "agent" }, params: ExpectParams): { recorded: number; suppressed: number } {

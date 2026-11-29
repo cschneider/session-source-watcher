@@ -169,6 +169,8 @@ export class IpcServer {
         return this.app.setPaused(this.actor(peer), parse(watchRef, params), false);
       case "watch.remove":
         return this.app.remove(this.actor(peer), parse(watchRef, params));
+      case "watch.refresh":
+        return this.app.refresh(this.actor(peer), parse(sessionScope, params).session);
       case "watch.list":
         return this.app.list(this.actor(peer), parse(sessionScope, params).session);
       case "watch.pending":
