@@ -8,6 +8,7 @@ import { connectDaemon } from "../../protocol/client.js";
 import { RemoteError, type Connection } from "../../protocol/connection.js";
 import type { DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, WatchView } from "../../protocol/methods.js";
 import { resolvePaths } from "../../protocol/paths.js";
+import { olderRelease, RELEASE } from "../../core/version.js";
 import { CanvasServer } from "./canvas.js";
 import { sessionContext } from "./guide.js";
 import { TOOLS } from "./tools.js";
@@ -140,6 +141,40 @@ async function resolvePushes(command: string, resultText: string, cwd: string): 
   return writes;
 }
 
+/**
+ * A daemon from an older release lacks what this extension relies on (new methods, fixes), and
+ * updating the bundled files does not restart it. Stop it once per extension process; the
+ * reconnect then starts this release's daemon. Newer and development daemons are left alone.
+ */
+let replacedDaemon = false;
+async function replaceOlderDaemon(release: string | undefined, connection: Connection): Promise<boolean> {
+  if (replacedDaemon || !olderRelease(release, RELEASE)) return false;
+  replacedDaemon = true;
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(paths.lock, "utf8").trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  connection.close();
+  void log(`replacing watcher daemon ${release ?? "before 0.1.10"} with ${RELEASE}`, "info");
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < 50; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return true;
+}
+
 async function refreshWatched(connection: Connection): Promise<void> {
   try {
     const { watches } = await connection.request<{ watches: WatchView[] }>("watch.list", {});
@@ -174,7 +209,10 @@ async function connect(): Promise<Connection> {
   if (agent && !agent.isClosed) return agent;
   connecting ??= (async () => {
     try {
-      const { connection } = await connectDaemon({ role: "adapter", client: "copilot", daemonCommand: daemonCommand() });
+      let { connection, welcome } = await connectDaemon({ role: "adapter", client: "copilot", daemonCommand: daemonCommand() });
+      if (await replaceOlderDaemon(welcome.release, connection)) {
+        ({ connection, welcome } = await connectDaemon({ role: "adapter", client: "copilot", daemonCommand: daemonCommand() }));
+      }
       connection.onRequest = (method, params) => {
         if (method === "packet.deliver") return deliver(params as DeliverParams);
         if (method === "packet.reconcile") return reconcile(params as ReconcileParams);

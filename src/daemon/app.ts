@@ -771,6 +771,15 @@ export class App {
       now,
       binding.id,
     );
+    // Every unit, not only the state: checks and comments may not be due yet.
+    this.store.run(
+      `UPDATE checkpoints SET next_due_at = ?
+       WHERE group_id IN (SELECT g.id FROM collection_groups g JOIN subscriptions s ON s.group_id = g.id
+                          WHERE s.binding_id = ? AND s.state = 'active' AND g.next_run_at = ?)`,
+      now,
+      binding.id,
+      now,
+    );
     if (refreshed) this.emit("watches");
     return { refreshed };
   }

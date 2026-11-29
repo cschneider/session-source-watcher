@@ -24,7 +24,7 @@ h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8
 @media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
-.ibtn.remove{visibility:hidden}.row:hover .ibtn.remove,.ibtn.remove:focus-visible,.ibtn.remove.armed{visibility:visible}
+.ibtn.remove{opacity:0}.row:hover .ibtn.remove,.row:focus-within .ibtn.remove,.ibtn.remove.armed{opacity:.6}.ibtn.remove:hover,.ibtn.remove:focus-visible{opacity:1}
 h1 .ibtn{float:right;font-weight:400}.ibtn.busy .icon{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 h2 .ibtn{font-size:11px;text-transform:none;letter-spacing:0;margin-left:6px;opacity:.7}
 .err{color:#cf222e}</style></head>

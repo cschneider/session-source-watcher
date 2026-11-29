@@ -17,6 +17,7 @@ const common = {
   format: "esm",
   target: "node22",
   legalComments: "eof",
+  define: { __SSW_VERSION__: JSON.stringify(pkg.version) },
   banner: { js: "import { createRequire as __sswCreateRequire } from 'node:module'; const require = __sswCreateRequire(import.meta.url);" },
 };
 

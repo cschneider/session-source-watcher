@@ -2,6 +2,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import type { ZodType } from "zod";
 import { ulid } from "../core/ids.js";
+import { RELEASE } from "../core/version.js";
 import { newNonce, PROTOCOL_VERSION, verifyProof, type Role } from "../protocol/auth.js";
 import { Connection, ERR, RemoteError } from "../protocol/connection.js";
 import {
@@ -93,7 +94,7 @@ export class IpcServer {
         clearTimeout(helloTimer);
         peer.role = hello.role;
         peer.client = hello.client;
-        return { protocol: PROTOCOL_VERSION, connectionId: peer.id };
+        return { protocol: PROTOCOL_VERSION, connectionId: peer.id, release: RELEASE };
       }
       return this.route(peer, method, params);
     };

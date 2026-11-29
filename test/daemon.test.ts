@@ -136,6 +136,29 @@ describe("daemon", () => {
     assert.equal(h.source.reads, reads + 1, "well before the cadence");
   });
 
+  it("keeps the quick follow-up of an own write reported while a read runs", async () => {
+    await addWatch();
+    await cycle();
+    h.clock.advance(130_000);
+    h.source.duringRead = async () => {
+      await adapter.request("writes.report", { writes: [{ source: "test://pr", item: "pr", change: "state" }] });
+    };
+    await h.daemon.collector.tick();
+    h.source.duringRead = undefined;
+    const next = h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!.next_run_at;
+    assert.ok(next <= h.clock.now() + 5_000, "the read's own schedule does not override the follow-up");
+  });
+
+  it("makes every unit due on refresh", async () => {
+    await addWatch();
+    await cycle();
+    h.daemon.store.run("UPDATE checkpoints SET next_due_at = ?", h.clock.now() + 3_600_000);
+    h.clock.advance(1_000);
+    await adapter.request("watch.refresh", {});
+    await h.daemon.collector.tick();
+    assert.ok(h.source.lastInput?.dueUnits.includes("comments"), "comments are read too");
+  });
+
   it("refreshes all of a session's watches at most every ten seconds", async () => {
     await addWatch();
     await cycle();

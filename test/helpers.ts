@@ -59,9 +59,13 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
     return (summary["urgency"] as Urgency | undefined) ?? "immediate";
   }
 
+  /** Runs while a read is in flight, for tests of concurrent writes. */
+  duringRead: (() => Promise<void>) | undefined;
+
   async read(input: ReadInput<{ name: string }>): Promise<ReadResult> {
     this.reads++;
     this.lastInput = input;
+    if (this.duringRead) await this.duringRead();
     if (this.fail) return { units: { state: { outcome: "failed", error: this.fail.message } }, cache: input.cache, error: this.fail };
     const units: Record<string, UnitResult> = {
       state: { outcome: "full", items: this.items.filter((i) => i.category === "state") },

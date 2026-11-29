@@ -293,11 +293,11 @@ session's turn, a change needs the user, or the source is blocked), **Waiting
 on others** and **Done** (finished sources and completed or expired watches).
 The header shows the status label in its tone and the status summary below. Pause, resume and
 remove are icon buttons at the end of the header; remove shows only while the
-pointer is over the watch and needs a second click within a few seconds,
+pointer is over the watch or focus is inside it, and needs a second click within a few seconds,
 because the agent cannot re-add a watch the user removed. **Remove all** next
 to the Done heading removes every finished watch, also after a second click.
-A refresh button at the top reads every watch of the session now
-(`watch.refresh`, at most every ten seconds; sources backing off after a rate
+A refresh button at the top reads every watch of the session now, all of its
+parts including checks (`watch.refresh`, at most every ten seconds; sources backing off after a rate
 limit or an authentication failure keep their retry time).
 Passive changes are not listed; the status summary covers them. The suggestion is made once
 per extension process and not after the user opened or closed the panel.
@@ -330,6 +330,7 @@ messages, and removed watches.
 | Situation | Behaviour |
 | --- | --- |
 | Daemon not running | Start it detached, retry for five seconds, then report `ssw doctor` guidance in tool results |
+| Daemon from an older release | The handshake reports the daemon's release; an extension of a newer release stops it once and starts its own (updating the files does not restart a running daemon) |
 | Daemon connection lost | Reconnect with backoff and bind again; the new epoch fences late results; open packets are reconciled |
 | `send` throws | `unknown`; resolved by reconciliation, never by a blind resend |
 | Session busy | `enqueue` waits behind current work; `immediate` steers the running turn |
