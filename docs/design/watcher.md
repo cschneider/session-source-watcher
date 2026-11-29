@@ -577,7 +577,10 @@ stateDiagram-v2
   and `watch.pending`, and are never sent again automatically. A user can
   resend them from the UI.
 - **Retry.** At `next_attempt_at` the packet's events are re-checked; events
-  whose subscriptions were paused, removed or expired become `invalidated`.
+  whose subscriptions were paused or expired become `invalidated`. Unsent
+  events of a removed subscription become `held`: undoing the removal within a
+  minute returns them (deferred ones stay deferred while their time is in the
+  future), and retention invalidates them once the window has passed.
   Events of subscriptions that `completed` stay, so final changes are still
   delivered. The packet is re-rendered if its event set changed and sent
   again with the same ID. After five attempts, or when no events remain, it

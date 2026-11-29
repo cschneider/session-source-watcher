@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Store } from "../store/store.js";
+import { RESTORE_WINDOW_MS } from "./app.js";
 
 const DAY = 24 * 3_600_000;
 
@@ -35,6 +36,13 @@ export function runRetention(store: Store, now: number): void {
       now - 7 * DAY,
     );
     // 3. Expected writes and audit entries.
+    // Changes held for a removed watch are discarded once its removal can no longer be undone.
+    store.run(
+      `UPDATE events SET state = 'invalidated' WHERE state = 'held'
+         AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.id = events.subscription_id AND s.state = 'removed'
+           AND EXISTS (SELECT 1 FROM audit a WHERE a.subscription_id = s.id AND a.action = 'watch.remove' AND a.at >= ?))`,
+      now - RESTORE_WINDOW_MS,
+    );
     store.run("DELETE FROM expected_writes WHERE expires_at < ?", now);
     store.run("DELETE FROM audit WHERE at < ?", now - 30 * DAY);
   });

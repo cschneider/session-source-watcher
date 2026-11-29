@@ -390,7 +390,10 @@ stateDiagram-v2
     admitted --> pending: deferred until time
     admitted --> escalated: needs user
     escalated --> acknowledged: user resolves
-    pending --> invalidated: paused, removed or expired
+    pending --> invalidated: paused or expired
+    pending --> held: removed
+    held --> pending: removal undone within a minute
+    held --> invalidated: undo window passed
     queued --> invalidated: generation changed before admission
     acknowledged --> [*]
     invalidated --> [*]
