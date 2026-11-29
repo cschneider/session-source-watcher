@@ -755,8 +755,21 @@ export function coverageText(checkpoints: CheckpointRow[]): string {
   if (!checkpoints.length) return "not read yet";
   const hhmm = (ms: number | null) => (ms === null ? "?" : `${new Date(ms).toISOString().slice(11, 16)}Z`);
   const gaps = checkpoints.filter((row) => row.coverage !== "complete");
-  const through = checkpoints.reduce<number | null>((min, row) => (row.complete_through !== null && (min === null || row.complete_through < min) ? row.complete_through : min), null);
-  if (!gaps.length) return `complete through ${hhmm(through)}`;
+  if (!gaps.length) {
+    // Parts of a source are read on different cadences; show when each was last complete.
+    const byPart = new Map<string, number | null>();
+    for (const row of checkpoints) {
+      const part = row.unit.split(".")[0]!;
+      const prev = byPart.get(part);
+      byPart.set(part, prev === undefined ? row.complete_through : prev === null || row.complete_through === null ? null : Math.min(prev, row.complete_through));
+    }
+    const byTime = new Map<string, string[]>();
+    for (const [part, at] of byPart) byTime.set(hhmm(at), [...(byTime.get(hhmm(at)) ?? []), part]);
+    const times = [...byTime].sort(([a], [b]) => b.localeCompare(a));
+    return times.length === 1
+      ? `complete, read ${times[0]![0]}`
+      : `complete, read ${times.map(([at, parts]) => `${parts.join(", ")} ${at}`).join("; ")}`;
+  }
   const units = gaps.map((row) => row.unit).join(", ");
   const since = gaps.reduce<number | null>((min, row) => (row.gap_from !== null && (min === null || row.gap_from < min) ? row.gap_from : min), null);
   return `partial, ${units} unavailable since ${hhmm(since)}`;

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { Connection } from "../src/protocol/connection.js";
 import type { PendingView, ReconcileParams, WatchView } from "../src/protocol/methods.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
+import { coverageText } from "../src/daemon/app.js";
+import type { CheckpointRow } from "../src/daemon/rows.js";
 
 let h: Harness;
 let adapter: FakeAdapter;
@@ -366,5 +368,24 @@ describe("daemon regressions", () => {
     } finally {
       other.close();
     }
+  });
+});
+
+describe("coverageText", () => {
+  const row = (unit: string, at: string) =>
+    ({ group_id: "g", unit, coverage: "complete", cursor: null, last_full_at: null, complete_through: Date.parse(at), gap_from: null, last_error: null, next_due_at: 0 }) as CheckpointRow;
+
+  it("shows when each part of a source was last read", () => {
+    const text = coverageText([
+      row("state", "2027-01-04T09:47:00Z"),
+      row("reviews", "2027-01-04T09:43:00Z"),
+      row("comments.issue", "2027-01-04T09:47:00Z"),
+      row("comments.review", "2027-01-04T09:47:00Z"),
+    ]);
+    assert.equal(text, "complete, read state, comments 09:47Z; reviews 09:43Z");
+  });
+
+  it("uses one time when every part was read together", () => {
+    assert.equal(coverageText([row("state", "2027-01-04T09:47:00Z"), row("checks", "2027-01-04T09:47:00Z")]), "complete, read 09:47Z");
   });
 });
