@@ -350,6 +350,26 @@ describe("daemon", () => {
     await assert.rejects(conflict, /changed since revision 1/);
   });
 
+  it("exposes the actual scheduled check only for active, unexpired watches", async () => {
+    const watch = await addWatch();
+    await cycle();
+    const list = async () => (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches.find((item) => item.id === watch.id)!;
+    const group = h.daemon.store.get<{ id: string; next_run_at: number }>("SELECT id, next_run_at FROM collection_groups")!;
+    assert.deepEqual((await list()).nextCheck, { state: "scheduled", at: new Date(group.next_run_at).toISOString() });
+    h.daemon.store.run("UPDATE collection_groups SET lease_until = ? WHERE id = ?", h.clock.now() + 60_000, group.id);
+    assert.deepEqual((await list()).nextCheck, { state: "checking" });
+    h.daemon.store.run("UPDATE collection_groups SET lease_until = NULL, health = 'degraded', next_run_at = ? WHERE id = ?", h.clock.now() + 300_000, group.id);
+    assert.deepEqual((await list()).nextCheck, { state: "scheduled", at: new Date(h.clock.now() + 300_000).toISOString() }, "a retry is reported as scheduled");
+    await adapter.request("watch.pause", { watch: watch.label });
+    assert.equal((await list()).nextCheck, undefined);
+    await adapter.request("watch.resume", { watch: watch.label });
+    h.daemon.store.run("UPDATE subscriptions SET expires_at = ? WHERE id = ?", h.clock.now(), watch.id);
+    assert.equal((await list()).nextCheck, undefined, "an expired deadline is not shown as a future check");
+    h.daemon.store.run("UPDATE subscriptions SET expires_at = NULL WHERE id = ?", watch.id);
+    h.daemon.store.run("UPDATE collection_groups SET state = 'completed' WHERE id = ?", group.id);
+    assert.equal((await list()).nextCheck, undefined);
+  });
+
   it("holds changes by the watching account for half an hour", async () => {
     await addWatch();
     await cycle();

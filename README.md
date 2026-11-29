@@ -69,7 +69,7 @@ model tokens.
 The model wakes up only when the watcher sends it a message worth reading, and
 that message is already reduced to the changes that matter.
 
-**Status:** First release. The daemon, GitHub pull-request watching, the `ssw`
+**Status:** The daemon, GitHub pull-request and issue watching, the `ssw`
 command line and the GitHub Copilot extension are implemented. Other sources,
 the MCP server and further harness adapters are designed but not built yet.
 
@@ -106,10 +106,29 @@ And the decision to fix the code came from your request, not from the watcher.
 | --- | --- | --- |
 | Pull request | reviews, comments, checks, state | Following a change through review and merge |
 | Build or deployment run | stage results, final status | Waiting for a long pipeline without polling |
-| Issue | comments, labels, state | Waiting for a reporter's answer |
+| GitHub issue | comments, issue changes, activity | Waiting for a reporter's answer |
 | Chat thread | new replies | A question asked to a colleague |
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
+
+After detecting a new pull-request head, the watcher reads reviews, comments and
+checks every 30 seconds for 10 minutes, then returns to its normal cadence.
+Another head change restarts the window. Rate-limit backoff and low-budget
+throttling can slow these reads; refresh the watch to look for a new head sooner.
+The Watches panel shows when the next check is scheduled; notifications can
+bring it forward.
+
+GitHub issue watches follow state, title, description, labels, assignees,
+milestone, comments and timeline activity. Issue watches finish when closed by
+default. When an existing comment or timeline history exceeds 1,000 entries,
+the watch starts tracking that category from its creation time instead of
+traversing the old history. GitHub timestamps have second precision, so activity
+in the same second as watch creation can be included. Historical assessment then omits that category's
+older entries, and incremental reads cannot detect deleted comments.
+
+Each incremental read is bounded to 10 pages of 100: if more activity occurs
+between reads, coverage stays partial and the watch cannot complete its final
+sweep. Unknown timeline formats also show partial coverage.
 
 ## How it works
 
@@ -180,7 +199,7 @@ The steps behind the [overview diagram](#at-a-glance):
 
 Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in
 (`gh auth login`, plus `gh auth login --hostname <host>` for GitHub Enterprise
-Server), whose credentials the watcher uses to read pull requests.
+Server), whose credentials the watcher uses to read pull requests and issues.
 
 Download `extension.mjs` and `ssw.mjs` from the
 [latest release](https://github.com/cschneider/session-source-watcher/releases/latest),
@@ -194,7 +213,7 @@ npm run install:copilot      # builds and copies the extension to ~/.copilot/ext
 
 Copilot extensions are experimental: start the CLI with `copilot --experimental`
 or turn experimental features on with `/settings experimental on`. In a new
-session, ask the agent to open or watch a pull request. The extension starts
+session, ask the agent to open or watch a pull request or issue. The extension starts
 the watcher daemon on demand; `ssw` manages it from a terminal:
 
 ```sh

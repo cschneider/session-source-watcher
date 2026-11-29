@@ -58,6 +58,8 @@ export interface ReadInput<L> {
   final: boolean;
   cadenceS: number;
   now: number;
+  /** Earliest active subscription's creation time. */
+  startedAt?: number;
   signal: AbortSignal;
 }
 

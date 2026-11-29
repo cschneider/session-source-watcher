@@ -145,6 +145,7 @@ export class Collector {
         final: group.state === "final-sweep",
         cadenceS,
         now,
+        startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
         signal: AbortSignal.timeout(READ_DEADLINE_MS),
       });
     } catch (error) {

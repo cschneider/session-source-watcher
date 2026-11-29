@@ -1,6 +1,6 @@
 # Session interaction
 
-**Status:** Implemented in the first release for GitHub pull requests and
+**Status:** Implemented for GitHub pull requests, GitHub issues and
 GitHub Copilot. Delivery tiers other than the message tier are designed but
 not yet built.
 

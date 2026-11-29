@@ -97,13 +97,14 @@ export interface Harness {
   cleanup(): Promise<void>;
 }
 
-export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }): Promise<Harness> {
+export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }, additionalSources: SourceAdapter[] = []): Promise<Harness> {
   const dir = existing?.dir ?? mkdtempSync(join(tmpdir(), "ssw-"));
   const paths = resolvePaths({ SSW_STATE_DIR: dir });
   const clock = existing?.clock ?? new FakeClock();
   const source = existing?.source ?? new FakeSource();
   const registry = new SourceRegistry();
   registry.register(source);
+  for (const adapter of additionalSources) registry.register(adapter);
   const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0 });
   await daemon.start();
   return {

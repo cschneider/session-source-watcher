@@ -92,6 +92,8 @@ const NOTIFICATION_POLL_S = 60;
 const NOTIFICATION_WINDOW_MS = 60 * 60_000;
 /** Pages of 100 notifications read per account; busy accounts beyond that rely on polling. */
 const NOTIFICATION_PAGES = 5;
+const HEAD_ACTIVITY_WINDOW_MS = 10 * 60_000;
+const HEAD_ACTIVITY_MIN_CADENCE_S = 30;
 
 export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator> {
   readonly type = "github.pull_request";
@@ -275,6 +277,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     // 1. Pull request state, every tick, conditional.
     let pr: Json | undefined;
     let updatedHint = false;
+    let headChanged = false;
     let headSha = str(input.items.get("head")?.projection["sha"]);
     try {
       const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: cache["state"], signal });
@@ -288,6 +291,8 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         cache["state.updatedAt"] = updatedAt;
         const previousHead = headSha;
         headSha = str((pr["head"] as Json)?.["sha"]);
+        headChanged = !!previousHead && !!headSha && headSha !== previousHead;
+        if (headChanged) cache["head.activeUntil"] = String(input.now + HEAD_ACTIVITY_WINDOW_MS);
         const items = this.stateItems(pr, input.items.get("merge"));
         // The pull request does not say who pushed. The repository's activity records the pusher of
         // each push (a commit's author can be set to anyone), so the daemon can rate the session's
@@ -323,9 +328,18 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     const merged = pr ? pr["merged"] === true : prState?.["state"] === "merged";
     const state = pr ? str(pr["state"]) : str(prState?.["state"]);
     result.terminal = merged ? "merged" : state === "closed" ? "closed" : undefined;
+    const activeHead = !result.terminal && Number(cache["head.activeUntil"]) > input.now;
+    const activeCadenceS = Math.max(HEAD_ACTIVITY_MIN_CADENCE_S, input.cadenceS / 4);
+    if (!activeHead) delete cache["head.activeUntil"];
 
     // 2. Reviews and comments when hinted, due, or on the final sweep.
-    const hinted = (unit: string) => wanted(unit) && (updatedHint || due(unit));
+    // A status-confirmation read can happen 20 seconds into the 30-second window. Read units
+    // nearly due with it so the collector's minimum cadence does not delay them to 50 seconds.
+    const nearlyDue = (unit: string) => {
+      const next = input.checkpoints.get(unit)?.nextDueAt;
+      return activeHead && next !== undefined && next <= input.now + 10_000;
+    };
+    const hinted = (unit: string) => wanted(unit) && (updatedHint || due(unit) || nearlyDue(unit) || (headChanged && activeHead));
     const run = async (unit: string, fn: () => Promise<UnitResult>, nextS: number) => {
       if (stop) return;
       try {
@@ -338,20 +352,22 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       nextDueS[unit] = nextS;
     };
 
-    if (hinted("reviews")) await run("reviews", () => this.reviews(input, base, cache), input.cadenceS * 10);
+    if (hinted("reviews")) {
+      await run("reviews", () => this.reviews(input, base, cache), activeHead ? activeCadenceS : input.cadenceS * 10);
+    }
     if (hinted("comments.issue")) {
-      await run("comments.issue", () => this.comments(input, `${base}/issues/${locator.number}/comments`, "comment", "comments.issue"), input.cadenceS * 10);
+      await run("comments.issue", () => this.comments(input, `${base}/issues/${locator.number}/comments`, "comment", "comments.issue"), activeHead ? activeCadenceS : input.cadenceS * 10);
     }
     if (hinted("comments.review")) {
       await run(
         "comments.review",
         () => this.comments(input, `${base}/pulls/${locator.number}/comments`, "review-comment", "comments.review", "&sort=updated&direction=asc"),
-        input.cadenceS * 10,
+        activeHead ? activeCadenceS : input.cadenceS * 10,
       );
     }
 
     // 3. Checks and statuses for the current head.
-    if (headSha && (due("checks") || due("statuses"))) {
+    if (headSha && (due("checks") || due("statuses") || nearlyDue("checks") || nearlyDue("statuses") || (headChanged && activeHead))) {
       let pendingChecks = false;
       if (wanted("checks")) {
         await run("checks", async () => {
@@ -368,7 +384,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         }, input.cadenceS);
         const known = [...input.items.values()].filter((item) => item.key.startsWith(`check:${headSha}:`));
         const settled = !pendingChecks && known.length > 0 && known.every((item) => item.projection["status"] === "completed");
-        nextDueS["checks"] = nextDueS["statuses"] = settled ? input.cadenceS * 3 : input.cadenceS;
+        nextDueS["checks"] = nextDueS["statuses"] = activeHead ? activeCadenceS : settled ? input.cadenceS * 3 : input.cadenceS;
       }
     }
 

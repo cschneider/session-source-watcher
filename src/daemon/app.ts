@@ -577,6 +577,12 @@ export class App {
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
       checkedAt: iso(lastRead),
+      ...(subscription.state === "active" && group.state !== "completed" &&
+        (subscription.expires_at === null || subscription.expires_at > this.clock.now())
+        ? { nextCheck: group.lease_until !== null && group.lease_until > this.clock.now()
+            ? { state: "checking" as const }
+            : { state: "scheduled" as const, at: new Date(group.next_run_at).toISOString() } }
+        : {}),
       coverage: coverageText(checkpoints),
       pending,
       headRef,
