@@ -51,11 +51,11 @@ node --disable-warning=ExperimentalWarning --test --test-name-pattern="PacketTra
 ```
 
 CI (`.github/workflows/ci.yml`) runs `npm ci`, `typecheck`, `test`,
-`test:e2e` and `build` on Linux and macOS with Node.js 22 and 24 for every
-pull request and every push to `main`, and reports the result on the pull
-request. The `CI` check, which passes only when every job passed, is
-required before a pull request can merge into `main`. CI needs no secrets
-and never runs `test:live`. Run the same commands locally before pushing, and run
+`test:e2e` and `build` on Linux with Node.js 22.13, the oldest supported
+version, for every pull request and every push to `main`, and reports the
+result on the pull request as the `CI` check. That check is required before a
+pull request can merge into `main`. CI needs no secrets and never runs
+`test:live`. Run the same commands locally before pushing, and run
 `npm run test:live` when a change depends on Copilot runtime behavior, such
 as message delivery, hooks or session events.
 
