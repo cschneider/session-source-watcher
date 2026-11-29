@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { sessionContext } from "../src/adapters/copilot/guide.js";
+import { TOOLS } from "../src/adapters/copilot/tools.js";
 import { PacketTracker } from "../src/adapters/copilot/tracker.js";
 import { extractWrites, type WatchedSource } from "../src/adapters/copilot/writes.js";
 import { ulid } from "../src/core/ids.js";
@@ -122,5 +123,17 @@ describe("sessionContext", () => {
     ]);
     assert.match(text, /watch_add/);
     assert.match(text, /w-abc123 github.com\/octo\/app#7 \(reviews\) active: waiting for review/);
+  });
+});
+
+describe("watch_pending result", () => {
+  it("lists changes that need an answer and only counts passive ones", () => {
+    const tool = TOOLS.find((spec) => spec.name === "watch_pending")!;
+    const event = (id: string, urgency: string, what: string) =>
+      ({ id, watch: "w-abc123", state: "pending", urgency, kind: "created", category: "checks", summary: { what }, packet: null, deferUntil: null });
+    const text = tool.format({ events: [event("e1", "batched", "comment"), event("e2", "passive", "check Linux"), event("e3", "passive", "check macOS")], packets: [] });
+    assert.match(text, /\[e1\] w-abc123 pending: comment/);
+    assert.doesNotMatch(text, /check Linux/);
+    assert.match(text, /2 informational changes/);
   });
 });

@@ -102,12 +102,15 @@ export const TOOLS: readonly ToolSpec[] = [
     parameters: { type: "object", properties: {} },
     format: (result) => {
       const view = result as PendingView;
-      const lines = view.events.map((event) => {
+      // Passive changes never need an answer and the source status summarizes them; only count them.
+      const info = view.events.filter((event) => event.urgency === "passive" && event.state === "pending").length;
+      const lines = view.events.filter((event) => !(event.urgency === "passive" && event.state === "pending")).map((event) => {
         const s = event.summary;
         const text = [s["what"], s["detail"], s["actor"] ? `@${String(s["actor"])}` : "", s["url"]].filter(Boolean).join(" · ");
         return `[${event.id}] ${event.watch} ${event.state}${event.packet ? ` in ${event.packet}` : ""}: ${text}`;
       });
       for (const packet of view.packets) lines.push(`message ${packet.id} ${packet.state}${packet.closeReason ? ` (${packet.closeReason})` : ""}`);
+      if (info) lines.push(`${info} informational change${info > 1 ? "s" : ""}, such as passing checks, need no action; the watch status summarizes them.`);
       return lines.length ? lines.join("\n") : "Nothing pending.";
     },
   },
