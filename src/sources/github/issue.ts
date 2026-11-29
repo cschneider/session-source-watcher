@@ -16,6 +16,7 @@ type Json = Record<string, unknown>;
 const LIMIT = 2000;
 const MAX_PAGES = 10;
 const OVERLAP_MS = 60_000;
+const FULL_RECONCILE_MS = 24 * 60 * 60_000;
 const TIMELINE_TYPES: Record<string, string> = {
   AssignedEvent: "assigned", UnassignedEvent: "unassigned", LabeledEvent: "labeled",
   UnlabeledEvent: "unlabeled", MilestonedEvent: "milestoned", DemilestonedEvent: "demilestoned",
@@ -88,7 +89,7 @@ function pagePath(next: string, endpoint: string): string | undefined {
   try {
     const url = new URL(next);
     const issueEndpoint = /^\/repos\/[^/]+\/[^/]+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(endpoint);
-    const repositoryEndpoint = /^\/repositories\/\d+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(url.pathname);
+    const repositoryEndpoint = /^(?:\/api\/v3)?\/repositories\/\d+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(url.pathname);
     const matchesRepositoryEndpoint = issueEndpoint && repositoryEndpoint
       && issueEndpoint[1] === repositoryEndpoint[1] && issueEndpoint[2] === repositoryEndpoint[2];
     if ((!url.pathname.endsWith(endpoint) && !matchesRepositoryEndpoint) || !url.search || url.username || url.password) return undefined;
@@ -156,7 +157,8 @@ function stateItems(value: unknown): ObservedItem[] | undefined {
 function commentItem(value: unknown): ObservedItem | undefined {
   const item = object(value);
   if (!item || !id(item["id"]) || typeof item["body"] !== "string" || !timestamp(item["created_at"])
-    || !timestamp(item["updated_at"]) || typeof item["html_url"] !== "string" || !login(item["user"])) return undefined;
+    || !timestamp(item["updated_at"]) || typeof item["html_url"] !== "string"
+    || !(item["user"] === null || login(item["user"]))) return undefined;
   // The comment author is not necessarily the editor.
   const actor = item["created_at"] === item["updated_at"] ? login(item["user"]) : "";
   return {
@@ -192,7 +194,7 @@ function activityItem(value: unknown, fallbackUrl: string): { item?: ObservedIte
   const rename = object(event["rename"]);
   const projection: Json = { event: kind, label, assignee, milestone, from: string(rename?.["from"]), to: string(rename?.["to"]),
     sourceUrl: string(source?.["html_url"]), sourceTitle: string(source?.["title"]).slice(0, 200) };
-  // Retain unfamiliar event shapes without allowing them to masquerade as complete coverage.
+  // Retain unfamiliar event shapes as generic activity.
   if (!KNOWN_EVENTS.has(kind)) {
     const raw = stableStringify(event);
     projection["unknown"] = raw.slice(0, LIMIT);
@@ -204,7 +206,7 @@ function activityItem(value: unknown, fallbackUrl: string): { item?: ObservedIte
     || (["milestoned", "demilestoned"].includes(kind) && !milestone)
     || (kind === "renamed" && (!rename || typeof rename["from"] !== "string" || typeof rename["to"] !== "string"))
     || (kind === "cross-referenced" && (!source || !string(source["html_url"])));
-  return { partial: !KNOWN_EVENTS.has(kind) || missingDetail, item: {
+  return { partial: missingDetail, item: {
     key: `activity:${eventId}`, category: "activity", version: string(event["created_at"]),
     projection, ...(actor ? { actor } : {}), occurredAt: timestamp(event["created_at"]),
     summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string(source?.["html_url"]) || fallbackUrl, ...(actor ? { actor } : {}) },
@@ -217,7 +219,15 @@ function graphActivity(value: unknown, fallbackUrl: string): { item?: ObservedIt
   const type = string(node["__typename"]);
   if (type === "IssueComment") return { partial: false };
   const kind = TIMELINE_TYPES[type];
-  if (!kind || !string(node["id"]) || !timestamp(node["createdAt"])) return { partial: true };
+  if (!type || !string(node["id"])) return { partial: true };
+  if (!kind) {
+    const generic = type.replace(/Event$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+    return { partial: false, item: {
+      key: `activity:graphql:${string(node["id"])}`, category: "activity",
+      projection: { event: generic }, summary: { what: "issue activity", detail: generic, url: fallbackUrl },
+    } };
+  }
+  if (!timestamp(node["createdAt"])) return { partial: true };
   const actor = login(node["actor"]);
   const label = string(object(node["label"])?.["name"]);
   const assignee = login(node["assignee"]);
@@ -326,18 +336,26 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
       if (!input.categories.includes(unit) || !(updated || input.final || input.dueUnits.includes(unit))) continue;
       try {
         const mode = `issue.${unit}.from-start`;
-        if (input.cache[mode]) {
-          result.units[unit] = await this.recent(input, base, unit, signal);
+        const checkpoint = input.checkpoints.get(unit);
+        const oversized = input.cache[`issue.${unit}.oversized`];
+        const reconcile = !oversized && !input.cache[`issue.${unit}.scan.next`]
+          && checkpoint?.lastFullAt !== undefined && input.now - checkpoint.lastFullAt >= FULL_RECONCILE_MS;
+        if (input.cache[mode] && !reconcile) {
+          result.units[unit] = await this.recent(input, base, unit, signal, result.cache);
         } else {
           const listed = await this.list(input, `${base}/${unit === "activity" ? "timeline" : "comments"}?per_page=100`, unit, signal);
           if (listed.overflow) {
             result.cache[mode] = "1";
+            result.cache[`issue.${unit}.oversized`] = "1";
             initializing = true;
-            const checkpoint = input.checkpoints.get(unit);
             const startAt = input.startedAt ?? input.now;
             const start = checkpoint?.cursor ?? new Date(checkpoint?.lastFullAt
               ? checkpoint.lastFullAt - OVERLAP_MS : Math.floor(startAt / 1000) * 1000 - 1).toISOString();
             result.units[unit] = { outcome: "delta", items: [], cursor: start };
+          } else if (listed.result.outcome === "full") {
+            result.cache[mode] = "1";
+            const start = new Date(Math.max(checkpoint?.cursor ? Date.parse(checkpoint.cursor) : 0, input.now - OVERLAP_MS)).toISOString();
+            result.units[unit] = { ...listed.result, cursor: start };
           } else result.units[unit] = listed.result;
         }
       } catch (error) {
@@ -358,7 +376,7 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
     return result;
   }
 
-  private async list(input: ReadInput<IssueLocator>, path: string, unit: "comments" | "activity", signal: AbortSignal): Promise<{ result: UnitResult; overflow: boolean }> {
+  private async list(input: ReadInput<IssueLocator>, path: string, unit: "comments" | "activity", signal: AbortSignal): Promise<{ result: UnitResult; overflow: boolean; resume?: string }> {
     let next: string | undefined = path;
     const items: ObservedItem[] = [];
     let partial = false;
@@ -391,23 +409,30 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
       if (response.next && !next) partial = true;
     }
     const overflow = !!next && pages === MAX_PAGES;
+    const resume = overflow && !partial ? next : undefined;
     if (next) partial = true;
-    return { result: { outcome: partial ? "partial" : "full", items }, overflow };
+    return { result: { outcome: partial ? "partial" : "full", items }, overflow, ...(resume ? { resume } : {}) };
   }
 
-  private async recent(input: ReadInput<IssueLocator>, base: string, unit: "comments" | "activity", signal: AbortSignal): Promise<UnitResult> {
+  private async recent(input: ReadInput<IssueLocator>, base: string, unit: "comments" | "activity", signal: AbortSignal, cache: Record<string, string>): Promise<UnitResult> {
     const since = input.checkpoints.get(unit)?.cursor;
     if (!since || !timestamp(since)) throw new GitHubError("server", `Missing ${unit} starting point`);
+    const prefix = `issue.${unit}.scan`;
+    const resume = input.cache[`${prefix}.since`] === since ? input.cache[`${prefix}.next`] : undefined;
+    const through = resume ? input.cache[`${prefix}.through`] : new Date(Math.max(Date.parse(since), input.now - OVERLAP_MS)).toISOString();
+    if (!through || !timestamp(through)) throw new GitHubError("server", `Invalid ${unit} scan watermark`);
     const scope = `${input.locator.owner}/${input.locator.repo}`;
     const items: ObservedItem[] = [];
     let partial = false;
+    let nextPage: string | undefined;
     if (unit === "comments") {
-      const path = `${base}/comments?per_page=100&since=${encodeURIComponent(since)}`;
+      const path = resume ?? `${base}/comments?per_page=100&since=${encodeURIComponent(since)}`;
       const listed = await this.list(input, path, unit, signal);
       if ("items" in listed.result) items.push(...listed.result.items);
       partial = listed.result.outcome !== "full";
+      nextPage = listed.resume;
     } else {
-      let after: string | null = null;
+      let after: string | null = resume ?? null;
       const seen = new Set<string>();
       const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
       let more = true;
@@ -442,11 +467,22 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
           after = cursor;
         }
       }
-      if (more) partial = true;
+      if (more) {
+        if (!partial && after) nextPage = after;
+        partial = true;
+      }
+    }
+    if (nextPage) {
+      cache[`${prefix}.since`] = since;
+      cache[`${prefix}.through`] = through;
+      cache[`${prefix}.next`] = nextPage;
+    } else if (!partial) {
+      delete cache[`${prefix}.since`];
+      delete cache[`${prefix}.through`];
+      delete cache[`${prefix}.next`];
     }
     if (partial) return { outcome: "partial", items };
-    const next = new Date(Math.max(Date.parse(since), input.now - OVERLAP_MS)).toISOString();
-    return { outcome: "delta", items, cursor: next };
+    return { outcome: "delta", items, cursor: through };
   }
 
   async hints(groups: readonly HintGroup<IssueLocator>[], signal: AbortSignal, now: number): Promise<HintResult> {

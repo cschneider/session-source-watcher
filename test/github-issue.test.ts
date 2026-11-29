@@ -23,7 +23,7 @@ before(async () => {
   server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     requests.push(url.pathname + url.search);
-    if (url.pathname === "/graphql") {
+    if (url.pathname === "/graphql" || url.pathname === "/api/graphql") {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const parsed = JSON.parse(Buffer.concat(chunks).toString()) as { variables: Record<string, unknown> };
@@ -217,7 +217,29 @@ describe("GitHub issue source", () => {
     assert.ok(requests.includes(`${root}/comments?per_page=100&page=2`));
   });
 
-  it("keeps malformed and unknown pages partial without caching them", async () => {
+  it("follows enterprise repository-ID pagination through the original endpoint", async () => {
+    routes.set(`${root}/comments`, (query) => query.get("page") === "2"
+      ? { body: [comment(2)] }
+      : { body: [comment(1)], headers: { link: `<https://enterprise.example/api/v3/repositories/123/issues/42/comments?page=2>; rel="next"` } });
+    const result = await source().read(input());
+    assert.equal(result.units["comments"]?.outcome, "full");
+    assert.equal(items(result, "comments").length, 2);
+  });
+
+  it("accepts comments with unavailable authors", async () => {
+    routes.set(`${root}/comments`, () => ({ body: [comment(1, { user: null })] }));
+    const result = await source().read(input());
+    assert.equal(result.units["comments"]?.outcome, "full");
+    assert.equal(items(result, "comments")[0]?.actor, undefined);
+  });
+
+  it("uses the enterprise GraphQL endpoint", async () => {
+    const api = new GitHubApi({ token: async () => "test", apiBase: { enterprise: `${base}/api/v3` } });
+    await api.graphql("enterprise", "query { viewer { login } }", {}, { signal: AbortSignal.timeout(5000) });
+    assert.ok(requests.includes("/api/graphql"));
+  });
+
+  it("keeps malformed pages partial and retains unknown activity", async () => {
     routes.set(root, () => ({ body: issue({ labels: "invalid" }), headers: { etag: '"invalid"' } }));
     routes.set(`${root}/comments`, () => ({ body: [comment(1), { body: "malformed" }] }));
     routes.set(`${root}/timeline`, () => ({ body: [{ id: 7, event: "new-kind", created_at: at, actor: { login: "someone" }, extra: "data" }] }));
@@ -225,7 +247,7 @@ describe("GitHub issue source", () => {
     assert.equal(result.units["state"]?.outcome, "partial");
     assert.equal(result.cache["state"], '"old"');
     assert.equal(result.units["comments"]?.outcome, "partial");
-    assert.equal(result.units["activity"]?.outcome, "partial");
+    assert.equal(result.units["activity"]?.outcome, "full");
     assert.match(String(items(result, "activity")[0]?.projection["unknown"]), /new-kind/);
   });
 
@@ -353,6 +375,30 @@ describe("GitHub issue source", () => {
     assert.equal(diffRead({ activity: second.units["activity"]! }, prior, new Set()).observations.length, 0);
   });
 
+  it("uses incremental reads after a full baseline and periodically reconciles deletions", async () => {
+    const adapter = source();
+    const first = await adapter.read(input());
+    const cursor = "cursor" in first.units["comments"]! ? first.units["comments"].cursor : undefined;
+    assert.ok(cursor);
+    const checkpoints = new Map([
+      ["comments", { unit: "comments", coverage: "complete" as const, cursor, lastFullAt: Date.parse(later), nextDueAt: 0 }],
+      ["activity", { unit: "activity", coverage: "complete" as const, cursor, lastFullAt: Date.parse(later), nextDueAt: 0 }],
+    ]);
+    requests = [];
+    graphRoute = () => ({ body: { data: { repository: { issue: { timelineItems: {
+      nodes: [{ __typename: "AddedToProjectEvent", id: "PE_1" }], pageInfo: { hasNextPage: false, endCursor: null },
+    } } } } } });
+    const next = await adapter.read(input({ cache: first.cache, checkpoints }));
+    assert.equal(next.units["comments"]?.outcome, "delta");
+    assert.equal(next.units["activity"]?.outcome, "delta");
+    assert.equal(items(next, "activity")[0]?.summary["detail"], "added_to_project");
+    assert.ok(requests.some((path) => path.startsWith(`${root}/comments?`) && path.includes("since=")));
+    assert.ok(!requests.some((path) => path.startsWith(`${root}/timeline`)));
+    const reconciled = await adapter.read(input({ cache: next.cache, checkpoints, now: Date.parse(later) + 86_400_000 }));
+    assert.equal(reconciled.units["comments"]?.outcome, "full");
+    assert.equal(reconciled.units["activity"]?.outcome, "full");
+  });
+
   it("does not advance an incremental timeline watermark on an incomplete traversal", async () => {
     routes.set(root, () => ({ body: issue({ state: "closed", state_reason: "completed" }) }));
     let pages = 0;
@@ -375,6 +421,32 @@ describe("GitHub issue source", () => {
     assert.equal("cursor" in result.units["activity"]!, false);
     assert.equal(items(result, "activity").length, 10);
     assert.equal(result.terminal, undefined);
+  });
+
+  it("resumes large incremental traversals without advancing the watermark early", async () => {
+    routes.set(`${root}/comments`, (query) => {
+      const page = Number(query.get("page") ?? 1);
+      return { body: [comment(page, { updated_at: later })], ...(page < 11
+        ? { headers: { link: `<${base}${root}/comments?since=${encodeURIComponent(at)}&page=${page + 1}>; rel="next"` } } : {}) };
+    });
+    graphRoute = (variables) => {
+      const page = variables["after"] ? Number(String(variables["after"]).slice(5)) + 1 : 1;
+      return { body: { data: { repository: { issue: { timelineItems: {
+        nodes: [{ __typename: "LabeledEvent", id: `LE_${page}`, createdAt: later, label: { name: "test" } }],
+        pageInfo: { hasNextPage: page < 11, endCursor: `page-${page}` },
+      } } } } } };
+    };
+    const checkpoint = (unit: string) => ({ unit, coverage: "complete" as const, cursor: at, nextDueAt: 0 });
+    const checkpoints = new Map([["comments", checkpoint("comments")], ["activity", checkpoint("activity")]]);
+    const first = await source().read(input({ cache: { "issue.comments.from-start": "1", "issue.activity.from-start": "1" }, checkpoints }));
+    assert.equal(first.units["comments"]?.outcome, "partial");
+    assert.equal(first.units["activity"]?.outcome, "partial");
+    const second = await source().read(input({ cache: first.cache, checkpoints, now: Date.parse(later) + 600_000 }));
+    assert.equal(second.units["comments"]?.outcome, "delta");
+    assert.equal(second.units["activity"]?.outcome, "delta");
+    assert.equal(items(second, "comments")[0]?.key, "comment:11");
+    assert.equal(items(second, "activity")[0]?.key, "activity:graphql:LE_11");
+    assert.equal("cursor" in second.units["activity"]! && second.units["activity"].cursor, "2027-01-04T09:29:00.000Z");
   });
 
   it("reports GraphQL errors instead of advancing the timeline watermark", async () => {
