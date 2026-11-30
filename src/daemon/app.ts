@@ -561,6 +561,17 @@ export class App {
       const previous = ["active", "paused", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
       this.store.run("UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?", previous, subscription.id);
       const generation = this.store.get<{ generation: number }>("SELECT generation FROM subscriptions WHERE id = ?", subscription.id)!.generation;
+      this.store.run(
+        `UPDATE events SET state = 'superseded'
+         WHERE subscription_id = ? AND state IN ('held', 'pending', 'deferred', 'queued', 'delivered', 'unacknowledged', 'escalated')
+           AND observation_id IN (
+             SELECT o.id FROM observations o JOIN collection_groups g ON g.id = o.group_id
+             WHERE o.group_id = ? AND o.item_key = 'status' AND o.kind = 'transition'
+               AND json_extract(o.summary_json, '$.what') = 'status'
+               AND o.revision < json_extract(g.status_json, '$.revision')
+           )`,
+        subscription.id, subscription.group_id,
+      );
       // Held events take the watch's new generation, or delivery would discard them, and keep a
       // deferral that has not expired yet.
       this.store.run(

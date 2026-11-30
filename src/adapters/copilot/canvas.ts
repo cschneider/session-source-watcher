@@ -156,6 +156,15 @@ function icon(parts, status, type) {
 }
 // Expansion chosen by the user, by watch label; kept across refreshes.
 const expanded = new Map();
+const historyExpanded = new Map();
+function statusHistory(history, label) {
+  const section = el("details", undefined, "meta");
+  section.open = historyExpanded.get(label) ?? false;
+  section.ontoggle = () => historyExpanded.set(label, section.open);
+  section.append(el("summary", "Superseded status history (" + history.length + ")"));
+  for (const ev of history) section.append(el("div", String(ev.summary.detail ?? ev.summary.what ?? "Status")));
+  return section;
+}
 function changeRow(ev) {
   const row = el("div", undefined, "change");
   const s = ev.summary;
@@ -251,12 +260,7 @@ async function load() {
       for (const ev of active) row.append(changeRow(ev));
       if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
       const history = (data.pending.history ?? []).filter((ev) => ev.watch === watch.label);
-      if (history.length) {
-        const section = el("details", undefined, "meta");
-        section.append(el("summary", "Superseded status history (" + history.length + ")"));
-        for (const ev of history) section.append(el("div", String(ev.summary.detail ?? ev.summary.what ?? "Status")));
-        row.append(section);
-      }
+      if (history.length) row.append(statusHistory(history, watch.label));
       const group = groupOf(watch, events);
       groups[group].push(row);
       if (group === "done") doneIds.push(watch.id);
