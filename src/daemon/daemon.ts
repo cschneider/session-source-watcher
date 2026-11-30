@@ -62,7 +62,6 @@ export class Daemon {
   private idleSince: number;
   private stopping = false;
   private collecting = false;
-  private delivering = false;
   onStop: () => void = () => {};
 
   constructor(private readonly options: DaemonOptions) {
@@ -169,13 +168,7 @@ export class Daemon {
   }
 
   async deliver(): Promise<void> {
-    if (this.delivering) return;
-    this.delivering = true;
-    try {
-      await this.delivery.tick();
-    } finally {
-      this.delivering = false;
-    }
+    await this.delivery.tick();
   }
 
   private checkIdle(): void {

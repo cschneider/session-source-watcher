@@ -6,11 +6,12 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessError, connectDaemon } from "../../protocol/client.js";
 import { RemoteError, type Connection } from "../../protocol/connection.js";
-import type { DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, WatchView } from "../../protocol/methods.js";
+import type { DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredReconcile, WatchView } from "../../protocol/methods.js";
 import { resolvePaths } from "../../protocol/paths.js";
 import { olderRelease, RELEASE } from "../../core/version.js";
 import { CanvasServer } from "./canvas.js";
 import { sessionContext } from "./guide.js";
+import { LocalReceiver } from "./receiver.js";
 import { TOOLS } from "./tools.js";
 import { PacketTracker } from "./tracker.js";
 
@@ -24,6 +25,14 @@ let epoch = 0;
 let bindingId = "";
 let connecting: Promise<Connection> | undefined;
 let stopping = false;
+let receiverRevision = 0;
+let structured = false;
+const receiver = new LocalReceiver(() => {
+  receiverRevision++;
+  structured = false;
+  agent?.close();
+  scheduleReconnect();
+}, (error) => void log(`structured receiver: ${error.message}`, "warning"));
 
 function hostId(): string {
   mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
@@ -160,25 +169,47 @@ async function connect(): Promise<Connection> {
       if (await replaceOlderDaemon(welcome.release, connection)) {
         ({ connection, welcome } = await connectDaemon({ role: "adapter", client: "copilot", daemonCommand: daemonCommand() }));
       }
+      const revision = receiverRevision;
+      const requested = receiver.registered;
       connection.onRequest = (method, params) => {
+        if ((params as { delivery?: string } | null)?.delivery === "structured" &&
+            (method === "packet.deliver" || method === "packet.reconcile")) {
+          const packet = params as StructuredDelivery | StructuredReconcile;
+          if (packet.schemaVersion !== 1 || packet.epoch !== epoch || connection !== agent || !structured) {
+            return { status: "unknown", reason: "Structured receiver or epoch unavailable" };
+          }
+          return receiver.forward(method, packet, (ids) => {
+            if (connection !== agent || packet.epoch !== epoch || !structured) throw new Error("Binding changed before acknowledgment");
+            return connection.request("watch.ack", { packet: packet.packet, events: ids, outcome: "handled" });
+          });
+        }
         if (method === "packet.deliver") return deliver(params as DeliverParams);
         if (method === "packet.reconcile") return reconcile(params as ReconcileParams);
         throw new RemoteError(-32601, `Unknown method ${method}`);
       };
-      const bound = await connection.request<{ bindingId: string; epoch: number }>("session.bind", {
-        harness: "copilot",
-        hostId: hostId(),
-        nativeSessionId: session!.sessionId,
-        tier: "message",
-      });
-      bindingId = bound.bindingId;
-      epoch = bound.epoch;
-      agent = connection;
-      connection.onClose(() => {
-        agent = undefined;
-        scheduleReconnect();
-      });
-      return connection;
+      try {
+        const bound = await connection.request<{ bindingId: string; epoch: number; capabilities?: { structuredPackets?: 1 } }>("session.bind", {
+          harness: "copilot",
+          hostId: hostId(),
+          nativeSessionId: session!.sessionId,
+          tier: "message",
+          ...(requested ? { capabilities: { structuredPackets: 1 } } : {}),
+        });
+        if (stopping || revision !== receiverRevision || connection.isClosed) throw new Error("Binding changed while connecting");
+        bindingId = bound.bindingId;
+        epoch = bound.epoch;
+        structured = requested && bound.capabilities?.structuredPackets === 1;
+        agent = connection;
+        connection.onClose(() => {
+          agent = undefined;
+          structured = false;
+          scheduleReconnect();
+        });
+        return connection;
+      } catch (error) {
+        connection.close();
+        throw error;
+      }
     } catch (error) {
       throw accessError(error, paths) ?? error;
     } finally {
@@ -211,7 +242,11 @@ const tools = TOOLS.map((spec) => ({
     if (session && invocation.sessionId !== session.sessionId) return failure("This tool belongs to a different session.");
     try {
       const connection = await connect();
-      const result = await connection.request(spec.method, args ?? {});
+      if (spec.name === "watch_add" && (args as { delivery?: string } | null)?.delivery === "structured" && !structured) {
+        return failure("Structured delivery requires a registered receiver and a daemon that negotiated structured packets.");
+      }
+      const request = spec.method === "watch.ack" ? { ...(args as Record<string, unknown>), chatOnly: true } : args ?? {};
+      const result = await connection.request(spec.method, request);
       let text = spec.format(result);
       if (spec.name === "watch_add" && (result as { created?: boolean }).created && canvases.length && !panelSuggested) {
         panelSuggested = true;
@@ -340,11 +375,15 @@ void connect().catch((error: unknown) => {
   void log(`could not reach the daemon: ${error instanceof Error ? error.message : String(error)}`, "warning");
   scheduleReconnect();
 });
+if (session.workspacePath) void receiver.listen(session.workspacePath).catch((error: unknown) => {
+  void log(`structured receiver unavailable: ${error instanceof Error ? error.message : String(error)}`, "warning");
+});
 
 const shutdown = () => {
   stopping = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
   canvasServer.stop();
+  receiver.stop();
   agent?.close();
   ui?.close();
 };

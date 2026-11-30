@@ -196,4 +196,15 @@ ALTER TABLE collection_groups ADD COLUMN status_candidate TEXT;
   `
 ALTER TABLE subscriptions ADD COLUMN active_until INTEGER;
 `,
+  `
+ALTER TABLE subscriptions ADD COLUMN delivery TEXT NOT NULL DEFAULT 'chat' CHECK (delivery IN ('chat', 'structured'));
+ALTER TABLE subscriptions ADD COLUMN evidence_fingerprint TEXT;
+ALTER TABLE subscriptions ADD COLUMN evidence_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subscriptions ADD COLUMN evidence_clock_json TEXT;
+ALTER TABLE observations ADD COLUMN evidence_json TEXT;
+ALTER TABLE packets ADD COLUMN delivery TEXT NOT NULL DEFAULT 'chat' CHECK (delivery IN ('chat', 'structured'));
+ALTER TABLE packets ADD COLUMN structured_json TEXT;
+DROP INDEX one_open_packet;
+CREATE UNIQUE INDEX one_open_packet ON packets (binding_id, delivery) WHERE state <> 'closed';
+`,
 ];

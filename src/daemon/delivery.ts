@@ -3,7 +3,7 @@ import type { Clock } from "../core/clock.js";
 import { ulid } from "../core/ids.js";
 import { renderPacket, type RenderEvent, type RenderGroup } from "../core/render.js";
 import type { ObservationKind, Urgency } from "../core/model.js";
-import type { DeliverParams, ProgressReply, ProgressStatus, ReconcileParams } from "../protocol/methods.js";
+import type { DeliverParams, DeliveryMode, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredReconcile } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import { coverageText, sourceLabel, watchLabel, type App } from "./app.js";
 import type { Logger } from "./log.js";
@@ -22,8 +22,9 @@ export const MAX_ATTEMPTS = 5;
 export interface AdapterLink {
   bindingId: string;
   epoch: number;
-  deliver(params: DeliverParams): Promise<ProgressReply>;
-  reconcile(params: ReconcileParams): Promise<ProgressReply>;
+  structured: boolean;
+  deliver(params: DeliverParams | StructuredDelivery): Promise<ProgressReply>;
+  reconcile(params: ReconcileParams | StructuredReconcile): Promise<ProgressReply>;
 }
 
 const RANK: Record<string, number> = { sending: 0, retry: 0, unconfirmed: 0, admitted: 1, consumed: 2, closed: 3 };
@@ -38,6 +39,7 @@ type DueEvent = EventRow & {
   group_id: string;
   sub_state: string;
   sub_generation: number;
+  evidence_json: string | null;
 };
 
 export class Delivery {
@@ -55,18 +57,27 @@ export class Delivery {
 
   attach(link: AdapterLink): void {
     this.links.set(link.bindingId, link);
-    this.reconciledAt.delete(link.bindingId);
+    this.reconciledAt.delete(`${link.bindingId}:chat`);
+    this.reconciledAt.delete(`${link.bindingId}:structured`);
   }
 
-  detach(link: AdapterLink): void {
-    if (this.links.get(link.bindingId) === link) this.links.delete(link.bindingId);
+  current(link: AdapterLink): boolean {
+    return this.links.get(link.bindingId) === link;
+  }
+
+  supportsStructured(bindingId: string): boolean {
+    return this.links.get(bindingId)?.structured === true;
+  }
+
+  detach(link: AdapterLink): boolean {
+    return this.current(link) && this.links.delete(link.bindingId);
   }
 
   /** Run every binding's delivery loop once; resolves when sends settled. */
   async tick(): Promise<void> {
     const now = this.clock.now();
     this.housekeeping(now);
-    const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status = 'connected' AND tier = 'message'");
+    const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status = 'connected'");
     await Promise.all(bindings.map((binding) => this.run(binding.id)));
   }
 
@@ -77,7 +88,7 @@ export class Delivery {
         now,
       );
       const stale = this.store.all<PacketRow>(
-        "SELECT * FROM packets WHERE state = 'unconfirmed' AND COALESCE(sent_at, created_at) <= ?",
+        "SELECT * FROM packets WHERE delivery = 'chat' AND state = 'unconfirmed' AND COALESCE(sent_at, created_at) <= ?",
         now - UNCONFIRMED_CLOSE_MS,
       );
       for (const packet of stale) this.close(packet.id, "unconfirmed", now);
@@ -85,51 +96,59 @@ export class Delivery {
   }
 
   async run(bindingId: string): Promise<void> {
-    if (this.running.has(bindingId)) return;
-    this.running.add(bindingId);
+    await Promise.all([this.runLane(bindingId, "chat"), this.runLane(bindingId, "structured")]);
+  }
+
+  private async runLane(bindingId: string, mode: DeliveryMode): Promise<void> {
+    const lane = `${bindingId}:${mode}`;
+    if (this.running.has(lane)) return;
+    this.running.add(lane);
     try {
-      await this.step(bindingId);
+      await this.step(bindingId, mode, lane);
     } catch (error) {
-      this.log.error(`delivery ${bindingId}: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.error(`delivery ${lane}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
-      this.running.delete(bindingId);
+      this.running.delete(lane);
     }
   }
 
-  private async step(bindingId: string): Promise<void> {
+  private async step(bindingId: string, mode: DeliveryMode, lane: string): Promise<void> {
     const link = this.links.get(bindingId);
     const binding = this.store.get<BindingRow>("SELECT * FROM bindings WHERE id = ?", bindingId);
-    if (!link || !binding || binding.status !== "connected" || binding.tier !== "message" || link.epoch !== binding.connection_epoch) return;
+    if (!link || !binding || binding.status !== "connected" || link.epoch !== binding.connection_epoch ||
+        (mode === "chat" ? binding.tier !== "message" : !link.structured)) return;
     const now = this.clock.now();
-    const open = this.store.get<PacketRow>("SELECT * FROM packets WHERE binding_id = ? AND state <> 'closed'", bindingId);
+    const open = this.store.get<PacketRow>("SELECT * FROM packets WHERE binding_id = ? AND delivery = ? AND state <> 'closed'", bindingId, mode);
 
     if (open) {
-      const last = this.reconciledAt.get(bindingId);
+      const last = this.reconciledAt.get(lane);
       const needsReconcile =
-        last === undefined || (open.state === "unconfirmed" && now - last >= RECONCILE_EVERY_MS);
+        last === undefined || ((open.state === "unconfirmed" || (mode === "structured" && open.state === "admitted")) &&
+          now - last >= RECONCILE_EVERY_MS);
       if (needsReconcile && open.state !== "retry") {
-        this.reconciledAt.set(bindingId, now);
+        this.reconciledAt.set(lane, now);
         await this.reconcile(link, open);
         return;
       }
       if (open.state === "retry" && (open.next_attempt_at ?? 0) <= now) await this.retry(link, open);
       return;
     }
-    this.reconciledAt.set(bindingId, now);
-    const packet = this.assemble(bindingId, now);
+    this.reconciledAt.set(lane, now);
+    const packet = this.assemble(bindingId, mode, now);
     if (packet) await this.send(link, packet);
   }
 
-  private dueEvents(bindingId: string): DueEvent[] {
+  private dueEvents(bindingId: string, mode: DeliveryMode): DueEvent[] {
     return this.store.all<DueEvent>(
       `SELECT e.*, o.item_key, o.kind, o.category, o.summary_json, o.previous_json, o.occurred_at, o.group_id,
-              s.state AS sub_state, s.generation AS sub_generation
+              s.state AS sub_state, s.generation AS sub_generation, o.evidence_json
        FROM events e
          JOIN subscriptions s ON s.id = e.subscription_id
          JOIN observations o ON o.id = e.observation_id
-       WHERE s.binding_id = ? AND e.state = 'pending' AND e.urgency <> 'passive' AND e.packet_id IS NULL
+       WHERE s.binding_id = ? AND s.delivery = ? AND e.state = 'pending' AND e.urgency <> 'passive' AND e.packet_id IS NULL
        ORDER BY e.created_at, e.id`,
       bindingId,
+      mode,
     );
   }
 
@@ -150,13 +169,44 @@ export class Delivery {
     return kept;
   }
 
-  private assemble(bindingId: string, now: number): PacketRow | undefined {
+  private coalesceStructured(events: DueEvent[]): DueEvent[] {
+    const nextIntermediate = new Map<string, boolean>();
+    const kept: DueEvent[] = [];
+    for (const event of [...events].reverse()) {
+      const intermediate = event.kind === "snapshot" && json<{ intermediate?: number }>(event.summary_json, {}).intermediate === 1;
+      if (intermediate && nextIntermediate.get(event.subscription_id)) {
+        this.store.run("UPDATE events SET state = 'superseded' WHERE id = ?", event.id);
+      } else {
+        kept.push(event);
+      }
+      nextIntermediate.set(event.subscription_id, intermediate);
+    }
+    return kept.reverse();
+  }
+
+  private assemble(bindingId: string, mode: DeliveryMode, now: number): PacketRow | undefined {
     return this.store.tx(() => {
-      let events = this.dueEvents(bindingId).filter((event) => {
+      let events = this.dueEvents(bindingId, mode).filter((event) => {
         const valid = (event.sub_state === "active" || event.sub_state === "completed") && event.sub_generation === event.generation;
         if (!valid) this.store.run("UPDATE events SET state = 'invalidated' WHERE id = ?", event.id);
         return valid;
       });
+      if (mode === "structured") {
+        const event = this.coalesceStructured(events)[0];
+        if (!event) return undefined;
+        const id = ulid(now);
+        const payload = JSON.parse(event.evidence_json ?? "null") as Pick<StructuredDelivery, "events" | "evidence"> | null;
+        if (!payload || payload.events.length !== 1) throw new Error("Missing structured event evidence");
+        payload.events[0]!.generation = event.generation;
+        this.store.run(
+          `INSERT INTO packets (id, binding_id, state, title, text, urgency, attempts, created_at, delivery, structured_json)
+           VALUES (?, ?, 'sending', 'Structured pull request snapshot', '', 'immediate', 0, ?, 'structured', ?)`,
+          id, bindingId, now, JSON.stringify(payload),
+        );
+        this.store.run("UPDATE events SET state = 'queued', packet_id = ? WHERE id = ?", id, event.id);
+        return this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ?", id);
+      }
+
       events = this.coalesce(events);
       if (!events.length) return undefined;
       // The most urgent pending change decides when the whole batch is sent.
@@ -226,10 +276,11 @@ export class Delivery {
     );
     let reply: ProgressReply;
     try {
-      reply = await withTimeout(
-        link.deliver({ packet: packet.id, epoch: link.epoch, title: packet.title, text: packet.text, urgency: packet.urgency as Urgency }),
-        ADMISSION_TIMEOUT_MS,
-      );
+      const envelope = { packet: packet.id, epoch: link.epoch };
+      const params: DeliverParams | StructuredDelivery = packet.delivery === "structured"
+        ? { ...JSON.parse(packet.structured_json!), ...envelope, delivery: "structured", schemaVersion: 1 }
+        : { ...envelope, title: packet.title, text: packet.text, urgency: packet.urgency as Urgency };
+      reply = await withTimeout(link.deliver(params), ADMISSION_TIMEOUT_MS);
     } catch (error) {
       reply = { status: "unknown", reason: error instanceof Error ? error.message : String(error) };
     }
@@ -240,7 +291,11 @@ export class Delivery {
     if (packet.state === "sending") this.store.run("UPDATE packets SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'", packet.id);
     let reply: ProgressReply;
     try {
-      reply = await withTimeout(link.reconcile({ packet: packet.id, epoch: link.epoch, ...(packet.sent_at ? { sentAt: packet.sent_at } : {}) }), ADMISSION_TIMEOUT_MS);
+      const envelope = { packet: packet.id, epoch: link.epoch, ...(packet.sent_at ? { sentAt: packet.sent_at } : {}) };
+      const params: ReconcileParams | StructuredReconcile = packet.delivery === "structured"
+        ? { ...envelope, schemaVersion: 1, delivery: "structured" }
+        : envelope;
+      reply = await withTimeout(link.reconcile(params), ADMISSION_TIMEOUT_MS);
     } catch (error) {
       reply = { status: "unknown", reason: error instanceof Error ? error.message : String(error) };
     }
@@ -266,6 +321,7 @@ export class Delivery {
         this.close(packet.id, "invalidated", now);
         return undefined;
       }
+      if (packet.delivery === "structured") return packet;
       const rendered = this.render(packet.id, valid);
       this.store.run("UPDATE packets SET title = ?, text = ? WHERE id = ?", rendered.title, rendered.text, packet.id);
       return this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ?", packet.id);
@@ -279,14 +335,16 @@ export class Delivery {
     const changed = this.store.tx(() => {
       const binding = this.store.get<BindingRow>("SELECT * FROM bindings WHERE id = ?", bindingId);
       const packet = this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ? AND binding_id = ?", packetId, bindingId);
-      if (!binding || !packet || binding.connection_epoch !== epoch || packet.state === "closed") return false;
+      if (!binding || !packet || binding.connection_epoch !== epoch || packet.state === "closed" ||
+          (packet.delivery === "structured" && !this.supportsStructured(bindingId))) return false;
       // An admission by an earlier connection is no evidence for this one: a
       // restarted harness may have lost its queue, so it can be downgraded.
       const rank = packet.state === "admitted" && packet.connection_epoch !== epoch ? 0 : (RANK[packet.state] ?? 0);
       switch (status) {
         case "admitted":
           if (rank >= 1) return false;
-          this.store.run("UPDATE packets SET state = 'admitted', receipt = COALESCE(?, receipt), admitted_at = ? WHERE id = ?", receipt, now, packetId);
+          this.store.run("UPDATE packets SET state = 'admitted', receipt = COALESCE(?, receipt), admitted_at = ?, connection_epoch = ? WHERE id = ?",
+            receipt, now, epoch, packetId);
           this.store.run("UPDATE events SET state = 'delivered' WHERE packet_id = ? AND state = 'queued'", packetId);
           return true;
         case "consumed":
@@ -306,12 +364,12 @@ export class Delivery {
         case "not-admitted":
           if (rank >= 1) return false;
           this.store.run("UPDATE events SET state = 'queued' WHERE packet_id = ? AND state = 'delivered'", packetId);
-          if (packet.attempts >= MAX_ATTEMPTS) {
+          if (packet.delivery === "chat" && packet.attempts >= MAX_ATTEMPTS) {
             this.close(packetId, "undeliverable", now);
           } else {
             this.store.run(
               "UPDATE packets SET state = 'retry', next_attempt_at = ? WHERE id = ?",
-              now + RETRY_BASE_MS * 2 ** Math.max(0, packet.attempts - 1),
+              now + RETRY_BASE_MS * 2 ** Math.max(0, Math.min(MAX_ATTEMPTS, packet.attempts) - 1),
               packetId,
             );
           }

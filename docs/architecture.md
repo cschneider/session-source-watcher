@@ -105,7 +105,8 @@ possession of a user-private secret in their first frame, and every
 connection declares its role, which determines whether it acts with user or
 agent authority. A localhost TCP port, if offered for a browser dashboard,
 requires a token and an origin check. The
-[watcher design](design/watcher.md#ipc-protocol) specifies the protocol.
+[IPC v1 reference](ipc-v1.md) describes the implemented protocol and includes
+an executable client example.
 
 ## Components and modules
 

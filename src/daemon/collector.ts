@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Clock } from "../core/clock.js";
-import { diffRead, type DiffObservation, type KnownItemState } from "../core/diff.js";
+import { diffRead, fingerprint, type DiffObservation, type KnownItemState } from "../core/diff.js";
+import { PR_EVIDENCE_UNITS, unavailablePullRequestEvidence, type EvidenceTimes, type PullRequestEvidence } from "../core/evidence.js";
 import { ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
 import { safeStatus, type Checkpoint, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
+import type { StructuredDelivery } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import type { App } from "./app.js";
 import type { Logger } from "./log.js";
@@ -146,6 +148,7 @@ export class Collector {
         checkpoints,
         cache: json<Record<string, string>>(group.cache_json, {}),
         final: group.state === "final-sweep",
+        structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
         cadenceS,
         now,
         startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
@@ -334,6 +337,7 @@ export class Collector {
           observation.previous ? JSON.stringify(observation.previous) : null,
         );
         for (const { row } of subscriptions) {
+          if (row.delivery !== "chat") continue;
           const changes = json<string[]>(row.changes_json, []);
           if (!changes.includes(observation.category)) continue;
           if (group.source_type.startsWith("github.")) awakened.add(row.id);
@@ -386,7 +390,14 @@ export class Collector {
       }
 
       for (const { row } of subscriptions) {
-        if (row.baselined_at === null) {
+        if (row.delivery === "structured") {
+          const evidence = result.evidence ?? unavailablePullRequestEvidence(now);
+          if (this.recordEvidence(current, row, evidence, now)) {
+            affected.add(row.binding_id);
+            this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?",
+              now + this.app.settings.activeWindowSeconds * 1000, row.id);
+          }
+        } else if (row.baselined_at === null) {
           this.app.completeBaseline(row.id);
           affected.add(row.binding_id);
         }
@@ -451,6 +462,54 @@ export class Collector {
     return affected;
   }
 
+  private recordEvidence(group: GroupRow, watch: SubscriptionRow, snapshot: PullRequestEvidence, now: number): boolean {
+    const { observedAt, ...fields } = snapshot;
+    const hash = fingerprint(fields);
+    const previous = json<{ head?: string; times?: EvidenceTimes; state?: string; complete?: boolean }>(watch.evidence_clock_json, {});
+    const head = snapshot.headSha.coverage === "complete" ? snapshot.headSha.value : undefined;
+    const state = snapshot.state.coverage === "complete" ? snapshot.state.value : undefined;
+    const times = { ...previous.times };
+    if (!head || head !== previous.head) {
+      delete times.mergeability;
+      delete times.reviewDecision;
+    }
+    for (const field of PR_EVIDENCE_UNITS) {
+      if (snapshot[field].coverage === "complete") times[field] = observedAt;
+    }
+    const complete = PR_EVIDENCE_UNITS.every((field) => snapshot[field].coverage === "complete");
+    this.store.run("UPDATE subscriptions SET evidence_clock_json = ? WHERE id = ?",
+      JSON.stringify({ head, times, state: state ?? previous.state, complete }), watch.id);
+    if (hash === watch.evidence_fingerprint) return false;
+    const initial = complete && watch.baselined_at === null;
+    const source = { type: group.source_type, key: group.source_key, url: group.source_url };
+    const kind = initial ? "initial" : state && state !== "open" && state !== previous.state ? "terminal" : complete ? "snapshot" : "coverage-gap";
+    const intermediate = kind === "snapshot" && previous.complete && head === previous.head && state === previous.state;
+    const revision = watch.evidence_revision + 1;
+    const evidenceRevision = `${watch.id}:${revision}`;
+    const eventId = ulid(now);
+    const observationId = ulid(now);
+    const payload: Pick<StructuredDelivery, "events" | "evidence"> = {
+      events: [{ id: eventId, watch: watch.id, generation: watch.generation, source, kind, category: "state", observedAt, evidenceRevision }],
+      evidence: [{ revision: evidenceRevision, snapshot, lastCompleteAt: times }],
+    };
+    this.store.run(
+      `INSERT INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, evidence_json)
+       VALUES (?, ?, ?, ?, ?, 'state', ?, ?, ?)`,
+      observationId, group.id, `evidence:${watch.id}`, revision, kind, observedAt,
+      JSON.stringify({ what: "pull request evidence", detail: kind, url: group.source_url, ...(intermediate ? { intermediate: 1 } : {}) }),
+      JSON.stringify(payload),
+    );
+    this.store.run(
+      `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
+       VALUES (?, ?, ?, ?, 'immediate', 'pending', ?)`,
+      eventId, watch.id, watch.generation, observationId, now,
+    );
+    this.store.run(
+      "UPDATE subscriptions SET evidence_fingerprint = ?, evidence_revision = ?, baselined_at = COALESCE(baselined_at, ?) WHERE id = ?",
+      hash, revision, initial ? observedAt : null, watch.id,
+    );
+    return true;
+  }
 
 
   private applyTerminal(group: GroupRow, result: ReadResult, subscriptions: SubscriptionRow[], affected: Set<string>): void {

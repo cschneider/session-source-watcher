@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { IconPart, SourceStatus } from "../core/source.js";
+import type { PullRequestEvidence } from "../core/evidence.js";
 import { z } from "zod";
 
 const id = z.string().min(1).max(200);
@@ -14,6 +15,7 @@ export const helloParams = z.object({
 });
 
 export const tier = z.enum(["message", "next-turn", "pull"]);
+export type DeliveryMode = "chat" | "structured";
 
 export const bindParams = z.object({
   harness: z.string().min(1).max(50),
@@ -21,6 +23,7 @@ export const bindParams = z.object({
   nativeSessionId: id,
   label: z.string().max(200).optional(),
   tier,
+  capabilities: z.object({ structuredPackets: z.literal(1).optional() }).optional(),
 });
 
 export const lifecycleParams = z.object({
@@ -50,6 +53,7 @@ export const watchAddParams = sessionScope.extend({
   policy: policyInput.optional(),
   reason: z.string().max(200).optional(),
   baseline: z.enum(["current", "assess"]).optional(),
+  delivery: z.enum(["chat", "structured"]).optional(),
 });
 
 export const watchRef = sessionScope.extend({
@@ -68,6 +72,7 @@ export const ackParams = z
     /** The message the events arrived in; optional for deferred events, which belong to none until resent. */
     packet: id.optional(),
     events: z.array(id).max(200).optional(),
+    chatOnly: z.boolean().optional(),
     outcome: z.enum(["handled", "dismissed", "deferred", "escalated"]),
     deferUntil: timestamp.optional(),
     note: z.string().max(500).optional(),
@@ -110,12 +115,37 @@ export interface DeliverParams {
   urgency: "immediate" | "batched" | "low" | "passive";
 }
 
+export interface StructuredDelivery {
+  schemaVersion: 1;
+  delivery: "structured";
+  packet: string;
+  epoch: number;
+  events: Array<{
+    id: string;
+    watch: string;
+    generation: number;
+    source: WatchView["source"];
+    kind: "initial" | "snapshot" | "coverage-gap" | "terminal";
+    category: "state";
+    observedAt: number;
+    evidenceRevision: string;
+  }>;
+  evidence: Array<{
+    revision: string;
+    snapshot: PullRequestEvidence;
+    /** Complete reads for the same head, independent of the current coverage. */
+    lastCompleteAt: Partial<Record<Exclude<keyof PullRequestEvidence, "type" | "observedAt">, number>>;
+  }>;
+}
+
 export interface ReconcileParams {
   packet: string;
   epoch: number;
   /** When the packet was last sent (ms since epoch), if it was sent. */
   sentAt?: number;
 }
+
+export type StructuredReconcile = ReconcileParams & { schemaVersion: 1; delivery: "structured" };
 
 export interface ProgressReply {
   status: ProgressStatus;
@@ -128,6 +158,9 @@ export interface WatchView {
   label: string;
   source: { type: string; key: string; url: string };
   changes: string[];
+  delivery?: DeliveryMode;
+  deliveryGap?: string;
+  structuredBaseline?: "unverified" | "verified";
   origin: "user" | "agent";
   reason: string | null;
   state: string;

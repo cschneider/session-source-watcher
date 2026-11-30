@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { DeliveryMode } from "../protocol/methods.js";
 
 export interface BindingRow {
   id: string;
@@ -51,6 +52,10 @@ export interface SubscriptionRow {
   expires_at: number | null;
   created_at: number;
   active_until: number | null;
+  delivery: DeliveryMode;
+  evidence_fingerprint: string | null;
+  evidence_revision: number;
+  evidence_clock_json: string | null;
 }
 
 export interface EventRow {
@@ -82,6 +87,8 @@ export interface PacketRow {
   admitted_at: number | null;
   consumed_at: number | null;
   closed_at: number | null;
+  delivery: DeliveryMode;
+  structured_json: string | null;
 }
 
 export interface CheckpointRow {

@@ -257,6 +257,9 @@ async function load() {
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
+      if (watch.delivery === "structured") {
+        row.append(el("div", "Structured baseline: " + watch.structuredBaseline + (watch.deliveryGap ? " · " + watch.deliveryGap : ""), "meta"));
+      }
       for (const ev of active) row.append(changeRow(ev));
       if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
       const history = (data.pending.history ?? []).filter((ev) => ev.watch === watch.label);

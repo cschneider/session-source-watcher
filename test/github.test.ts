@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubApi, mappedAccount } from "../src/sources/github/api.js";
 import { GitHubPullRequestSource, parsePullRequestUrl, type PullRequestLocator } from "../src/sources/github/pullRequest.js";
-import { FakeAdapter, startHarness } from "./helpers.js";
+import type { WatchView } from "../src/protocol/methods.js";
+import { FakeAdapter, flush, startHarness } from "./helpers.js";
 
 interface Route {
   status?: number;
@@ -118,6 +119,163 @@ beforeEach(() => {
 });
 
 describe("GitHub pull-request source", () => {
+  for (const host of ["github.com", "git.enterprise.example"]) {
+    it(`keeps typed provider values and reports head and review gaps on ${host}`, async () => {
+      const scopes: Array<string | undefined> = [];
+      const prefix = host === "github.com" ? "" : "/api/v3";
+      const graph = host === "github.com" ? "/graphql" : "/api/graphql";
+      const api = new GitHubApi({
+        apiBase: { [host]: `${base}${prefix}` },
+        token: async (_host, scope) => { scopes.push(scope); return "fake-token"; },
+      });
+      const adapter = new GitHubPullRequestSource(api);
+      routes.set(`${prefix}${repo}/pulls/7`, { body: pr({ mergeable_state: "blocked", merged_at: null }) });
+      routes.set(graph, { body: { data: { repository: { pullRequest: { headRefOid: sha, reviewDecision: "REVIEW_REQUIRED" } } } } });
+      const read = () => adapter.read(input({
+        locator: parsePullRequestUrl(`https://${host}/octo/app/pull/7`),
+        structured: true, categories: ["state"],
+      }));
+      const blocked = await read();
+      assert.deepEqual(blocked.evidence?.mergeability, { coverage: "complete", value: "blocked" });
+      assert.deepEqual(blocked.evidence?.reviewDecision, { coverage: "complete", value: "REVIEW_REQUIRED" });
+      assert.deepEqual(scopes, ["octo/app", "octo/app"]);
+      routes.set(`${prefix}${repo}/pulls/7`, { body: pr({ mergeable_state: "unknown", merged_at: null }) });
+      routes.set(graph, { body: { data: { repository: { pullRequest: { headRefOid: "b".repeat(40), reviewDecision: "APPROVED" } } } } });
+      const computing = await read();
+      assert.deepEqual(computing.evidence?.mergeability, { coverage: "unknown", reason: "provider-computing" });
+      assert.deepEqual(computing.evidence?.reviewDecision, { coverage: "unknown", reason: "head-changed-during-read" });
+      routes.set(graph, { body: { errors: [{ message: "Field is unsupported" }] } });
+      routes.set(`${prefix}${repo}/pulls/7`, { body: pr({ state: "closed", merged: true, merged_at: "2027-01-04T10:00:00Z" }) });
+      const finished = await read();
+      assert.deepEqual(finished.evidence?.state, { coverage: "complete", value: "merged" });
+      assert.deepEqual(finished.evidence?.mergedAt, { coverage: "complete", value: "2027-01-04T10:00:00.000Z" });
+      assert.equal(finished.evidence?.reviewDecision.coverage, "unavailable");
+    });
+  }
+
+  it("delivers shared baselines, coverage and terminal evidence on a separate negotiated lane", async () => {
+    routes.set("/user", { body: { login: "me" } });
+    const url = "https://github.com/octo/app/pull/7";
+    const setMerge = (mergeable_state: string, extra: Record<string, unknown> = {}) => {
+      routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state, merged_at: null, ...extra }) });
+    };
+    const setReview = (reviewDecision: string, head = sha) => {
+      routes.set("/graphql", { body: { data: { repository: { pullRequest: { headRefOid: head, reviewDecision } } } } });
+    };
+    setMerge("blocked");
+    setReview("REVIEW_REQUIRED");
+    const h = await startHarness(undefined, [source()]);
+    try {
+      const adapter = await FakeAdapter.connect(h.paths, "board", true);
+      const legacy = await FakeAdapter.connect(h.paths, "legacy");
+      const cycle = async () => {
+        await h.daemon.collect();
+        await h.daemon.deliver();
+        await flush();
+      };
+      await assert.rejects(legacy.request("watch.add", { source: url, delivery: "structured" }), /registered receiver/);
+      await legacy.request("watch.add", { source: url, changes: ["state"] });
+      await adapter.request("watch.add", { source: "test://chat" });
+      await cycle();
+      let markReceived!: () => void;
+      let admitChat!: (reply: { status: "admitted"; receipt: string }) => void;
+      const received = new Promise<void>((resolve) => { markReceived = resolve; });
+      const chatReply = new Promise<{ status: "admitted"; receipt: string }>((resolve) => { admitChat = resolve; });
+      adapter.answer = () => {
+        markReceived();
+        return chatReply;
+      };
+      h.source.items = [h.source.comment("1", "Leave this chat packet open")];
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      const blockedChat = h.daemon.deliver();
+      await received;
+      assert.equal(adapter.delivered.length, 1);
+      setReview("REVIEW_REQUIRED", "b".repeat(40));
+      const watch = await adapter.request<WatchView>("watch.add", { source: url, delivery: "structured", changes: ["state"] });
+      assert.equal(watch.structuredBaseline, "unverified");
+      await assert.rejects(adapter.request("watch.add", { source: url }), /structured watch already exists/);
+      await cycle();
+      const initialGap = adapter.structured[0]!;
+      assert.equal(initialGap.events[0]?.kind, "coverage-gap");
+      assert.equal((await adapter.request<{ watches: WatchView[] }>("watch.list")).watches.find((item) => item.id === watch.id)?.structuredBaseline, "unverified");
+      const assess = (packet: typeof initialGap) => ({ packet: packet.packet, outcome: "handled", events: packet.events.map((event) => event.id) });
+      await adapter.request("watch.ack", assess(initialGap));
+      setReview("REVIEW_REQUIRED");
+      h.clock.advance(61_000);
+      await cycle();
+      const initial = adapter.structured[1]!;
+      assert.equal(initial.events[0]?.kind, "initial");
+      assert.equal(initial.events[0]?.evidenceRevision, initial.evidence[0]?.revision);
+      assert.equal(initial.events[0]?.watch, watch.id);
+      assert.equal(adapter.delivered.length, 1);
+      admitChat({ status: "admitted", receipt: "msg-1" });
+      await blockedChat;
+      await assert.rejects(legacy.request("watch.ack", assess(initial)), /No watcher message/);
+      await assert.rejects(adapter.request("watch.ack", { ...assess(initial), events: [] }), /exact event IDs/);
+      await adapter.request("watch.ack", assess(initial));
+      h.clock.advance(61_000);
+      await cycle();
+      assert.equal(adapter.structured.length, 2, "poll timestamps do not create evidence changes");
+
+      setMerge("unstable");
+      adapter.structuredAnswer = () => ({ status: "not-admitted" });
+      h.clock.advance(61_000);
+      await cycle();
+      const changed = adapter.structured[2]!;
+      assert.deepEqual(changed.evidence[0]?.snapshot.mergeability, { coverage: "complete", value: "unstable" });
+      const withoutReceiver = await FakeAdapter.connect(h.paths, "board");
+      setMerge("unknown");
+      h.clock.advance(61_000);
+      await cycle();
+      const listed = await withoutReceiver.request<{ watches: WatchView[] }>("watch.list");
+      assert.match(listed.watches.find((item) => item.id === watch.id)?.deliveryGap ?? "", /receiver/);
+      assert.equal(withoutReceiver.delivered.length, 0, "structured evidence never downgrades to chat");
+      await assert.rejects(adapter.request("watch.ack", assess(changed)), /replaced/);
+
+      const reconnected = await FakeAdapter.connect(h.paths, "board", true);
+      await cycle();
+      const replay = reconnected.structured[0]!;
+      assert.deepEqual(replay, { ...changed, epoch: reconnected.epoch });
+      await reconnected.request("watch.ack", assess(replay));
+      await cycle();
+      const gap = reconnected.structured[1]!;
+      assert.equal(gap.events[0]?.kind, "coverage-gap");
+      assert.deepEqual(gap.evidence[0]?.snapshot.mergeability, { coverage: "unknown", reason: "provider-computing" });
+      await reconnected.request("watch.ack", assess(gap));
+
+      setMerge("clean");
+      h.clock.advance(61_000);
+      await cycle();
+      const recovery = reconnected.structured[2]!;
+      assert.equal(recovery.events[0]?.kind, "snapshot");
+      for (const merge of ["unstable", "blocked"]) {
+        setMerge(merge);
+        h.clock.advance(61_000);
+        await cycle();
+      }
+      await reconnected.request("watch.ack", assess(recovery));
+      await cycle();
+      const latest = reconnected.structured[3]!;
+      assert.deepEqual(latest.evidence[0]?.snapshot.mergeability, { coverage: "complete", value: "blocked" });
+      await reconnected.request("watch.ack", assess(latest));
+
+      setReview("REVIEW_REQUIRED", "b".repeat(40));
+      setMerge("unknown", { state: "closed", merged: true, merged_at: "2027-01-04T10:00:00Z" });
+      h.clock.advance(61_000);
+      await cycle();
+      await cycle();
+      const terminal = reconnected.structured[4]!;
+      assert.equal(terminal.events[0]?.kind, "terminal");
+      assert.deepEqual(terminal.evidence[0]?.snapshot.state, { coverage: "complete", value: "merged" });
+      assert.notEqual(terminal.evidence[0]?.snapshot.reviewDecision.coverage, "complete");
+      assert.equal((await reconnected.request<{ watches: WatchView[] }>("watch.list")).watches.find((item) => item.id === watch.id)?.state, "completed");
+      assert.deepEqual(await reconnected.request("watch.ack", assess(terminal)), { assessed: 1, packetClosed: true });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("reports network permission denial without treating it as missing credentials", async () => {
     const api = new GitHubApi({
       token: async () => "test",

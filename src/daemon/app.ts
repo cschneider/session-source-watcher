@@ -236,6 +236,15 @@ export class App {
       throw refuse(error instanceof Error ? error.message : String(error), ERR.params);
     }
     const { adapter, key, locator, url } = resolved;
+    const delivery = params.delivery ?? "chat";
+    if (delivery === "structured") {
+      if (actor.role !== "agent" || !this.structuredAvailable(binding.id)) {
+        throw refuse("Structured delivery requires a bound adapter with a registered receiver.");
+      }
+      if (adapter.type !== "github.pull_request" || params.baseline === "assess") {
+        throw refuse("Structured delivery supports GitHub pull request snapshots, not historical assessment.");
+      }
+    }
     let account: string;
     try {
       account = await adapter.resolveAccount(locator);
@@ -260,6 +269,10 @@ export class App {
     }
 
     const result = this.store.tx(() => {
+      if (delivery === "structured" && (!this.structuredAvailable(binding.id) ||
+          this.store.get<BindingRow>("SELECT * FROM bindings WHERE id = ?", binding.id)?.connection_epoch !== binding.connection_epoch)) {
+        throw refuse("The structured receiver disconnected during enrollment.");
+      }
       let group = this.store.get<GroupRow>(
         "SELECT * FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?",
         adapter.type,
@@ -294,7 +307,12 @@ export class App {
         binding.id,
         group.id,
       );
-      if (existing && !["completed", "expired"].includes(existing.state)) return { subscription: existing, created: false };
+      if (existing && existing.delivery !== delivery) {
+        throw refuse(`A ${existing.delivery} watch already exists for this source in this binding.`, ERR.conflict);
+      }
+      if (existing && (delivery === "structured" || !["completed", "expired"].includes(existing.state))) {
+        return { subscription: existing, created: false };
+      }
       if (existing) this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1 WHERE id = ?", existing.id);
 
       const tombstone = this.store.get<{ removed_by: string }>(
@@ -317,8 +335,8 @@ export class App {
       const id = ulid(now);
       const hasRead = this.store.get<{ n: number }>("SELECT count(*) AS n FROM checkpoints WHERE group_id = ?", group.id)!.n > 0;
       this.store.run(
-        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?)`,
+        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?)`,
         id,
         binding.id,
         group.id,
@@ -330,6 +348,7 @@ export class App {
         expiresAt,
         now,
         adapter.type.startsWith("github.") ? now + this.settings.activeWindowSeconds * 1000 : null,
+        delivery,
       );
       if (hasRead) this.completeBaseline(id);
       this.refreshCadence(group.id);
@@ -346,7 +365,7 @@ export class App {
   completeBaseline(subscriptionId: string): void {
     const now = this.clock.now();
     const subscription = this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscriptionId);
-    if (!subscription || subscription.baselined_at !== null) return;
+    if (!subscription || subscription.delivery !== "chat" || subscription.baselined_at !== null) return;
     if (subscription.baseline === "assess") {
       const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
       const adapter = this.sources.get(group.source_type);
@@ -493,7 +512,8 @@ export class App {
         this.store.run("UPDATE subscriptions SET state = 'paused', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
         this.invalidateUnsent(subscription.id);
       } else if (!paused && subscription.state === "paused") {
-        this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE id = ?", subscription.id);
+        this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1, evidence_fingerprint = NULL WHERE id = ?", subscription.id);
+        if (subscription.delivery === "structured") this.scheduleWake(subscription.group_id, this.clock.now());
       } else {
         throw refuse(`Watch ${watchLabel(subscription.id)} is ${subscription.state}.`);
       }
@@ -592,6 +612,8 @@ export class App {
     return view;
   }
 
+  structuredAvailable: (bindingId: string) => boolean = () => false;
+
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
     const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
@@ -627,6 +649,11 @@ export class App {
       label: watchLabel(subscription.id),
       source: { type: group.source_type, key: group.source_key, url: group.source_url },
       changes: json<string[]>(subscription.changes_json, []),
+      delivery: subscription.delivery,
+      ...(subscription.delivery === "structured" ? {
+        structuredBaseline: subscription.baselined_at === null ? "unverified" : "verified",
+        ...(!this.structuredAvailable(subscription.binding_id) ? { deliveryGap: "Structured receiver is not connected" } : {}),
+      } : {}),
       origin: subscription.origin as "user" | "agent",
       reason: subscription.reason,
       state: subscription.state,
@@ -741,6 +768,9 @@ export class App {
       ? this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ? AND binding_id = ?", params.packet, actor.bindingId)
       : undefined;
     if (params.packet && !packet) throw refuse(`No watcher message ${params.packet} in this session.`, ERR.notFound);
+    if (packet?.delivery === "structured" && (params.chatOnly || !params.events?.length || !this.structuredAvailable(actor.bindingId))) {
+      throw refuse("Structured acknowledgment requires exact event IDs and an active structured receiver.", ERR.params);
+    }
     let deferUntil: number | undefined;
     if (params.outcome === "deferred") {
       deferUntil = toMs(params.deferUntil);
@@ -756,9 +786,11 @@ export class App {
         for (const id of wanted) {
           if (known.has(id)) continue;
           const deferred = this.store.get<EventRow>(
-            "SELECT e.* FROM events e JOIN subscriptions s ON s.id = e.subscription_id WHERE e.id = ? AND s.binding_id = ? AND e.state = 'deferred'",
+            `SELECT e.* FROM events e JOIN subscriptions s ON s.id = e.subscription_id
+             WHERE e.id = ? AND s.binding_id = ? AND e.state = 'deferred' AND (s.delivery = 'chat' OR ? = 1)`,
             id,
             actor.bindingId,
+            !params.chatOnly && this.structuredAvailable(actor.bindingId) ? 1 : 0,
           );
           if (deferred) {
             candidates.push(deferred);
