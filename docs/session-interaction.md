@@ -183,7 +183,8 @@ notifications. Follow-up happens in the session.
 
 The panel separates outstanding deliveries from delivery gaps and counts them even
 when the list of individual updates is truncated. On reconnect, Copilot's saved
-session history can clear a gap without resending the update. Completion of
+session history can clear a gap without resending the update. Inconclusive
+history lookups get bounded retries with backoff without blocking other gaps. Completion of
 the watch (such as a PR merging) does not depend on either.
 
 ## Own changes

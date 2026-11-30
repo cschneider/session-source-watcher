@@ -271,6 +271,44 @@ describe("daemon", () => {
     assert.equal(adapter.delivered.length, 0);
   });
 
+  it("backs off an inconclusive closed-gap lookup without blocking another gap or replaying either", async () => {
+    adapter.answer = () => ({ status: "unknown" });
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "first change")];
+    h.clock.advance(61_000);
+    await cycle();
+    const first = adapter.last().packet;
+    h.clock.advance(11 * 60_000);
+    await h.daemon.deliver();
+    h.source.items.push(h.source.comment("2", "second change"));
+    await cycle();
+    const second = adapter.last().packet;
+    assert.notEqual(first, second);
+    adapter.close();
+    await flush();
+    h.clock.advance(11 * 60_000);
+    await h.daemon.deliver();
+
+    adapter = await FakeAdapter.connect(h.paths);
+    const asked: string[] = [];
+    adapter.reconcileAnswer = ({ packet }) => {
+      asked.push(packet);
+      return asked.length === 1 ? { status: "unknown", reason: "history unavailable" } : { status: "consumed" };
+    };
+    await h.daemon.deliver();
+    await h.daemon.deliver();
+    await h.daemon.deliver();
+    assert.deepEqual(asked, [first, second]);
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 1);
+
+    h.clock.advance(31_000);
+    await h.daemon.deliver();
+    assert.deepEqual(asked, [first, second, first]);
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0);
+    assert.equal(adapter.delivered.length, 0);
+  });
+
   it("counts an older delivery gap and shows it ahead of a full queue", async () => {
     adapter.answer = () => ({ status: "unknown" });
     const watch = await addWatch();
