@@ -135,6 +135,8 @@ when it runs, and otherwise loads plugins when it starts.
 | `categories` | Every category the plugin may emit; a read with other categories is rejected. Subscriptions filter by these. |
 | `defaults` | Default and minimum cadence in seconds (at least 10), and terminal states that end collection. A subscription can pass `policy.until: []` to keep reading after a terminal state. |
 | `readDeadlineS` | Read deadline for this type, 10–120 seconds; 30 by default. |
+| `activePolling` | Optional, `false` by default. Use the watcher's active polling window (30-second checks for ten minutes by default) after enrollment, a subscribed change, or a manual wake. Outside the window, use the normal cadence. The active interval respects `minCadenceS` and backoff. |
+| `batchOwnChanges` | Optional, `true` by default. Set to `false` to preserve the configured urgency of changes by the watching account, including `immediate` when set for a category. |
 | `projectionVersion` | Positive integer; increase it when the projection format changes (see [Upgrades](#upgrades)). |
 | `urgency` | Default urgency per category: `immediate`, `batched`, `low` or `passive`. Subscriptions can override it; unlisted categories are `batched`. |
 | `evidence` | Optional. The [evidence kind](evidence-kinds.md) and version the type produces, and an optional extension: a namespaced `type` (such as `sample.record`), an integer `version` and a JSON Schema file in the plugin directory. |

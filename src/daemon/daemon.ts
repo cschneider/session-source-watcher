@@ -128,12 +128,6 @@ export class Daemon {
 
   async start(): Promise<void> {
     await this.pluginsReady;
-    // Groups of plugin types refresh their cadence now that the plugins are registered.
-    for (const adapter of this.options.sources.all().filter((source) => source.plugin)) {
-      for (const group of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
-        this.app.refreshCadence(group.id);
-      }
-    }
     const socket = this.options.paths.socket;
     if (process.platform !== "win32" && existsSync(socket)) {
       if (await socketInUse(socket)) throw new AlreadyRunning(`Another daemon is listening on ${socket}`);

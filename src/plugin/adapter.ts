@@ -42,6 +42,8 @@ export class PluginSource implements SourceAdapter<unknown> {
   readonly projectionVersion: number;
   readonly hosts: readonly string[];
   readonly budget?: { callsPerHour: number; callsPerRead?: number };
+  readonly activePolling: boolean;
+  readonly batchOwnChanges: boolean;
   readonly evidenceKind?: { kind: string; kindVersion: number };
   private readonly patterns: RegExp[];
   private readonly scans = new Map<string, Scan>();
@@ -61,6 +63,8 @@ export class PluginSource implements SourceAdapter<unknown> {
     this.categories = source.categories;
     this.units = source.units;
     this.defaults = source.defaults;
+    this.activePolling = source.activePolling ?? false;
+    this.batchOwnChanges = source.batchOwnChanges ?? true;
     this.readDeadlineS = source.readDeadlineS ?? 30;
     this.projectionVersion = source.projectionVersion;
     this.hosts = source.hosts;
