@@ -310,7 +310,9 @@ export class App {
       if (existing && existing.delivery !== delivery) {
         throw refuse(`A ${existing.delivery} watch already exists for this source in this binding.`, ERR.conflict);
       }
-      if (existing && (delivery === "structured" || !["completed", "expired"].includes(existing.state))) {
+      const expired = existing && (existing.state === "expired" ||
+        (existing.expires_at !== null && existing.expires_at <= now && ["active", "paused"].includes(existing.state)));
+      if (existing && !expired && (delivery === "structured" || existing.state !== "completed")) {
         return { subscription: existing, created: false };
       }
       if (existing) this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1 WHERE id = ?", existing.id);
@@ -605,6 +607,11 @@ export class App {
       // The watch is removed only once at a time, so the tombstone belongs to this removal.
       this.store.run("DELETE FROM tombstones WHERE binding_id = ? AND group_id = ?", binding.id, subscription.group_id);
       this.refreshCadence(subscription.group_id);
+      if (subscription.delivery === "structured" && previous === "active") {
+        // A packet from the removed generation may have been invalidated rather than held.
+        this.store.run("UPDATE subscriptions SET evidence_fingerprint = NULL WHERE id = ?", subscription.id);
+        this.scheduleWake(subscription.group_id, now);
+      }
       this.audit(actor, "watch.restore", subscription.id, { state: previous });
       return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
     });
@@ -623,7 +630,9 @@ export class App {
     )!.n;
     const pr = this.store.get<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
     const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
-    const headRepo = pr ? String(json<Record<string, unknown>>(pr.summary_json, {})["headRepo"] ?? "") || undefined : undefined;
+    const prSummary = pr ? json<Record<string, unknown>>(pr.summary_json, {}) : undefined;
+    const headRepo = String(prSummary?.["headRepo"] ?? "") || undefined;
+    const commitCount = prSummary?.["commitCount"];
     const lastRead = checkpoints.reduce<number | null>((max, row) => (row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max), null);
     const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
     // The status kept by the collector, which only changes after complete reads.
@@ -677,6 +686,7 @@ export class App {
       pending,
       headRef,
       headRepo,
+      ...(typeof commitCount === "number" ? { commitCount } : {}),
       ...(status ? { status } : {}),
       icon: status?.icon.length ? [...status.icon] : icon,
     };

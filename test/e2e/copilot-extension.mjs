@@ -69,7 +69,7 @@ const github = createServer((req, res) => {
   const send = (body) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   if (path === "/user") return send({ login: "e2e-user" });
   if (path === "/repos/octo/app/pulls/7") {
-    return send({ state: "open", merged: false, draft: false, title: "Fix", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/pull/7", head: { sha, ref: "fix", repo: { full_name: "octo/app" } }, base: { ref: "main" } });
+    return send({ state: "open", merged: false, draft: false, commits: 3, title: "Fix", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/pull/7", head: { sha, ref: "fix", repo: { full_name: "octo/app" } }, base: { ref: "main" } });
   }
   if (path === "/repos/octo/app/pulls/9") {
     return send({ state: "open", merged: false, merged_at: null, mergeable_state: "blocked", draft: false, title: "Typed", updated_at: "2027-01-04T09:00:00Z", head: { sha, ref: "fix" }, base: { ref: "main" } });
@@ -197,6 +197,20 @@ try {
   const view = await stateResponse.json();
   assert.equal(view.watches.length, 2);
   assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
+  assert.equal(view.watches[0].commitCount, 3, "the state carries the GitHub PR commit count");
+  assert.equal(view.watches[1].commitCount, undefined, "issues have no PR commit count");
+  const appendCount = html.match(/if \(watch\.commitCount !== undefined\) head\.append\([^\n]+/)?.[0];
+  assert.ok(appendCount, "the row header renders the count");
+  const renderCount = runInNewContext(`(watch) => {
+    const el = (tag, text) => text;
+    const labels = [];
+    const head = { append: text => labels.push(text) };
+    ${appendCount}
+    return labels.join("");
+  }`);
+  assert.equal(renderCount(view.watches[0]), " · 3 commits");
+  assert.equal(renderCount({ commitCount: 1 }), " · 1 commit");
+  assert.equal(renderCount(view.watches[1]), "");
   assert.equal(view.watches[0].nextCheck?.state, "scheduled", "the packaged daemon exposes the schedule");
   assert.ok(Number.isFinite(Date.parse(view.watches[0].nextCheck.at)));
   assert.doesNotMatch(html, /data-next-check|Next scheduled check in|updateCountdowns/, "the panel does not display a countdown");

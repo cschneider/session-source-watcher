@@ -153,6 +153,57 @@ describe("GitHub pull-request source", () => {
     });
   }
 
+  it("preserves structured evidence and provider backoff when review lookup is throttled", async () => {
+    routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "blocked", merged_at: null }) });
+    routes.set("/graphql", { status: 429, headers: { "retry-after": "120" } });
+    const result = await source().read(input({ structured: true, categories: ["state"] }));
+    assert.deepEqual(result.evidence?.state, { coverage: "complete", value: "open" });
+    assert.deepEqual(result.evidence?.reviewDecision, { coverage: "unavailable", reason: "review-decision-rate-limit" });
+    assert.equal(result.error?.kind, "rate-limit");
+    assert.equal(result.error?.retryAfterS, 120);
+  });
+
+  it("reconciles an undelivered snapshot after undo and replaces an expired structured watch", async () => {
+    routes.set("/user", { body: { login: "me" } });
+    routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "blocked", merged_at: null }) });
+    routes.set("/graphql", { body: { data: { repository: { pullRequest: { headRefOid: sha, reviewDecision: "REVIEW_REQUIRED" } } } } });
+    const h = await startHarness(undefined, [source()]);
+    try {
+      const adapter = await FakeAdapter.connect(h.paths, "board", true);
+      const args = { source: "https://github.com/octo/app/pull/7", delivery: "structured", changes: ["state"] };
+      const watch = await adapter.request<WatchView>("watch.add", {
+        ...args, policy: { expiresAt: new Date(h.clock.now() + 180_000).toISOString() },
+      });
+      adapter.structuredAnswer = () => ({ status: "not-admitted" });
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      const original = adapter.structured[0]!;
+      assert.equal(original.events[0]?.kind, "initial");
+      await adapter.request("watch.remove", { watch: watch.id });
+      await adapter.request("watch.restore", { watch: watch.id });
+      h.clock.advance(31_000);
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      await h.daemon.deliver();
+      const replacement = adapter.structured[1]!;
+      assert.notEqual(replacement.packet, original.packet);
+      assert.equal(replacement.events[0]?.watch, watch.id);
+      assert.equal(replacement.events[0]?.generation, 3);
+      assert.deepEqual(replacement.evidence[0]?.snapshot.state, { coverage: "complete", value: "open" });
+
+      h.clock.advance(180_000);
+      await h.daemon.collect();
+      const expiresAt = new Date(h.clock.now() + 180_000).toISOString();
+      const renewed = await adapter.request<WatchView>("watch.add", { ...args, policy: { expiresAt } });
+      assert.notEqual(renewed.id, watch.id);
+      assert.equal(renewed.state, "active");
+      assert.equal(renewed.expiresAt, expiresAt);
+      assert.equal(renewed.structuredBaseline, "unverified");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("delivers shared baselines, coverage and terminal evidence on a separate negotiated lane", async () => {
     routes.set("/user", { body: { login: "me" } });
     const url = "https://github.com/octo/app/pull/7";
@@ -651,6 +702,15 @@ describe("GitHub pull-request status", () => {
   it("waits while GitHub computes mergeability", () => {
     assert.equal(status([["pr", { state: "open", draft: false }], ["head", { sha: "abc" }], ["merge", { readiness: "pending" }]]), undefined);
   });
+});
+
+it("backfills the PR commit count without reusing the old state validator", async () => {
+  const github = source();
+  routes.set(`${repo}/pulls/7`, { body: pr({ commits: 3 }), etag: '"pr1"' });
+  const refreshed = await github.read(input({ cache: { state: '"pr1"' } }));
+  assert.equal(itemsOf(refreshed, "state").find((item) => item.key === "pr")?.summary["commitCount"], 3);
+  const unchanged = await github.read(input({ cache: refreshed.cache }));
+  assert.equal(unchanged.units["state"]?.outcome, "unchanged");
 });
 
 describe("GitHub pull-request merge readiness", () => {
