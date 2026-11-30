@@ -42,11 +42,19 @@ type DueEvent = EventRow & {
   evidence_json: string | null;
 };
 
+type GapRetry = { attempts: number; due: number };
+type GapRecovery = {
+  after: string;
+  running: boolean;
+  preferRetry: boolean;
+  retries: Map<string, GapRetry>;
+};
+
 export class Delivery {
   private readonly links = new Map<string, AdapterLink>();
   private readonly reconciledAt = new Map<string, number>();
   private readonly running = new Set<string>();
-  private readonly gapRecovery = new WeakMap<AdapterLink, { after: string; running: boolean }>();
+  private readonly gapRecovery = new WeakMap<AdapterLink, GapRecovery>();
 
   constructor(
     private readonly app: App,
@@ -58,7 +66,7 @@ export class Delivery {
 
   attach(link: AdapterLink): void {
     this.links.set(link.bindingId, link);
-    this.gapRecovery.set(link, { after: "", running: false });
+    this.gapRecovery.set(link, { after: "", running: false, preferRetry: false, retries: new Map() });
     this.reconciledAt.delete(`${link.bindingId}:chat`);
     this.reconciledAt.delete(`${link.bindingId}:structured`);
   }
@@ -91,20 +99,34 @@ export class Delivery {
     if (!link || link.epoch !== binding.connection_epoch) return;
     const recovery = this.gapRecovery.get(link);
     if (!recovery || recovery.running) return;
-    const packet = this.store.get<PacketRow>(
-      `SELECT * FROM packets WHERE binding_id = ? AND delivery = 'chat' AND state = 'closed'
-         AND close_reason IN ('unconfirmed', 'undeliverable') AND id > ? ORDER BY id LIMIT 1`,
-      binding.id, recovery.after,
-    );
+    const closedGaps = `SELECT * FROM packets WHERE binding_id = ? AND delivery = 'chat' AND state = 'closed'
+         AND close_reason IN ('unconfirmed', 'undeliverable')`;
+    const fresh = () => this.store.get<PacketRow>(`${closedGaps} AND id > ? ORDER BY id LIMIT 1`, binding.id, recovery.after);
+    const retry = () => {
+      const now = this.clock.now();
+      for (const [id, entry] of recovery.retries) {
+        if (entry.due > now) continue;
+        const packet = this.store.get<PacketRow>(`${closedGaps} AND id = ?`, binding.id, id);
+        if (packet) return packet;
+        recovery.retries.delete(id);
+      }
+    };
+    const packet = recovery.preferRetry ? retry() ?? fresh() : fresh() ?? retry();
     if (!packet) {
-      this.gapRecovery.delete(link);
+      if (!recovery.retries.size) this.gapRecovery.delete(link);
       return;
     }
-    // History can clear a closed gap, but a negative answer must never reopen it.
+    const previous = recovery.retries.get(packet.id);
+    recovery.retries.delete(packet.id);
+    if (!previous) recovery.after = packet.id;
+    recovery.preferRetry = !previous;
     recovery.running = true;
     try {
-      await this.reconcile(link, packet);
-      recovery.after = packet.id;
+      const status = await this.reconcile(link, packet);
+      const attempts = (previous?.attempts ?? 0) + 1;
+      if (status === "unknown" && attempts < MAX_ATTEMPTS) {
+        recovery.retries.set(packet.id, { attempts, due: this.clock.now() + RETRY_BASE_MS * 2 ** (attempts - 1) });
+      }
     } finally {
       recovery.running = false;
     }
@@ -312,7 +334,7 @@ export class Delivery {
     this.progress(link.bindingId, link.epoch, packet.id, reply.status, reply.receipt);
   }
 
-  private async reconcile(link: AdapterLink, packet: PacketRow): Promise<void> {
+  private async reconcile(link: AdapterLink, packet: PacketRow): Promise<ProgressStatus> {
     if (packet.state === "sending") this.store.run("UPDATE packets SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'", packet.id);
     let reply: ProgressReply;
     try {
@@ -325,6 +347,7 @@ export class Delivery {
       reply = { status: "unknown", reason: error instanceof Error ? error.message : String(error) };
     }
     this.progress(link.bindingId, link.epoch, packet.id, reply.status, reply.receipt);
+    return reply.status;
   }
 
   private async retry(link: AdapterLink, packet: PacketRow): Promise<void> {
