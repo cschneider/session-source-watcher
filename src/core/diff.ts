@@ -26,6 +26,7 @@ export interface ItemWrite {
   unit: string;
   revision: number;
   fingerprint: string;
+  version?: string | undefined;
   projection: Record<string, unknown>;
   summary: Record<string, string | number>;
   missingCount: number;
@@ -62,6 +63,12 @@ export function diffRead(
   units: Record<string, UnitResult>,
   known: ReadonlyMap<string, KnownItemState>,
   baselineUnits: ReadonlySet<string>,
+  /**
+   * Units whose projection format changed since their items were stored. An item reporting the
+   * same provider version as before is re-baselined without an observation; a versionless item
+   * still produces one, marked `reason: "plugin-upgrade"`.
+   */
+  rebaselineUnits: ReadonlySet<string> = new Set(),
 ): DiffResult {
   const observations: DiffObservation[] = [];
   const items = new Map<string, ItemWrite>();
@@ -69,6 +76,7 @@ export function diffRead(
   for (const [unit, result] of Object.entries(units)) {
     if (result.outcome === "unchanged" || result.outcome === "failed") continue;
     const baseline = baselineUnits.has(unit);
+    const rebaseline = rebaselineUnits.has(unit);
     const seen = new Set<string>();
 
     for (const observed of result.items) {
@@ -80,13 +88,19 @@ export function diffRead(
         // Unchanged: no observation, but keep the stored summary current, so fields added by a
         // newer adapter version (such as a pull request's head repository) reach existing watches.
         const summaryChanged = "summary" in prior && stableStringify(prior.summary) !== stableStringify(item.summary);
-        if (prior.missingCount > 0 || summaryChanged) items.set(item.key, { ...toWrite(prior), summary: item.summary, missingCount: 0 });
+        if (prior.missingCount > 0 || summaryChanged || prior.version !== item.version) {
+          items.set(item.key, { ...toWrite(prior), summary: item.summary, missingCount: 0, version: item.version });
+        }
+        continue;
+      }
+      if (rebaseline && prior && !prior.removed && prior.version !== undefined && prior.version === item.version) {
+        items.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0 });
         continue;
       }
       // A newer adapter version may add or drop projection fields. When every field both versions
       // have is equal, the item did not change: refresh it without an observation.
       if (prior && !prior.removed && sameSharedFields(prior.projection, item.projection)) {
-        items.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0 });
+        items.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0, version: item.version });
         continue;
       }
       const revision = (prior?.revision ?? 0) + 1;
@@ -95,12 +109,14 @@ export function diffRead(
         unit,
         revision,
         fingerprint: print,
+        version: item.version,
         projection: item.projection,
         summary: item.summary,
         missingCount: 0,
         removed: false,
       });
       if (baseline) continue;
+      const upgraded = rebaseline && prior && !prior.removed && item.version === undefined;
       observations.push({
         itemKey: item.key,
         unit,
@@ -110,7 +126,7 @@ export function diffRead(
         version: item.version,
         actor: item.actor,
         occurredAt: item.occurredAt,
-        summary: item.summary,
+        summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
         previous: prior && !prior.removed ? prior.summary : undefined,
       });
     }
@@ -159,6 +175,7 @@ function toWrite(item: KnownItemState): ItemWrite {
     unit: item.unit,
     revision: item.revision,
     fingerprint: item.fingerprint,
+    version: item.version,
     projection: item.projection,
     summary: item.summary,
     missingCount: item.missingCount,

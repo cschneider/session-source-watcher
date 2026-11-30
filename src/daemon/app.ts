@@ -15,7 +15,8 @@ import type {
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
-import type { SourceRegistry } from "./registry.js";
+import { accountRef, RESOLVE_DEADLINE_MS, withDeadline, type SourceRegistry } from "./registry.js";
+import type { AccountRef } from "../core/source.js";
 import type { Settings } from "./settings.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, PacketRow, SubscriptionRow } from "./rows.js";
 
@@ -228,9 +229,11 @@ export class App {
     const binding = this.resolveBinding(actor, params.session);
     const raw = typeof params.source === "string" ? params.source : params.source.url;
     const type = typeof params.source === "string" ? undefined : params.source.type;
-    let resolved: ReturnType<SourceRegistry["resolve"]>;
+    // Canonicalization of a plugin source runs in another process and may read the provider.
+    const controller = new AbortController();
+    let resolved: Awaited<ReturnType<SourceRegistry["resolve"]>>;
     try {
-      resolved = this.sources.resolve(raw, type);
+      resolved = await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
     } catch (error) {
       throw refuse(error instanceof Error ? error.message : String(error), ERR.params);
     }
@@ -244,12 +247,13 @@ export class App {
         throw refuse("Structured delivery supports GitHub pull request snapshots, not historical assessment.");
       }
     }
-    let account: string;
+    let ref: AccountRef;
     try {
-      account = await adapter.resolveAccount(locator);
+      ref = accountRef(adapter, await withDeadline(adapter.resolveAccount(locator, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
     } catch (error) {
       throw refuse(`Cannot read ${url}: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const { account, budgetKey } = ref;
 
     const changes = params.changes ?? [...adapter.categories];
     const unknown = changes.filter((change) => !adapter.categories.includes(change));
@@ -281,8 +285,8 @@ export class App {
       if (!group) {
         const id = ulid(now);
         this.store.run(
-          `INSERT INTO collection_groups (id, source_type, source_key, source_url, locator_json, account, state, cadence_s, next_run_at, health)
-           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 'stale')`,
+          `INSERT INTO collection_groups (id, source_type, source_key, source_url, locator_json, account, state, cadence_s, next_run_at, health, budget_key)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 'stale', ?)`,
           id,
           adapter.type,
           key,
@@ -291,9 +295,13 @@ export class App {
           account,
           this.defaultCadence(adapter.type, adapter.defaults.cadenceS),
           now,
+          budgetKey,
         );
         group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", id)!;
-      } else if (group.state === "completed" || group.health === "blocked") {
+      } else if (group.budget_key !== budgetKey) {
+        this.store.run("UPDATE collection_groups SET budget_key = ? WHERE id = ?", budgetKey, group.id);
+      }
+      if (group.state === "completed" || group.health === "blocked") {
         this.store.run(
           "UPDATE collection_groups SET state = 'active', terminal = NULL, health = 'stale', failures = 0, next_run_at = ? WHERE id = ?",
           now,

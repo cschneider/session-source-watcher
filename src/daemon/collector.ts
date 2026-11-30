@@ -9,10 +9,13 @@ import type { StructuredDelivery } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import type { App } from "./app.js";
 import type { Logger } from "./log.js";
+import { CallBudgets } from "./budget.js";
+import { readDeadlineMs } from "./registry.js";
 import type { CheckpointRow, GroupRow, ItemRow, SubscriptionRow } from "./rows.js";
 
-const READ_DEADLINE_MS = 30_000;
-const LEASE_MS = 2 * READ_DEADLINE_MS;
+/** A lease outlives the longest read deadline (120 s) with time to commit. */
+const LEASE_MS = 2 * 120_000;
+const MISSING_SOURCE_RETRY_MS = 3_600_000;
 const MAX_BACKOFF_MS = 30 * 60_000;
 const MAX_READS_PER_ACCOUNT = 4;
 const AUTH_RETRY_MS = 24 * 3_600_000;
@@ -41,6 +44,7 @@ export function ownChange(observation: { category: string; actor?: string | unde
 export class Collector {
   private readonly inFlight = new Map<string, number>();
   readonly owner = ulid();
+  readonly budgets = new CallBudgets();
 
   constructor(
     private readonly app: App,
@@ -117,9 +121,37 @@ export class Collector {
     return 1;
   }
 
+  /** Budget key of a group; rows from before budget keys use the type and account. */
+  static budgetKey(group: GroupRow): string {
+    return group.budget_key ?? `${group.source_type}:${group.account}`;
+  }
+
+  /** Postpone a group without reading it; its checkpoints and coverage stay as they are. */
+  private postpone(group: GroupRow, until: number, error?: string): void {
+    this.store.run(
+      "UPDATE collection_groups SET next_run_at = ?, lease_owner = NULL, lease_until = NULL, health = COALESCE(?, health), last_error = COALESCE(?, last_error) WHERE id = ?",
+      until, error ? "blocked" : null, error ?? null, group.id,
+    );
+  }
+
   private async read(group: GroupRow): Promise<void> {
-    const adapter = this.app.sources.get(group.source_type);
     const now = this.clock.now();
+    if (!this.app.sources.has(group.source_type)) {
+      // A removed plugin's watches keep their state and show the gap until it is installed again.
+      this.postpone(group, now + MISSING_SOURCE_RETRY_MS, `unavailable: source type ${group.source_type} is not installed`);
+      this.log.warn(`read ${group.source_key}: source type ${group.source_type} is not installed`);
+      return;
+    }
+    const adapter = this.app.sources.get(group.source_type);
+    const budgetKey = Collector.budgetKey(group);
+    const deferred = this.budgets.deferredUntil(budgetKey, now);
+    if (deferred) return this.postpone(group, deferred);
+    let allowance: number | undefined;
+    if (adapter.budget) {
+      const reservation = this.budgets.reserve(budgetKey, adapter.budget, now);
+      if (!reservation.allowance) return this.postpone(group, reservation.resetAt);
+      allowance = reservation.allowance;
+    }
     const subscriptions = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
     const captured: Captured[] = subscriptions.map((s) => ({ id: s.id, generation: s.generation, activeUntil: s.active_until }));
     const categories = [...new Set(subscriptions.flatMap((s) => json<string[]>(s.changes_json, [])))];
@@ -137,6 +169,7 @@ export class Collector {
     let cadenceS = this.cadence(group, subscriptions, now);
     if (!group.source_type.startsWith("github.") && group.terminal && group.state === "active") cadenceS *= 10;
 
+    const deadlineMs = readDeadlineMs(adapter);
     let result: ReadResult;
     try {
       result = await adapter.read({
@@ -152,10 +185,19 @@ export class Collector {
         cadenceS,
         now,
         startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
-        signal: AbortSignal.timeout(READ_DEADLINE_MS),
+        signal: AbortSignal.timeout(deadlineMs),
+        deadline: now + deadlineMs,
+        ...(allowance !== undefined ? { callAllowance: allowance } : {}),
       });
     } catch (error) {
       result = { units: {}, cache: json(group.cache_json, {}), error: { kind: "server", message: error instanceof Error ? error.message : String(error) } };
+    }
+    if (allowance !== undefined) {
+      // A read that failed without a count keeps its whole reservation for the hour.
+      this.budgets.settle(budgetKey, allowance, result.calls, this.clock.now());
+    }
+    if (result.error?.kind === "rate-limit" && result.error.retryAfterS) {
+      this.budgets.defer(budgetKey, this.clock.now() + result.error.retryAfterS * 1000, this.clock.now());
     }
     try {
       const affected = this.commit(group, adapter, captured, result, cadenceS);
@@ -181,6 +223,7 @@ export class Collector {
           unit: row.unit,
           revision: row.revision,
           fingerprint: row.fingerprint,
+          version: row.version ?? undefined,
           projection: json<Record<string, unknown>>(row.projection_json, {}),
           summary: json<Record<string, string | number>>(row.summary_json, {}),
           missingCount: row.missing_count,
@@ -195,8 +238,8 @@ export class Collector {
    * and a new state must be seen by two such reads before it replaces the current one, so a
    * partial read or a brief flip never produces a status change. Returns the change, if any.
    */
-  private evaluateStatus(group: GroupRow, adapter: SourceAdapter): (DiffObservation & { urgency?: Urgency }) | undefined {
-    if (!adapter.status) return undefined;
+  private evaluateStatus(group: GroupRow, adapter: SourceAdapter, reported: SourceStatus | undefined): (DiffObservation & { urgency?: Urgency }) | undefined {
+    if (!adapter.status && !reported) return undefined;
     const incomplete = this.store.get<{ n: number }>(
       "SELECT count(*) AS n FROM checkpoints WHERE group_id = ? AND (coverage <> 'complete' OR complete_through IS NULL)",
       group.id,
@@ -207,7 +250,7 @@ export class Collector {
     );
     let next: SourceStatus | undefined;
     try {
-      next = safeStatus(adapter.status(items));
+      next = safeStatus(adapter.status ? adapter.status(items) : reported);
     } catch {
       next = undefined;
     }
@@ -256,15 +299,22 @@ export class Collector {
           .map((r) => r.unit),
       );
       const baselineUnits = new Set(Object.keys(result.units).filter((unit) => !completedUnits.has(unit)));
-      const diff = diffRead(result.units, known, baselineUnits);
+      const projectionVersions = new Map(
+        this.store.all<{ unit: string; projection_version: number | null }>("SELECT unit, projection_version FROM checkpoints WHERE group_id = ?", group.id)
+          .map((row) => [row.unit, row.projection_version]),
+      );
+      const rebaselineUnits = new Set(adapter.projectionVersion === undefined ? [] : Object.keys(result.units).filter((unit) =>
+        projectionVersions.has(unit) && projectionVersions.get(unit) !== adapter.projectionVersion));
+      const diff = diffRead(result.units, known, baselineUnits, rebaselineUnits);
 
       for (const item of diff.items) {
         this.store.run(
-          `INSERT INTO items (group_id, item_key, unit, revision, fingerprint, projection_json, summary_json, missing_count, removed, last_seen_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO items (group_id, item_key, unit, revision, fingerprint, projection_json, summary_json, missing_count, removed, last_seen_at, version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (group_id, item_key) DO UPDATE SET unit = excluded.unit, revision = excluded.revision,
              fingerprint = excluded.fingerprint, projection_json = excluded.projection_json, summary_json = excluded.summary_json,
-             missing_count = excluded.missing_count, removed = excluded.removed, last_seen_at = excluded.last_seen_at`,
+             missing_count = excluded.missing_count, removed = excluded.removed, last_seen_at = excluded.last_seen_at,
+             version = excluded.version`,
           group.id,
           item.key,
           item.unit,
@@ -275,6 +325,7 @@ export class Collector {
           item.missingCount,
           item.removed ? 1 : 0,
           now,
+          item.version ?? null,
         );
       }
 
@@ -282,8 +333,8 @@ export class Collector {
         const complete = outcome.outcome === "unchanged" || outcome.outcome === "full" || outcome.outcome === "delta";
         const nextDue = now + (result.nextDueS?.[unit] ?? cadenceS) * 1000;
         this.store.run(
-          `INSERT INTO checkpoints (group_id, unit, coverage, cursor, last_full_at, complete_through, gap_from, last_error, next_due_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO checkpoints (group_id, unit, coverage, cursor, last_full_at, complete_through, gap_from, last_error, next_due_at, projection_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (group_id, unit) DO UPDATE SET
              coverage = excluded.coverage,
              cursor = CASE WHEN excluded.coverage = 'partial' THEN COALESCE(checkpoints.cursor, excluded.cursor)
@@ -292,7 +343,9 @@ export class Collector {
              complete_through = COALESCE(excluded.complete_through, checkpoints.complete_through),
              gap_from = CASE WHEN excluded.coverage = 'complete' THEN NULL ELSE COALESCE(checkpoints.gap_from, excluded.gap_from) END,
              last_error = excluded.last_error,
-             next_due_at = excluded.next_due_at`,
+             next_due_at = excluded.next_due_at,
+             projection_version = CASE WHEN excluded.last_full_at IS NOT NULL THEN excluded.projection_version
+                                       ELSE COALESCE(checkpoints.projection_version, excluded.projection_version) END`,
           group.id,
           unit,
           complete ? "complete" : outcome.outcome === "partial" ? "partial" : "failed",
@@ -302,10 +355,11 @@ export class Collector {
           complete ? null : now,
           outcome.outcome === "failed" ? outcome.error.slice(0, 500) : null,
           outcome.outcome === "failed" || outcome.outcome === "partial" ? Math.min(nextDue, now + cadenceS * 1000) : nextDue,
+          adapter.projectionVersion ?? null,
         );
       }
 
-      const statusObservation = this.evaluateStatus(current, adapter);
+      const statusObservation = this.evaluateStatus(current, adapter, result.status);
       const observations: Array<DiffObservation & { urgency?: Urgency }> = [...diff.observations, ...(statusObservation ? [statusObservation] : [])];
 
       const subscriptions = captured

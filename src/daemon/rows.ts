@@ -34,6 +34,7 @@ export interface GroupRow {
   cache_json: string;
   status_json: string | null;
   status_candidate: string | null;
+  budget_key: string | null;
 }
 
 export interface SubscriptionRow {
@@ -101,6 +102,7 @@ export interface CheckpointRow {
   gap_from: number | null;
   last_error: string | null;
   next_due_at: number;
+  projection_version: number | null;
 }
 
 export interface ItemRow {
@@ -114,6 +116,7 @@ export interface ItemRow {
   missing_count: number;
   removed: number;
   last_seen_at: number;
+  version: string | null;
 }
 
 export interface ObservationRow {

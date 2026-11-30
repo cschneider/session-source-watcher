@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock } from "../src/core/clock.js";
 import type { Urgency } from "../src/core/model.js";
-import type { ObservedItem, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
+import type { AccountRef, Canonical, ObservedItem, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
 import { Daemon } from "../src/daemon/daemon.js";
 import { silentLogger } from "../src/daemon/log.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
@@ -15,7 +15,7 @@ import { resolvePaths, type Paths } from "../src/protocol/paths.js";
 
 /** A scripted source: tests set the current items and terminal state. */
 export class FakeSource implements SourceAdapter<{ name: string }> {
-  readonly type = "test.resource";
+  readonly type: string = "test.resource";
   readonly categories = ["state", "comments", "checks"] as const;
   readonly units = [
     { name: "state", category: "state", model: "snapshot" as const },
@@ -44,14 +44,14 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
     return { due: this.hintKeys, nextAt: this.hintKeys.length ? now + 60_000 : now };
   }
 
-  canonicalize(input: unknown) {
+  canonicalize(input: unknown): Canonical<{ name: string }> | Promise<Canonical<{ name: string }>> {
     const raw = typeof input === "string" ? input : String((input as { url?: string }).url);
     const match = /^test:\/\/([\w-]+)$/.exec(raw);
     if (!match) throw new Error(`Not a test resource: ${raw}`);
     return { key: `test/${match[1]}`, locator: { name: match[1]! }, url: `https://test.example/${match[1]}` };
   }
 
-  async resolveAccount(): Promise<string> {
+  async resolveAccount(): Promise<string | AccountRef> {
     return "tester";
   }
 

@@ -222,4 +222,11 @@ UPDATE events SET state = 'invalidated'
    SELECT id FROM packets WHERE close_reason = 'invalidated'
  );
 `,
+  `
+-- Sources share provider limits per budget key; items keep the provider version for plugins
+-- that resume after a restart, and checkpoints the projection format their items were read in.
+ALTER TABLE collection_groups ADD COLUMN budget_key TEXT;
+ALTER TABLE items ADD COLUMN version TEXT;
+ALTER TABLE checkpoints ADD COLUMN projection_version INTEGER;
+`,
 ];
