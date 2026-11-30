@@ -293,12 +293,13 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     let headChanged = false;
     let headSha = str(input.items.get("head")?.projection["sha"]);
     try {
-      const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? undefined : cache["state"], signal });
+      // Old validators can return 304 before an existing watch has collected the commit count.
+      const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? undefined : cache["state.v2"], signal });
       if (response.status === 304) {
         units["state"] = { outcome: "unchanged" };
       } else {
         pr = response.body!;
-        if (response.etag) cache["state"] = response.etag;
+        if (response.etag) cache["state.v2"] = response.etag;
         const updatedAt = str(pr["updated_at"]);
         updatedHint = cache["state.updatedAt"] !== updatedAt;
         cache["state.updatedAt"] = updatedAt;
@@ -393,14 +394,22 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     }
 
     if (input.structured) {
-      result.evidence = pr ? await this.evidence(pr, input, stop) : unavailablePullRequestEvidence(input.now);
+      if (pr) {
+        const { snapshot, rateLimitError } = await this.evidence(pr, input, stop);
+        result.evidence = snapshot;
+        stop ??= rateLimitError;
+      } else {
+        result.evidence = unavailablePullRequestEvidence(input.now);
+      }
     }
     if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
     if (stop) result.error = { kind: stop.kind, message: stop.message, ...(stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {}) };
     return result;
   }
 
-  private async evidence(pr: Json, input: ReadInput<PullRequestLocator>, stopped?: GitHubError): Promise<PullRequestEvidence> {
+  private async evidence(pr: Json, input: ReadInput<PullRequestLocator>, stopped?: GitHubError): Promise<{
+    snapshot: PullRequestEvidence; rateLimitError?: GitHubError;
+  }> {
     const snapshot = unavailablePullRequestEvidence(input.now);
     const { host, owner, repo, number } = input.locator;
     const state = pr["state"];
@@ -426,7 +435,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       : merged === true && Number.isFinite(mergeTime)
         ? complete(new Date(mergeTime).toISOString()) : unavailable("invalid-merge-time");
     snapshot.reviewDecision = unavailable("review-decision-not-read");
-    if (snapshot.headSha.coverage !== "complete" || stopped) return snapshot;
+    if (snapshot.headSha.coverage !== "complete" || stopped) return { snapshot };
     try {
       const data = await this.api.graphql<{ repository?: { pullRequest?: { headRefOid?: unknown; reviewDecision?: unknown } } }>(
         host, REVIEW_DECISION, { owner, repo, number }, { signal: input.signal, scope: `${owner}/${repo}` },
@@ -441,8 +450,9 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
             ? complete(decision) : unavailable("invalid-review-decision");
     } catch (error) {
       snapshot.reviewDecision = unavailable(error instanceof GitHubError ? `review-decision-${error.kind}` : "review-decision-failed");
+      if (error instanceof GitHubError && error.kind === "rate-limit") return { snapshot, rateLimitError: error };
     }
-    return snapshot;
+    return { snapshot };
   }
 
   private fail(result: ReadResult, error: unknown, unit: string): ReadResult {
@@ -460,6 +470,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     const state = merged ? "merged" : str(pr["state"]);
     const htmlUrl = str(pr["html_url"]);
     const sha = str(head?.["sha"]);
+    const commitCount = pr["commits"];
     return [
       {
         key: "pr",
@@ -481,6 +492,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
           actor: merged ? login(pr["merged_by"]) : "",
           url: htmlUrl,
           settled: 1,
+          ...(typeof commitCount === "number" && Number.isSafeInteger(commitCount) && commitCount >= 0 ? { commitCount } : {}),
           // Repository of the head branch (a fork for cross-repository pull requests), for own-push matching.
           headRepo: str((head?.["repo"] as Json | null)?.["full_name"]),
         },

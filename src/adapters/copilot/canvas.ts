@@ -241,6 +241,7 @@ async function load() {
       const head = el("summary");
       head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url), watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
+      if (watch.commitCount !== undefined) head.append(el("span", " · " + watch.commitCount + (watch.commitCount === 1 ? " commit" : " commits"), "meta"));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
       const active = events.filter((ev) => ev.urgency !== "passive");
       if (active.length) head.append(el("span", " " + active.length + " pending", active.some(needsYou) ? "badge attn" : "badge"));

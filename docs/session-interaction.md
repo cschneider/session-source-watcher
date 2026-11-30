@@ -2,11 +2,15 @@
 
 **Status:** Implemented for GitHub pull requests, GitHub issues and
 GitHub Copilot. Delivery tiers other than the message tier are designed but
-not yet built.
+not yet built for chat. Structured PR delivery is negotiated independently
+of the chat tier; see the [IPC reference](ipc-v1.md#structured-pr-snapshots).
 
 This document describes how a conversation, its user and the watcher work
 together. The [architecture](architecture.md) describes how the service
 implements it.
+
+The Copilot Watches panel shows the last observed PR commit count when GitHub
+supplies it. It is the total for the PR, not the number of pending changes.
 
 ## Roles
 

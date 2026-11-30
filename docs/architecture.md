@@ -31,7 +31,7 @@ interprets changes under its existing permissions.
 
 | Term | Meaning |
 | --- | --- |
-| Session binding | Provider-qualified identity of one conversation: harness, host, native session ID and account |
+| Session binding | Identity of one conversation: harness, host ID and native session ID. Provider account scopes collection, not the binding. |
 | Source | Typed canonical locator of a resource, such as `github.pull_request` plus URL |
 | Subscription | One session's interest in one source: change categories, policy, origin, reason and generation |
 | Collection group | Subscriptions whose reads can be shared because identity, account and access scope match |
@@ -101,8 +101,8 @@ flowchart LR
 ```
 
 IPC uses a user-private Unix domain socket or named pipe. Clients prove
-possession of a user-private secret in their first frame, and every
-connection declares its role, which determines whether it acts with user or
+possession of a user-private secret by answering the server's challenge,
+and every connection declares its role, which determines whether it acts with user or
 agent authority. A localhost TCP port, if offered for a browser dashboard,
 requires a token and an origin check. The
 [IPC v1 reference](ipc-v1.md) describes the implemented protocol and includes

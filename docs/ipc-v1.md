@@ -84,8 +84,9 @@ no replacement exists.
 
 ## Delivery and assessment
 
-The daemon pushes packets to connected `message` adapters. `next-turn` and
-`pull` do not implement automatic packet delivery. A chat packet carries
+The daemon pushes chat packets to connected `message` adapters. `next-turn` and
+`pull` do not implement automatic chat delivery. Structured delivery depends
+on the negotiated receiver capability, independently of the tier. A chat packet carries
 bounded untrusted text with the included event IDs. A binding has one open
 packet per delivery mode; more events can queue behind it.
 
@@ -119,11 +120,15 @@ enroll a structured GitHub PR snapshot watch. Omitted delivery selects chat.
 Mode is immutable, and an existing watch for the source cannot be enrolled in
 both modes. A reconnect without the capability leaves work pending and
 `watch.list` reports `deliveryGap`; evidence is never sent as chat.
+Adding an expired structured watch in the same mode starts a fresh baseline.
+Undoing the removal of an active structured watch schedules a fresh snapshot
+so evidence invalidated with the old generation cannot be lost.
 
 The same `packet.deliver` method sends
 `{schemaVersion: 1, packet, epoch, delivery: "structured", events, evidence}`.
 Events identify the watch generation, source, observation time, kind and
-evidence revision. Each evidence entry has the typed snapshot and last
+evidence revision (see the [packet types](../src/protocol/methods.ts)). Each
+evidence entry has the [typed snapshot](../src/core/evidence.ts) and last
 complete read times, separate from current field coverage. A provider `null`
 is not an unknown field. GraphQL review decisions must match the REST head;
 REST mergeability can be unavailable or still computing. Unverified baseline
@@ -168,8 +173,9 @@ binding capability and keeps pending work without a chat fallback.
 
 ### Copilot authenticated read bridge
 
-`dist/adapters/copilot/read-bridge.js` is an opt-in library for a host integration,
-not a daemon endpoint or connector subscription. A host supplies a schema-bearing
+`dist/adapters/copilot/read-bridge.js` is an opt-in library produced by building
+the source checkout. The Copilot extension bundle does not export the library.
+It is not a daemon endpoint or connector subscription. A host supplies a schema-bearing
 `listTools` capability and permission-checked `callTool`, reviewed
 read-only profiles, and a verified authenticated account/access scope with an
 increasing connection epoch. Call `disconnect` when the capability or verified
