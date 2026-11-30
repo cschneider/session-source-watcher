@@ -92,11 +92,6 @@ export const progressParams = z.object({
   reason: z.string().max(500).optional(),
 });
 
-export const resolveParams = sessionScope.extend({
-  event: id,
-  note: z.string().max(500).optional(),
-});
-
 export type HelloParams = z.infer<typeof helloParams>;
 export type BindParams = z.infer<typeof bindParams>;
 export type WatchAddParams = z.infer<typeof watchAddParams>;

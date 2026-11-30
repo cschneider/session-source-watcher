@@ -11,7 +11,6 @@ import {
   helloParams,
   lifecycleParams,
   progressParams,
-  resolveParams,
   sessionScope,
   watchAddParams,
   watchRef,
@@ -198,10 +197,6 @@ export class IpcServer {
         const progress = parse(progressParams, params);
         if (progress.epoch === peer.epoch) this.delivery.progress(actor.bindingId, progress.epoch, progress.packet, progress.status, progress.receipt);
         return { ok: true };
-      }
-      case "escalation.resolve": {
-        const resolve = parse(resolveParams, params);
-        return this.app.resolveEscalation(this.user(peer), resolve.event, resolve.session, resolve.note);
       }
       case "status":
         return { ...this.app.status(), clients: this.peers.size };

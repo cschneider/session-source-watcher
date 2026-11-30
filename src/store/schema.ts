@@ -207,4 +207,19 @@ ALTER TABLE packets ADD COLUMN structured_json TEXT;
 DROP INDEX one_open_packet;
 CREATE UNIQUE INDEX one_open_packet ON packets (binding_id, delivery) WHERE state <> 'closed';
 `,
+  `
+-- Old assessments prove receipt; a failed handoff does not.
+UPDATE events SET state = 'acknowledged', defer_until = NULL
+ WHERE state IN ('deferred', 'escalated') OR (state = 'held' AND defer_until IS NOT NULL)
+    OR (state IN ('queued', 'delivered', 'unacknowledged') AND packet_id IN (
+      SELECT id FROM packets WHERE consumed_at IS NOT NULL OR close_reason = 'completed'
+    ));
+UPDATE packets SET state = 'closed', close_reason = 'delivered',
+    closed_at = COALESCE(closed_at, consumed_at, admitted_at, created_at)
+ WHERE state = 'consumed' OR close_reason = 'completed';
+UPDATE events SET state = 'invalidated'
+ WHERE state = 'unacknowledged' AND packet_id IN (
+   SELECT id FROM packets WHERE close_reason = 'invalidated'
+ );
+`,
 ];

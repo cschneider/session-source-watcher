@@ -225,7 +225,8 @@ const scenarios = {
     const packet = await closedPacket(since, 4 * 60_000);
     const seen = deliveries(packet.id);
     const sent = trace("send").filter((entry) => entry.packet === packet.id);
-    const startedTurn = sessionEvents().some((event) => event.type === "assistant.turn_start" && seen[0] && event.timestamp > seen[0].timestamp);
+    const startedTurn = await waitFor("model turn to start after the delivered message", () =>
+      sessionEvents().some((event) => event.type === "assistant.turn_start" && seen[0] && event.timestamp > seen[0].timestamp), 30_000);
     record("idle session starts a turn", seen.length === 1 && startedTurn, `delivery=${seen[0]?.data?.delivery}, turn started=${startedTurn}, close=${packet.close_reason}`);
     record(
       "clientTurnId on an enqueued message",
@@ -249,24 +250,19 @@ const scenarios = {
     record("own comment uses the normal batch wait", event.urgency === "low" && delay <= 30_000, `urgency=${event.urgency}, delay=${delay}ms`);
   },
 
-  // In Autopilot the runtime continues on its own; onAgentStop must fire once per packet.
+  // Autopilot can continue a turn after delivery; those turns are not new deliveries.
   async autopilot() {
     await session.rpc.mode.set({ mode: "autopilot" });
     try {
       const since = Date.now();
-      const before = trace("onAgentStop").length;
       addReview("bob", "CHANGES_REQUESTED", "Please add a test for the empty input case.");
       const packet = await closedPacket(since, 3 * 60_000);
-      const idle = await waitFor("session idle", () => trace("event").find((entry) => entry.type === "session.idle" && Date.parse(entry.at) > packet.closed_at - 5_000), 5 * 60_000).catch(() => undefined);
-      await sleep(5_000);
-      const stops = trace("onAgentStop").slice(before);
-      const lastStop = Date.parse(stops.at(-1)?.at ?? "");
-      const completions = trace("report").filter((entry) => entry.packet === packet.id && entry.status === "completed");
-      const after = Date.parse(completions[0]?.at ?? "") - lastStop;
+      await waitFor("session idle", () => trace("event").find((entry) => entry.type === "session.idle" && Date.parse(entry.at) >= packet.closed_at), 5 * 60_000);
+      const reports = trace("report").filter((entry) => entry.packet === packet.id);
       record(
-        "completion after the last Autopilot continuation",
-        deliveries(packet.id).length === 1 && completions.length === 1 && after >= 0,
-        `deliveries=${deliveries(packet.id).length}, continuations=${continuations(packet.id).length}, onAgentStop=${stops.length}, completed reports=${completions.length}, ${after} ms after the last stop, idle seen=${Boolean(idle)}`,
+        "delivery confirmed once, independently of Autopilot continuation",
+        packet.close_reason === "delivered" && deliveries(packet.id).length === 1 && reports.length === 1 && reports[0].status === "consumed",
+        `deliveries=${deliveries(packet.id).length}, continuations=${continuations(packet.id).length}, reports=${reports.map(({ status }) => status).join(",")}, close=${packet.close_reason}`,
       );
     } finally {
       await session.rpc.mode.set({ mode: "interactive" });

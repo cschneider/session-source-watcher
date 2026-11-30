@@ -5,6 +5,9 @@ the [architecture](../architecture.md) into concrete modules, storage,
 protocols and algorithms. The Copilot adapter is designed in
 [copilot-plugin.md](copilot-plugin.md).
 
+The assessment workflow in this first-release design is superseded by the
+[delivery contract](../ipc-v1.md#delivery). Follow that contract for implementation.
+
 ## Scope of the first release
 
 | In scope | Deferred |

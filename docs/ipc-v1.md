@@ -28,7 +28,7 @@ identifiers across reconnects; the binding ID is durable, the connection ID
 is not. A second adapter binding the same tuple replaces its delivery link and
 increments the delivery epoch. Do not bind the same session twice to obtain a
 second stream. The current adapter is required for enrollment, lifecycle,
-assessment and packet progress. Progress from a previous epoch is not applied.
+structured delivery receipts and packet progress. Progress from a previous epoch is not applied.
 
 ## Methods
 
@@ -55,8 +55,7 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `watch.refresh` | Bound adapter or CLI/UI | `scope`; brings eligible collectors forward, throttled per binding (10 s) and respecting auth/rate-limit backoff | `{refreshed}`; number scheduled, not a read result |
 | `watch.list` | Bound adapter or CLI/UI | `scope` | `{watches, removed}`; see `WatchView` in `methods.ts`; at most 20 tombstones shown |
 | `watch.pending` | Bound adapter or CLI/UI | `scope` | `{events, packets, history}`; see `PendingView` in `methods.ts` |
-| `watch.ack` | Bound adapter | `{packet?, events?, outcome, deferUntil?, note?, chatOnly?}`; packet or nonempty IDs required | `{assessed, packetClosed}` |
-| `escalation.resolve` | CLI/UI | `{...scope, event, note?}` | `{resolved}` |
+| `watch.ack` | Bound structured adapter | `{packet, events, outcome: "handled"}`; all packet event IDs required | `{assessed, packetClosed}` (legacy wire field names) |
 | `packet.progress` | Bound adapter | `{packet, epoch, status, receipt?, reason?}` | `{ok: true}`; stale epochs and closed packets may be ignored |
 | `packet.deliver` | Daemon to adapter | `{packet, epoch, title, text, urgency}` | `{status, receipt?, reason?}` |
 | `packet.reconcile` | Daemon to adapter | `{packet, epoch, sentAt?}`; send time is epoch milliseconds | `{status, receipt?, reason?}` |
@@ -82,7 +81,7 @@ leaves a tombstone: an agent cannot silently recreate a user-removed watch.
 Within 60 seconds, the actor that removed a watch can restore it, provided
 no replacement exists.
 
-## Delivery and assessment
+## Delivery
 
 The daemon pushes chat packets to connected `message` adapters. `next-turn` and
 `pull` do not implement automatic chat delivery. Structured delivery depends
@@ -91,24 +90,18 @@ bounded untrusted text with the included event IDs. A binding has one open
 packet per delivery mode; more events can queue behind it.
 
 Delivery status is `admitted`, `not-admitted`, `unknown`, `consumed` or
-`completed`. Admission says the harness accepted the packet, not that it
-processed the events. Consumption says the harness began processing it.
-Completion closes the packet and leaves any unassessed events visible as
-unacknowledged. Report `not-admitted` only with evidence the harness did
+`completed` (legacy). `admitted` is provisional when the host only queues in
+memory. Report `consumed` when delivery to the intended session is confirmed,
+which closes the chat packet without waiting for the model. A legacy
+`completed` report also proves chat delivery. Report `not-admitted` only with evidence the harness did
 not accept the packet; the daemon can then retry. Report `unknown` when
 acceptance cannot be established; the daemon reconciles rather than blindly
 resending. Upon reconnect the daemon can reconcile packets from older
 epochs. Packet and event IDs, not receipts or epochs, identify the work.
 
-After assessment, call `watch.ack` with the packet and exact event IDs;
-omitting IDs assesses the eligible events in that packet, not later events.
-`handled` and `dismissed` close the selected events. `escalated` leaves them
-for user resolution. `deferred` detaches them from the packet until a future
-`deferUntil` (at most seven days away); they can also be assessed early by ID.
-Do not treat `watch.pending` as a reliable inbox: its result is capped
-(200 events, 20 packets and 200 superseded status history entries), and
-`watch.ack` by ID alone cannot assess a fresh unpacketed event; it accepts
-only deferred events by ID alone.
+`watch.pending` is a diagnostic view of outstanding delivery and gaps, not
+an inbox or a task list. Its result is capped (200 events, 20 packets and
+200 superseded status history entries).
 
 ### Structured PR snapshots
 
@@ -138,12 +131,12 @@ and coverage do not emit a snapshot just because the read time advanced.
 `packet.reconcile` carries the same `schemaVersion` and `delivery`
 discriminators, plus the same packet ID and current epoch. Retries reuse
 the evidence and event IDs. Report `admitted` after the receiver accepts
-the packet, and acknowledge exact IDs only after processing has persisted.
-Only the current owning adapter can acknowledge structured packets. A
+the packet, and return a receipt covering all event IDs only after the
+packet has been durably handed off. Only the current owning adapter can
+confirm structured delivery. A
 receiver should preserve admission evidence across reconnects; if uncertain,
-report `unknown`, not `not-admitted`. Structured and chat acknowledgments
-progress independently. Model-facing Copilot acknowledgment sets `chatOnly`
-so model calls cannot bypass a receiver's processing receipt.
+report `unknown`, not `not-admitted`. Structured and chat delivery progress
+independently. There is no model-facing acknowledgment tool.
 
 ### Copilot local receiver
 
@@ -162,12 +155,13 @@ structured watch after the adapter negotiates capability on its existing binding
 The host can briefly report the receiver unavailable while the binding reconnects.
 
 The receiver handles `packet.deliver` and `packet.reconcile` on the same connection.
-Reply `{status: "admitted"}` after durable admission and
-`{status: "admitted", processed: [<exact packet event IDs>]}` only after durable
-processing. Use stable IDs to deduplicate; load durable receipts by packet ID
+Reply `{status: "admitted"}` for provisional acceptance and
+`{status: "admitted", processed: [<exact packet event IDs>]}` after durable
+handoff to the recipient. `processed` is a wire field name, not a requirement
+to assess or act on the events. Use stable IDs to deduplicate; load durable receipts by packet ID
 when reconciling. If a durable lookup proves the packet was never admitted,
 reply `"not-admitted"` in `status`; if the outcome is uncertain, reply `"unknown"`.
-The adapter forwards the processing receipt as an exact `watch.ack`; it does not
+The adapter forwards the delivery receipt as an exact `watch.ack`; it does not
 give the receiver a daemon credential. Closing the connection withdraws the
 binding capability and keeps pending work without a chat fallback.
 
@@ -211,5 +205,5 @@ node docs/examples/ipc-watch.mjs https://github.com/example/project/pull/42
 ```
 
 In another terminal or in GitHub, make a new PR change after the baseline.
-The example shows the packet and waits for you to type `ack` before assessing
-the exact IDs that arrived. Stop the example with Ctrl+C.
+The example displays the packet and confirms receipt automatically. It uses
+an in-memory receipt set for this disposable binding. Stop it with Ctrl+C.

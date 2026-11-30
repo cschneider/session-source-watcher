@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 export interface CanvasBackend {
   state(): Promise<unknown>;
-  action(action: "pause" | "resume" | "remove" | "restore" | "resolve" | "refresh" | "wake", target: string): Promise<unknown>;
+  action(action: "pause" | "resume" | "remove" | "restore" | "refresh" | "wake", target: string): Promise<unknown>;
 }
 
 const PAGE = `<!doctype html>
@@ -20,8 +20,8 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 .icon{width:14px;height:14px;vertical-align:-2px;margin:0 6px 0 2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:1}.change{border-top:1px solid #d0d7de;margin-top:6px;padding-top:6px}
 .badge{font-size:11px;border-radius:10px;padding:0 6px;background:#ddf4ff;color:#0969da}.badge.attn{background:#fff8c5;color:#9a6700}
 @media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
-h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-you{color:#9a6700;opacity:1}
-@media(prefers-color-scheme:dark){h2.group-you{color:#d29922}}
+h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-blocked{color:#9a6700;opacity:1}
+@media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
 .ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
@@ -173,11 +173,11 @@ function changeRow(ev) {
   const rest = [s.detail, s.actor ? "@" + s.actor : ""].filter(Boolean).join(" · ");
   if (rest) what.append(el("span", " · " + rest));
   row.append(what);
-  row.append(el("div", ev.state + " · " + ev.urgency, "meta"));
-  if (ev.state === "escalated" || ev.state === "unacknowledged") row.append(button("Resolve", "resolve", ev.id));
+  const delivery = { admitted: "Queued by session", reconciling: "Checking delivery", unconfirmed: "Delivery not confirmed", undeliverable: "Delivery failed" };
+  row.append(el("div", delivery[ev.state] ?? "Waiting to send", "meta"));
   return row;
 }
-const needsYou = (ev) => ev.state === "escalated" || ev.state === "unacknowledged";
+const deliveryGap = (ev) => ev.state === "unconfirmed" || ev.state === "undeliverable";
 function ago(iso) {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
   if (!Number.isFinite(s)) return "";
@@ -224,19 +224,15 @@ async function load() {
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
     const byWatch = new Map();
     for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
-    // Groups: what needs the user, what is being waited on, and what is finished.
-    const groups = { you: [], waiting: [], done: [] };
+    const groups = { blocked: [], watching: [], done: [] };
     const doneIds = [];
-    // The source's status says whose turn it is; changes that need the user and blocked sources come first.
-    const groupOf = (watch, events) =>
-      events.some(needsYou) || watch.health === "blocked" || watch.status?.turn === "session"
-        ? "you"
-        : ["completed", "expired"].includes(watch.state) || watch.status?.turn === "none" ? "done" : "waiting";
+    const groupOf = (watch) => ["completed", "expired"].includes(watch.state)
+      ? "done" : watch.health === "blocked" ? "blocked" : "watching";
     for (const watch of data.watches) {
       const events = byWatch.get(watch.label) ?? [];
       byWatch.delete(watch.label);
       const row = el("details", undefined, watch.state === "completed" ? "row done" : "row");
-      row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(needsYou);
+      row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(deliveryGap);
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
       head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url), watch.source.url));
@@ -244,7 +240,8 @@ async function load() {
       if (watch.commitCount !== undefined) head.append(el("span", " · " + watch.commitCount + (watch.commitCount === 1 ? " commit" : " commits"), "meta"));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
       const active = events.filter((ev) => ev.urgency !== "passive");
-      if (active.length) head.append(el("span", " " + active.length + " pending", active.some(needsYou) ? "badge attn" : "badge"));
+      if (watch.pending) head.append(el("span", " " + watch.pending + " awaiting delivery", "badge"));
+      if (active.some(deliveryGap)) head.append(el("span", " Delivery gap", "badge attn"));
       const actions = el("span", undefined, "actions");
       if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
       if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
@@ -262,14 +259,14 @@ async function load() {
         row.append(el("div", "Structured baseline: " + watch.structuredBaseline + (watch.deliveryGap ? " · " + watch.deliveryGap : ""), "meta"));
       }
       for (const ev of active) row.append(changeRow(ev));
-      if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
+      if (!active.length) row.append(el("div", "No outstanding deliveries.", "meta"));
       const history = (data.pending.history ?? []).filter((ev) => ev.watch === watch.label);
       if (history.length) row.append(statusHistory(history, watch.label));
-      const group = groupOf(watch, events);
+      const group = groupOf(watch);
       groups[group].push(row);
       if (group === "done") doneIds.push(watch.id);
     }
-    for (const [key, title] of [["you", "Needs action"], ["waiting", "Waiting on others"], ["done", "Done"]]) {
+    for (const [key, title] of [["blocked", "Monitoring blocked"], ["watching", "Watching"], ["done", "Done"]]) {
       if (!groups[key].length) continue;
       const heading = el("h2", title + " (" + groups[key].length + ")", "group group-" + key);
       if (key === "done") heading.append(removeDoneButton(doneIds));
@@ -339,7 +336,7 @@ export class CanvasServer {
         const body = await readBody(req);
         const action = body["action"];
         const target = body["target"];
-        if (!["pause", "resume", "remove", "restore", "resolve", "refresh", "wake"].includes(String(action)) || typeof target !== "string") {
+        if (!["pause", "resume", "remove", "restore", "refresh", "wake"].includes(String(action)) || typeof target !== "string") {
           return this.send(res, 400, { error: "bad request" });
         }
         return this.send(res, 200, await this.backend.action(action as "pause", target));

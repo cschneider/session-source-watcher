@@ -24,7 +24,6 @@ export type Actor = { role: "user" } | { role: "agent"; bindingId: string };
 export const AGENT_QUOTA = 20;
 export const AGENT_DEFAULT_EXPIRY_MS = 7 * 24 * 3_600_000;
 export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
-export const MAX_DEFER_MS = 7 * 24 * 3_600_000;
 /** How long a removal can be undone. */
 export const RESTORE_WINDOW_MS = 60_000;
 const REFRESH_INTERVAL_MS = 10_000;
@@ -502,7 +501,7 @@ export class App {
 
   private invalidateUnsent(subscriptionId: string): void {
     this.store.run(
-      "UPDATE events SET state = 'invalidated' WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL",
+      "UPDATE events SET state = 'invalidated' WHERE subscription_id = ? AND state = 'pending' AND packet_id IS NULL",
       subscriptionId,
     );
   }
@@ -538,7 +537,7 @@ export class App {
       // Unsent changes are held, not discarded, so Undo can bring all of them back; retention
       // discards them once the undo window has passed.
       this.store.run(
-        "UPDATE events SET state = 'held' WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL",
+        "UPDATE events SET state = 'held' WHERE subscription_id = ? AND state = 'pending' AND packet_id IS NULL",
         subscription.id,
       );
       this.store.run(
@@ -587,7 +586,7 @@ export class App {
       const generation = this.store.get<{ generation: number }>("SELECT generation FROM subscriptions WHERE id = ?", subscription.id)!.generation;
       this.store.run(
         `UPDATE events SET state = 'superseded'
-         WHERE subscription_id = ? AND state IN ('held', 'pending', 'deferred', 'queued', 'delivered', 'unacknowledged', 'escalated')
+         WHERE subscription_id = ? AND state IN ('held', 'pending', 'queued', 'delivered', 'unacknowledged')
            AND observation_id IN (
              SELECT o.id FROM observations o JOIN collection_groups g ON g.id = o.group_id
              WHERE o.group_id = ? AND o.item_key = 'status' AND o.kind = 'transition'
@@ -596,14 +595,10 @@ export class App {
            )`,
         subscription.id, subscription.group_id,
       );
-      // Held events take the watch's new generation, or delivery would discard them, and keep a
-      // deferral that has not expired yet.
+      // Held events take the watch's new generation so delivery can pick them up.
       this.store.run(
-        `UPDATE events SET generation = ?,
-           state = CASE WHEN defer_until IS NOT NULL AND defer_until > ? THEN 'deferred' ELSE 'pending' END
-         WHERE subscription_id = ? AND state = 'held'`,
+        "UPDATE events SET generation = ?, state = 'pending' WHERE subscription_id = ? AND state = 'held'",
         generation,
-        now,
         subscription.id,
       );
       // The watch is removed only once at a time, so the tombstone belongs to this removal.
@@ -627,7 +622,7 @@ export class App {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
     const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
     const pending = this.store.get<{ n: number }>(
-      "SELECT count(*) AS n FROM events WHERE subscription_id = ? AND urgency <> 'passive' AND state IN ('pending', 'deferred', 'queued', 'delivered', 'escalated', 'unacknowledged')",
+      "SELECT count(*) AS n FROM events WHERE subscription_id = ? AND urgency <> 'passive' AND state IN ('pending', 'queued', 'delivered')",
       subscription.id,
     )!.n;
     const pr = this.store.get<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
@@ -727,12 +722,13 @@ export class App {
   pending(actor: Actor, session?: string): PendingView {
     const binding = this.resolveBinding(actor, session);
     const events = this.store
-      .all<EventRow & { kind: string; category: string; summary_json: string; occurred_at: number | null }>(
-        `SELECT e.*, o.kind, o.category, o.summary_json, o.occurred_at FROM events e
+      .all<EventRow & { kind: string; category: string; summary_json: string; close_reason: string | null; packet_state: string | null }>(
+        `SELECT e.*, o.kind, o.category, o.summary_json, p.close_reason, p.state AS packet_state FROM events e
            JOIN subscriptions s ON s.id = e.subscription_id
            JOIN observations o ON o.id = e.observation_id
-         WHERE s.binding_id = ? AND e.state IN ('pending', 'deferred', 'queued', 'delivered', 'escalated', 'unacknowledged')
-         ORDER BY CASE WHEN e.state IN ('escalated', 'unacknowledged') THEN 0 WHEN e.urgency <> 'passive' THEN 1 ELSE 2 END,
+           LEFT JOIN packets p ON p.id = e.packet_id
+         WHERE s.binding_id = ? AND e.state IN ('pending', 'queued', 'delivered', 'unacknowledged')
+         ORDER BY CASE WHEN e.urgency <> 'passive' THEN 0 ELSE 1 END,
                   e.created_at DESC
          LIMIT 200`,
         binding.id,
@@ -740,7 +736,8 @@ export class App {
       .map((row) => ({
         id: row.id,
         watch: watchLabel(row.subscription_id),
-        state: row.state,
+        state: row.state === "unacknowledged" ? (row.close_reason === "undeliverable" ? "undeliverable" : "unconfirmed") :
+          row.packet_state === "unconfirmed" ? "reconciling" : row.state === "delivered" ? "admitted" : row.state,
         urgency: row.urgency,
         kind: row.kind,
         category: row.category,
@@ -772,112 +769,28 @@ export class App {
     return { events, packets, history };
   }
 
-  // ---- assessments ----------------------------------------------------
-
+  // The protocol-1 acknowledgment is only a structured receiver's delivery receipt.
   ack(actor: Actor & { role: "agent" }, params: AckParams): { assessed: number; packetClosed: boolean } {
-    const now = this.clock.now();
     const packet = params.packet
       ? this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ? AND binding_id = ?", params.packet, actor.bindingId)
       : undefined;
     if (params.packet && !packet) throw refuse(`No watcher message ${params.packet} in this session.`, ERR.notFound);
-    if (packet?.delivery === "structured" && (params.chatOnly || !params.events?.length || !this.structuredAvailable(actor.bindingId))) {
-      throw refuse("Structured acknowledgment requires exact event IDs and an active structured receiver.", ERR.params);
+    if (packet?.delivery !== "structured" || params.chatOnly) throw refuse("Chat delivery is confirmed by the session host; no assessment is needed.");
+    if (params.outcome !== "handled" || !params.events?.length || !this.structuredAvailable(actor.bindingId)) {
+      throw refuse("A structured delivery receipt requires exact event IDs and an active structured receiver.", ERR.params);
     }
-    let deferUntil: number | undefined;
-    if (params.outcome === "deferred") {
-      deferUntil = toMs(params.deferUntil);
-      if (deferUntil === undefined || !Number.isFinite(deferUntil) || deferUntil <= now) throw refuse("deferred requires a future deferUntil.", ERR.params);
-      if (deferUntil > now + MAX_DEFER_MS) throw refuse("deferUntil may be at most seven days ahead.", ERR.params);
+    const ids = new Set(params.events);
+    const payload = JSON.parse(packet.structured_json!) as { events: { id: string }[] };
+    if (ids.size !== params.events.length || ids.size !== payload.events.length || payload.events.some(({ id }) => !ids.has(id))) {
+      throw refuse("A structured delivery receipt must cover the entire packet.", ERR.params);
     }
-    const result = this.store.tx(() => {
-      const candidates = packet ? this.store.all<EventRow>("SELECT * FROM events WHERE packet_id = ?", packet.id) : [];
-      const wanted = params.events ? new Set(params.events) : undefined;
-      if (wanted) {
-        // Deferred events belong to no message until they are resent; they can be assessed early by ID.
-        const known = new Set(candidates.map((event) => event.id));
-        for (const id of wanted) {
-          if (known.has(id)) continue;
-          const deferred = this.store.get<EventRow>(
-            `SELECT e.* FROM events e JOIN subscriptions s ON s.id = e.subscription_id
-             WHERE e.id = ? AND s.binding_id = ? AND e.state = 'deferred' AND (s.delivery = 'chat' OR ? = 1)`,
-            id,
-            actor.bindingId,
-            !params.chatOnly && this.structuredAvailable(actor.bindingId) ? 1 : 0,
-          );
-          if (deferred) {
-            candidates.push(deferred);
-            known.add(id);
-          }
-        }
-        const foreign = [...wanted].filter((id) => !known.has(id));
-        if (foreign.length) {
-          throw refuse(packet ? `Events not in message ${packet.id} and not deferred: ${foreign.join(", ")}` : `No deferred events ${foreign.join(", ")} in this session.`, ERR.params);
-        }
-      }
-      let assessed = 0;
-      for (const event of candidates) {
-        if (wanted && !wanted.has(event.id)) continue;
-        if (!["queued", "delivered", "unacknowledged", "deferred"].includes(event.state)) continue;
-        const state = params.outcome === "handled" || params.outcome === "dismissed" ? "acknowledged" : params.outcome;
-        this.store.run(
-          "UPDATE events SET state = ?, defer_until = ?, packet_id = CASE WHEN ? = 'deferred' THEN NULL ELSE packet_id END WHERE id = ?",
-          state,
-          deferUntil,
-          state,
-          event.id,
-        );
-        this.store.run(
-          "INSERT INTO assessments (id, event_id, packet_id, outcome, defer_until, actor, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          ulid(now),
-          event.id,
-          packet?.id ?? null,
-          params.outcome,
-          deferUntil,
-          `agent:${actor.bindingId}`,
-          params.note,
-          now,
-        );
-        assessed++;
-      }
-      if (!packet) return { assessed, packetClosed: false };
-      const open = this.store.get<{ n: number }>(
-        "SELECT count(*) AS n FROM events WHERE packet_id = ? AND state IN ('queued', 'delivered')",
-        packet.id,
-      )!.n;
-      let packetClosed = false;
-      if (open === 0 && packet.state !== "closed") {
-        this.store.run("UPDATE packets SET state = 'closed', close_reason = 'assessed', closed_at = ? WHERE id = ?", now, packet.id);
-        packetClosed = true;
-      }
-      return { assessed, packetClosed };
+    if (packet.state === "closed") return { assessed: 0, packetClosed: false };
+    this.store.tx(() => {
+      this.store.run("UPDATE events SET state = 'acknowledged' WHERE packet_id = ? AND state IN ('queued', 'delivered')", packet.id);
+      this.store.run("UPDATE packets SET state = 'closed', close_reason = 'delivered', closed_at = ? WHERE id = ?", this.clock.now(), packet.id);
     });
     this.emit("events", actor.bindingId);
-    return result;
-  }
-
-  resolveEscalation(actor: Actor, event: string, session: string | undefined, note?: string): { resolved: string } {
-    const binding = this.resolveBinding(actor, session);
-    this.store.tx(() => {
-      const row = this.store.get<EventRow>(
-        "SELECT e.* FROM events e JOIN subscriptions s ON s.id = e.subscription_id WHERE e.id = ? AND s.binding_id = ?",
-        event,
-        binding.id,
-      );
-      if (!row) throw refuse(`No event ${event} in this session.`, ERR.notFound);
-      if (!["escalated", "unacknowledged"].includes(row.state)) throw refuse(`Event ${event} is ${row.state}.`);
-      this.store.run("UPDATE events SET state = 'acknowledged' WHERE id = ?", event);
-      this.store.run(
-        "INSERT INTO assessments (id, event_id, packet_id, outcome, actor, note, at) VALUES (?, ?, ?, 'resolved', ?, ?, ?)",
-        ulid(),
-        event,
-        row.packet_id,
-        actor.role === "user" ? "user" : `agent:${actor.bindingId}`,
-        note,
-        this.clock.now(),
-      );
-    });
-    this.emit("events", binding.id);
-    return { resolved: event };
+    return { assessed: ids.size, packetClosed: true };
   }
 
   // ---- own writes -----------------------------------------------------

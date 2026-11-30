@@ -123,7 +123,7 @@ export class Daemon {
     this.store.run("UPDATE packets SET state = 'unconfirmed' WHERE state = 'sending'");
     this.store.run(
       `UPDATE events SET state = 'superseded'
-       WHERE state IN ('pending', 'deferred', 'queued', 'delivered', 'unacknowledged', 'escalated')
+       WHERE state IN ('pending', 'queued', 'delivered', 'unacknowledged')
          AND observation_id IN (
            SELECT o.id FROM observations o
            JOIN collection_groups g ON g.id = o.group_id

@@ -25,8 +25,7 @@ Commands:
   pause <watch> [--session <id>]       Pause a watch
   resume <watch> [--session <id>]      Resume a watch
   remove <watch> [--session <id>]      Remove a watch; agents cannot re-add it
-  pending [--session <id>]             Pending, unconfirmed and escalated changes
-  resolve <event> [--session <id>]     Close an escalated or unacknowledged change
+  pending [--session <id>]             Updates awaiting delivery and delivery gaps
   accounts [set <scope> <login> | clear <scope>]
                                        GitHub CLI account per host or host/owner
   enable                               Let Copilot sessions use the watcher
@@ -323,13 +322,10 @@ async function main(argv: string[]): Promise<void> {
       }
       case "pause":
       case "resume":
-      case "remove":
-      case "resolve": {
-        if (!argument) throw new Error(`Usage: ssw ${command} <${command === "resolve" ? "event" : "watch"}> [--session <id>]`);
+      case "remove": {
+        if (!argument) throw new Error(`Usage: ssw ${command} <watch> [--session <id>]`);
         await confirm(`${command[0]!.toUpperCase()}${command.slice(1)} ${argument}?`);
-        const method = command === "resolve" ? "escalation.resolve" : `watch.${command}`;
-        const params = command === "resolve" ? { session, event: argument } : { session, watch: argument };
-        out(await connection.request(method, params), (result: unknown) => console.log(JSON.stringify(result)));
+        out(await connection.request(`watch.${command}`, { session, watch: argument }), (result: unknown) => console.log(JSON.stringify(result)));
         break;
       }
       default:

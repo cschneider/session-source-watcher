@@ -187,7 +187,7 @@ it("uses the configured batch wait for both batched and low-priority changes", a
     await h.daemon.deliver();
     await flush();
     assert.equal(adapter.delivered.length, 1);
-    await adapter.request("watch.ack", { packet: adapter.last().packet, outcome: "handled" });
+    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "consumed" });
     source.items.push(source.comment("2", "own", { actor: "tester" }));
     clock.advance(61_000);
     await h.daemon.collect();

@@ -245,8 +245,7 @@ const tools = TOOLS.map((spec) => ({
       if (spec.name === "watch_add" && (args as { delivery?: string } | null)?.delivery === "structured" && !structured) {
         return failure("Structured delivery requires a registered receiver and a daemon that negotiated structured packets.");
       }
-      const request = spec.method === "watch.ack" ? { ...(args as Record<string, unknown>), chatOnly: true } : args ?? {};
-      const result = await connection.request(spec.method, request);
+      const result = await connection.request(spec.method, args ?? {});
       let text = spec.format(result);
       if (spec.name === "watch_add" && (result as { created?: boolean }).created && canvases.length && !panelSuggested) {
         panelSuggested = true;
@@ -292,13 +291,9 @@ const canvasServer = new CanvasServer({
   },
   async action(action, target) {
     const connection = await uiConnection();
-    const result =
-      action === "resolve"
-        ? await connection.request("escalation.resolve", { session: bindingId, event: target })
-        : action === "refresh"
-          ? await connection.request("watch.refresh", { session: bindingId })
-          : await connection.request(`watch.${action}`, { session: bindingId, watch: target });
-    return result;
+    return action === "refresh"
+      ? connection.request("watch.refresh", { session: bindingId })
+      : connection.request(`watch.${action}`, { session: bindingId, watch: target });
   },
 });
 

@@ -6,6 +6,9 @@ extension, built against the Copilot extension SDK type definitions and
 documentation that ship with the Copilot CLI. The daemon side is designed in
 [watcher.md](watcher.md).
 
+The first-release assessment workflow below is historical. The
+[delivery contract](../ipc-v1.md#delivery) describes current behavior.
+
 ## Responsibilities
 
 The plugin is a thin adapter. It owns no watch state and performs no
