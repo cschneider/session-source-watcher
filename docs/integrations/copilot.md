@@ -208,13 +208,32 @@ watches.
 Hosts that do not render canvases use the daemon's local web dashboard
 instead.
 
+## Plugin sources
+
+Sources of installed [plugins](../plugin-api.md) work like built-in sources in
+Copilot: `watch_add` accepts their URLs and change categories, and their
+watches appear in `watch_list`, the session context and the panel with their
+status and coverage.
+
+When a plugin reports that an account needs sign-in, its watches keep their
+place but record nothing until the user signs in. `watch_list` and the session
+context mark them `sign-in required` with the command to run, such as
+`ssw plugin run <name> connect`, and the panel shows a **Sign-in required**
+badge with the account and command. Only the user can sign in, in a terminal;
+the agent cannot. Watches resume on their own after a successful sign-in.
+
+A same-user integration that registers the local receiver with
+`{schemaVersion: 2, accepts}` receives kind-based structured packets, including
+plugin evidence; see the [IPC reference](../ipc-v1.md#copilot-local-receiver).
+
 ## Credentials
 
 The Copilot adapter uses **direct** collection: the daemon reads with its own
 provider connection, for example the GitHub CLI's stored credentials or a token
 in the OS credential store. Reads through Copilot's own tools (bridged
 collection) are out of scope until there is a public contract for an extension
-to execute them outside a model turn.
+to execute them outside a model turn. Plugin sources keep their credentials
+inside the plugin; neither the daemon nor the extension sees them.
 
 ## Without an extension
 

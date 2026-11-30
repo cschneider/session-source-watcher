@@ -1,9 +1,10 @@
 # Session interaction
 
-**Status:** Implemented for GitHub pull requests, GitHub issues and
-GitHub Copilot. Delivery tiers other than the message tier are designed but
-not yet built for chat. Structured PR delivery is negotiated independently
-of the chat tier; see the [IPC reference](ipc-v1.md#structured-pr-snapshots).
+**Status:** Implemented for GitHub pull requests, GitHub issues, sources of
+installed [plugins](plugin-api.md) and GitHub Copilot. Delivery tiers other
+than the message tier are designed but not yet built for chat. Structured
+delivery is negotiated independently of the chat tier; see the
+[IPC reference](ipc-v1.md#structured-packets).
 
 This document describes how a conversation, its user and the watcher work
 together. The [architecture](architecture.md) describes how the service

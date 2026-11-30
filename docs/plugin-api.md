@@ -1,0 +1,540 @@
+# Source plugin API (protocol 1)
+
+A source plugin adds source types to the watcher without changing the watcher
+itself. The daemon runs each installed plugin as a separate process and talks
+to it over JSON-RPC 2.0 on stdin/stdout. The plugin reads its provider; the
+daemon schedules reads, compares results, tracks coverage and delivers
+changes, exactly as for built-in sources.
+
+This reference, the [sample plugin](../examples/plugin-sample/), the
+[adapter guide](adapter-guide.md#writing-a-source-plugin) and the schemas are
+enough to build a working plugin without reading daemon source.
+
+| Artifact | Contents |
+| --- | --- |
+| [`schemas/plugin/v1/manifest.schema.json`](../schemas/plugin/v1/manifest.schema.json) | `plugin.json` |
+| [`schemas/plugin/v1/messages/`](../schemas/plugin/v1/messages/) | Parameters and result of every request and notification |
+| [`schemas/plugin/v1/defs.schema.json`](../schemas/plugin/v1/defs.schema.json) | Shared definitions: `ObservedItem`, `UnitResult`, `ReadResult`, `SourceStatus`, … |
+| [`schemas/plugin/v1/openrpc.json`](../schemas/plugin/v1/openrpc.json) | OpenRPC document: every method, its direction, schemas, errors and examples |
+| [`schemas/evidence/`](../schemas/evidence/) | Evidence kinds, see [Evidence kinds](evidence-kinds.md) |
+| `ssw plugin check <dir>` | Manifest validation and the protocol conformance suite |
+
+The schemas are JSON Schema draft 2020-12, generated from the watcher's own
+definitions ([`src/plugin/protocol.ts`](../src/plugin/protocol.ts),
+[`src/core/evidenceKinds.ts`](../src/core/evidenceKinds.ts)); the daemon
+validates every plugin message in both directions against the same
+definitions. This page links to the schemas for field types and covers what
+schemas cannot express.
+
+## Concepts
+
+- A **plugin** is a directory with `plugin.json` and an entry point. It
+  provides one or more **source types**, such as `sample-record`.
+- A **source** is one watched resource of a type, identified by a canonical
+  **key**, such as `sample-record:one`. Watches from many sessions share one
+  source; the daemon reads it once per account.
+- A source has **read units**, separately scheduled parts, such as `fields`
+  and `notes`. Each unit has a **category** for urgency and filters, and a read
+  model: `snapshot` (returns everything), `delta` (returns changes since a
+  cursor) or `query` (returns a bounded result set).
+- A read returns **observed items**: stable keys with a normalized
+  **projection**. The daemon compares projections with the previous read and
+  creates change events. The plugin never decides whether something changed,
+  was removed or is important.
+- **Coverage** is explicit. A plugin reports what it saw (`full`, `delta`,
+  `partial`, `failed`, `unchanged`). The daemon removes an item only after two
+  `full` reads without it.
+- **Evidence** is a typed snapshot of a source for structured watches. It
+  follows a public [kind](evidence-kinds.md) (`issue`, `change`, `thread`),
+  plus optional provider-specific extension fields.
+- An **account** is the identity a source is read with. The daemon groups and
+  budgets reads per account and shows sign-in state per account.
+
+## Installation and trust
+
+```sh
+ssw plugin check ./my-plugin --url <test resource URL>   # before installing
+ssw plugin install ./my-plugin                           # copy, hash and record it
+ssw plugin list                                          # state, files and accounts
+ssw plugin disable <name> | enable <name>
+ssw plugin remove <name> [--purge]
+ssw plugin run <name> <command> [args...]                # interactive commands, such as sign-in
+```
+
+Installing a plugin is an explicit user action, the same trust level as
+installing the watcher: a plugin runs with the user's operating-system
+permissions. The daemon never loads code from IPC, watch requests or arbitrary
+paths.
+
+- `install` validates the manifest, copies the directory (without `.git`) to
+  `<state>/plugins/<name>/<version>-<digest>/` and records the SHA-256 of every
+  file. Symbolic links are refused. Installing the same name again upgrades the
+  plugin and keeps whether the user disabled it.
+- The daemon runs only installed, enabled plugins whose files still match the
+  recorded hashes. A changed file disables the plugin with the reason; install
+  it again to accept the change.
+- Source types must not collide with built-in types or another plugin's types.
+  Every host in `hosts` may belong to only one source provider; built-in
+  sources claim `https://github.com`. Built-in URL matchers are always tried
+  before plugin patterns.
+- `remove` deletes the files and record but keeps the plugin's state
+  directory unless `--purge` is given. Watches of a removed or disabled plugin
+  stay and show the gap.
+
+The daemon notices `install`, `enable`, `disable` and `remove` immediately
+when it runs, and otherwise loads plugins when it starts.
+
+## Manifest: `plugin.json`
+
+```json
+{
+  "protocol": 1,
+  "name": "sample",
+  "version": "1.0.0",
+  "command": ["node", "main.mjs"],
+  "concurrency": 2,
+  "budget": { "callsPerHour": 600, "callsPerRead": 20 },
+  "signIn": "connect",
+  "sources": [
+    {
+      "type": "sample-record",
+      "hosts": ["sample://records"],
+      "urlPatterns": ["^sample://records/[A-Za-z0-9-]+$"],
+      "units": [
+        { "name": "fields", "category": "fields", "model": "snapshot" },
+        { "name": "notes", "category": "comments", "model": "delta" }
+      ],
+      "categories": ["state", "fields", "comments"],
+      "defaults": { "cadenceS": 300, "minCadenceS": 10, "until": ["closed"] },
+      "readDeadlineS": 60,
+      "projectionVersion": 1,
+      "urgency": { "state": "immediate", "comments": "batched", "fields": "low" },
+      "evidence": {
+        "kind": "issue", "kindVersion": 1,
+        "extension": { "type": "sample.record", "version": 1, "schema": "schemas/sample-record.extension.json" }
+      }
+    }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `protocol` | Protocol major version. This watcher supports 1; other versions are refused at installation. |
+| `name` | Lowercase letters, digits and hyphens; unique among installed plugins; used in `ssw plugin` commands. |
+| `version` | Semantic version, shown in diagnostics. Upgrades keep checkpoints, items and pending events; see `projectionVersion`. |
+| `command` | Program and arguments relative to the plugin directory. `node` means the daemon's Node.js. No shell; no absolute paths. |
+| `concurrency` | Maximum concurrent requests the plugin accepts (1–8). |
+| `budget` | Optional provider-call limit per budget key and hour. Each read reserves a `callAllowance`: `callsPerRead`, or a twentieth of `callsPerHour` by default, never more than remains. The daemon delays reads it cannot reserve. |
+| `signIn` | Optional interactive command that signs in; `ssw doctor`, `watch.list` and the panel name `ssw plugin run <name> <signIn>`. |
+| `sources[].type` | Lowercase letters, digits and hyphens, globally unique. Dots are reserved for built-in types such as `github.pull_request`. |
+| `hosts` | Schemes and hosts this type claims, such as `https://tracker.example`. |
+| `urlPatterns` | Regular expressions (JavaScript, Unicode mode) for URLs this type accepts. Each must start with `^`, then one of `hosts`, then `/`. A match routes `watch.add` to `canonicalize`. |
+| `units` | Read units with unique names; each unit's category must be listed in `categories`. |
+| `categories` | Every category the plugin may emit; a read with other categories is rejected. Subscriptions filter by these. |
+| `defaults` | Default and minimum cadence in seconds (at least 10), and terminal states that end collection. A subscription can pass `policy.until: []` to keep reading after a terminal state. |
+| `readDeadlineS` | Read deadline for this type, 10–120 seconds; 30 by default. |
+| `projectionVersion` | Positive integer; increase it when the projection format changes (see [Upgrades](#upgrades)). |
+| `urgency` | Default urgency per category: `immediate`, `batched`, `low` or `passive`. Subscriptions can override it; unlisted categories are `batched`. |
+| `evidence` | Optional. The [evidence kind](evidence-kinds.md) and version the type produces, and an optional extension: a namespaced `type` (such as `sample.record`), an integer `version` and a JSON Schema file in the plugin directory. |
+
+Extension schemas may use these keywords only, so the daemon enforces every
+constraint they state: `type`, `enum`, `const`, `properties`, `required`,
+`additionalProperties`, `items`, `prefixItems`, `anyOf`, `oneOf`, `allOf`,
+`not`, numeric and length bounds, `pattern`, `uniqueItems`, local
+`$ref: "#/$defs/…"` and annotations (`title`, `description`, `$comment`,
+`examples`, `default`).
+
+## Process and transport
+
+- The daemon starts a plugin on demand, when a watch of one of its types needs
+  canonicalization, an account or a read. It runs the command in the installed
+  plugin directory with a minimal environment: `PATH`, `HOME`, locale (`LANG`,
+  `LC_ALL`, `LC_CTYPE`), `TZ`, the temporary directory variables,
+  `SSW_PLUGIN_STATE_DIR` and `SSW_PLUGIN_MODE=daemon`. Nothing else is
+  inherited, not even tokens the daemon uses for built-in sources.
+- `SSW_PLUGIN_STATE_DIR` is a private (mode 0700) writable directory,
+  `<state>/plugin-state/<name>/`, kept across upgrades. Installed plugin files
+  are immutable; keep all mutable data in the state directory.
+- Messages are JSON-RPC 2.0, one JSON object per line on stdin/stdout, UTF-8,
+  at most 1 MiB per line. stdout carries only protocol messages; write
+  diagnostics to stderr, which goes to `<state>/plugins/<name>.log`, or send
+  `log`.
+- Request IDs are strings. Replies may arrive in any order; the daemon matches
+  them by `id`. The plugin may process up to `concurrency` requests at once.
+- The plugin cannot call daemon methods: a request from the plugin is answered
+  with `-32601`. It sends only the notifications below.
+- When stdin closes, the plugin finishes or abandons in-flight requests promptly
+  and exits.
+
+### Lifecycle
+
+The daemon owns every plugin process. The user decides which plugins are
+installed and enabled; the daemon decides when they run.
+
+| Phase | Behavior |
+| --- | --- |
+| Start | On demand. Files are checked against their hashes first; a mismatch disables the plugin. `initialize` must answer within 10 seconds with the manifest's name, version and types, or the plugin is disabled. |
+| Running | Each request has a deadline. At the deadline the caller gets a timeout, the daemon sends `cancel` and fences the request ID: a later reply is ignored, but the request keeps its concurrency slot until the plugin answers it or the process ends. A cancelled request not answered within 5 seconds restarts the process; every outstanding request fails with reason `timeout` and is retried on its next cadence. Each process start has a new generation; replies of an earlier generation are discarded. |
+| Crash | Restart after a backoff that starts at one second and doubles to one minute. Five crashes within ten minutes disable the plugin; its watches show the gap and `ssw doctor` reports why. Fix the cause, then `ssw plugin enable <name>`. |
+| Idle | Stop after five minutes without requests; start again on the next one. |
+| Upgrade | See [Upgrades](#upgrades). |
+| Daemon exit | `shutdown`, then stdin is closed, and the process group is killed after a grace period of three seconds. A plugin never outlives the daemon. |
+
+The interactive instance started by `ssw plugin run` is the only plugin
+process the daemon does not start; it exits when its command finishes.
+
+### Upgrades
+
+`ssw plugin install` of a newer copy stops sending new requests to the old
+process, lets in-flight reads finish within their deadlines, stops it and
+starts the new version. Checkpoints, known items and pending events are kept,
+and reads continue normally, so changes made during the upgrade are reported.
+
+If `projectionVersion` changed, the first reads re-baseline the stored items:
+an item that reports the same provider `version` before and after is recorded
+in the new format without an event. Items with a changed `version` produce
+events as usual; items without a `version` produce events marked
+`reason: "plugin-upgrade"` in their summary, so consumers can recognize them.
+A unit stays in re-baseline mode until a `full` read of it.
+
+## Requests from the daemon
+
+All timestamps are epoch milliseconds. `deadline` is absolute; a reply after
+it is discarded.
+
+### `initialize`
+
+[Parameters](../schemas/plugin/v1/messages/initialize.params.schema.json) `{protocol, daemonVersion, limits: {maxMessageBytes, maxItems, maxProjectionBytes}}`,
+[result](../schemas/plugin/v1/messages/initialize.result.schema.json) `{name, version, sources, concurrency?}`.
+Sent once after start. `sources` lists the manifest's types; `concurrency` may
+lower the manifest's value. Current limits: 1 MiB per message, 5000 items per
+read, 64 KiB per projection.
+
+### `canonicalize`
+
+`{type, url, deadline}` → `{key, locator, url}`. Parse the URL strictly. `key`
+is the stable identity: the same resource always has the same key, and
+canonicalizing the returned `url` returns the same key. `locator` is any JSON
+the plugin needs to read the source later. `url` is the canonical browser URL.
+If the key needs provider data, such as an immutable ID behind a renamable
+name, make one bounded read with the account `resolveAccount` would use; fail
+on a timeout rather than return a provisional key. Throw `-32602` for URLs the
+type does not accept. Canonicalization and account resolution have 25
+seconds.
+
+### `resolveAccount`
+
+`{type, locator}` → `{account, budgetKey}`. `account` is the identity used to
+read the source, such as `user@instance`. `budgetKey` groups accounts that
+share provider limits, such as one sign-in used for two services: a budget and
+a rate limit apply to every source with the same key. Throw `-32010` when no
+account is signed in; the watch is refused with the sign-in command.
+
+### `read`
+
+[Parameters](../schemas/plugin/v1/messages/read.params.schema.json) `{requestId, type, key, locator, account, dueUnits, categories, items, checkpoints, cache, final, structured, snapshotRequired, startedAt, cadenceS, now, deadline, callAllowance?}`,
+result [`ReadResult`](../schemas/plugin/v1/defs.schema.json).
+
+| Input | Meaning |
+| --- | --- |
+| `requestId` | Equal to the request's JSON-RPC `id`; `cancel` names it. |
+| `dueUnits` | Units to read now; read exactly these. On a final read every unit is due. |
+| `callAllowance` | Provider calls this read may make, present when the manifest declares a `budget`. The daemon reserved them against the budget key before sending the request, so concurrent reads cannot spend the same quota. When the allowance runs out, stop and return `partial` for the remaining units. Report `calls`: unused calls are released; a read that fails without a reply keeps its whole reservation for the hour. |
+| `categories` | Categories at least one subscription wants; the plugin may skip work for others. |
+| `items` | Known items of the due units: `{key, unit, version?, fingerprint}`, so the plugin can deduplicate and resume after a restart. Projections are not sent. |
+| `checkpoints` | Per previously read unit: `{coverage, cursor?, lastFullAt?}`. Use `cursor` for `delta` units and `lastFullAt` to schedule full reconciles. |
+| `cache` | String map the plugin returned last time, such as ETags, last `updated` values or a scan position. The returned map replaces it entirely. |
+| `final` | The source reached a terminal state; this is the last read, and every unit is due. |
+| `structured` | At least one structured subscription exists; return evidence. |
+| `snapshotRequired` | A structured subscription has no snapshot yet, such as a new watch joining a source that is already read, or a resumed one. Every unit is due; return complete evidence and do not answer from a cache shortcut. |
+| `startedAt` | Creation time of the earliest active subscription, for sources that look back in time. |
+| `cadenceS` | Current polling interval, to size windows and budgets. |
+
+A `ReadResult` holds `units` (one `UnitResult` per due unit) and `cache`, and
+optionally `nextDueS`, `status`, `evidence`, `terminal`, `calls`, `rateLimit`
+and `error`:
+
+```json
+{
+  "units": {
+    "fields": { "outcome": "full", "items": [{ "key": "state", "category": "state", "projection": { "state": "open" },
+                "transitionFields": ["state"], "summary": { "what": "state", "detail": "open" } }] },
+    "notes": { "outcome": "delta", "items": [], "cursor": "1764496692000" }
+  },
+  "cache": { "fields.updated": "1764496692000" },
+  "calls": 2
+}
+```
+
+| Unit outcome | Use when | Effect |
+| --- | --- | --- |
+| `unchanged` | A cheap check (cache, ETag, `updated`) proved nothing changed | Known items kept; the unit counts as completely read |
+| `full` | Every item of the unit was read. Optional `scope` names what "every" covers, such as a time window; only items whose keys start with the scope are judged missing | Compared with the previous read; missing items count toward removal |
+| `delta` | Only items changed since `cursor` were read, and the new `cursor` covers everything up to it | Changed items compared; the cursor advances |
+| `partial` | Anything less than proven complete: truncation, page budget, count mismatch, unknown shape | Seen items compared; nothing removed; a `cursor` sets a first watermark only and never advances an existing one |
+| `failed` | The unit could not be read; `error` is required | No observations; the coverage gap is shown |
+
+**Scan chunks.** A snapshot unit too large for one read can be read in chunks.
+Each chunk is a `partial` result with `scan: {generation}`, a plugin-chosen ID
+for one pass over the unit; keep the generation and position in `cache`. The
+daemon accumulates the items of a generation. The chunk that reaches the end
+adds `scan: {generation, complete: true}`; the daemon then treats the union of
+the generation's chunks as one `full` read, so removals are judged against the
+whole unit. A chunk with a new generation discards an unfinished one. If the
+daemon restarted during a pass, it cannot prove it saw every chunk, so that
+pass ends as `partial`; the next pass completes normally. Each chunk must
+still fit the message limit.
+
+[`ObservedItem`](../schemas/plugin/v1/defs.schema.json):
+
+| Field | Rule |
+| --- | --- |
+| `key` | Stable provider ID within the source, such as a comment ID. Never a list position. Unique within a read. |
+| `category` | One of the manifest's categories. |
+| `version` | Provider version (update time, revision, SHA), if any. |
+| `projection` | Normalized state compared across reads, at most 64 KiB. Exclude volatile fields (counters, relative times, signed URLs). Keep unknown content instead of dropping it. |
+| `transitionFields` | Projection fields whose change is a state transition, such as `status`. |
+| `actor` | Who caused the change, from provider-attributed data only. Changes made with the watching account are usually batched. |
+| `occurredAt` | When the change happened, if known. |
+| `summary` | Bounded strings or numbers that render the change, such as `what`, `detail`, `quote`, `actor` and `url`. |
+
+Other result fields:
+
+- `nextDueS` asks for a unit to be read sooner or later, within the cadence
+  limits.
+- `status` is the source's display status: `state` (a stable machine value),
+  `label`, optional `summary`, `turn` (`session`, `others` or `none`), optional
+  `urgency`, `tone` and `icon`. A new state replaces the shown one after two
+  complete reads agree; the daemon keeps it until the plugin returns another.
+- `evidence` is the typed snapshot; see [Structured evidence](#structured-evidence).
+- `terminal` names a reached terminal state; it must be listed in
+  `defaults.until`, otherwise it is ignored.
+- `calls` is the number of provider calls the read made.
+- `rateLimit` reports provider quota when known.
+- `error` describes a failure with `kind` `auth`, `not-found`, `rate-limit`,
+  `network` or `server`. `auth` marks the account sign-in required;
+  `rate-limit` with `retryAfterS` defers every source with the same budget key.
+
+The daemon validates the result before using it. A result that fails the
+schema, names a unit that was not due, uses an undeclared category or exceeds
+the item or projection limits is a failed read of every due unit, with the
+schema path in the plugin log.
+
+### `cancel` (notification)
+
+`{requestId}`. Answer the request promptly: with its result if it already
+finished, otherwise with error `-32800`. Until it is answered it still counts
+against `concurrency`; the daemon ignores the answer.
+
+### `accounts.reload` (notification)
+
+`{}`. Credentials changed after an interactive sign-in; reload them and report
+`account.state`.
+
+### `shutdown`
+
+`{}` → `{}`. Finish or abandon in-flight work, then exit. The daemon closes
+stdin and kills the process group after a grace period.
+
+## Notifications from the plugin
+
+- **`account.state`** `{account, state: "ready" | "sign-in-required", message?}`.
+  Report credential changes, such as an expired refresh token. While an
+  account needs sign-in, the daemon sends no reads for it: its watches show the
+  gap in `watch.list`, the panel and structured coverage, and record no
+  observations. They resume when the account reports `ready` or after
+  `ssw plugin run` exits successfully.
+- **`log`** `{level: "debug" | "info" | "warn" | "error", message}`. Written to
+  the plugin log. Never include credentials or source content.
+
+## Errors
+
+| Code | Meaning | Daemon behavior |
+| --- | --- | --- |
+| `-32602` | Invalid parameters, such as an unsupported URL | Enrollment is refused with the message |
+| `-32601` | Unknown method | |
+| `-32010` | Sign-in required for the account | The account needs sign-in; see `account.state` |
+| `-32011` | Source not found or no longer accessible | Failed read of kind `not-found` |
+| `-32012` | Rate limited; `data.retryAfterS` when known | Every source with the budget key is deferred |
+| `-32800` | Request cancelled, the reply to `cancel` | Treated as a timeout |
+| Other | Failed request | Retried on the next cadence with backoff |
+
+A thrown error from `read` is a `failed` read of every due unit. Prefer
+returning a `ReadResult` with per-unit outcomes, so one failing unit does not
+hide the others.
+
+## Structured evidence
+
+Structured watches deliver typed snapshots to code, not text to a model. A
+source type that declares `evidence` in its manifest produces snapshots of
+that [kind](evidence-kinds.md).
+
+- **When to return it.** When `structured` is true, return a snapshot on
+  every read that covers its fields, for `full`, `delta` and `partial` outcomes
+  alike; mark fields the read did not verify as `unknown`. When the read failed,
+  return a snapshot whose fields are `unavailable` with the reason. Omit
+  `evidence` only when nothing it describes was read, such as an `unchanged`
+  result: the daemon then keeps the previous revision. A missing snapshot is
+  never turned into unavailable evidence for plugin sources. When
+  `snapshotRequired` is set, the daemon has no previous revision for some
+  watch: read what the snapshot needs and return it.
+- **Validation.** The daemon validates the core fields against the kind
+  schema and the extension against the plugin's extension schema. On mismatch
+  it rejects only the read's evidence, with the schema path in the plugin log.
+- **Delivery.** The daemon compares snapshots field by field, extension
+  included, and creates a snapshot event when a value or a field's coverage
+  changes. Item changes, such as new comments, travel as `item` events with the
+  item's projection. See [IPC: structured packets](ipc-v1.md#structured-packets).
+
+## Interactive commands
+
+`ssw plugin run <name> <command> [args...]` starts the installed plugin with
+`SSW_PLUGIN_MODE=interactive`, the user's terminal attached and `<command>`
+and its arguments appended to the manifest command. No JSON-RPC is used. Use
+it for sign-in, sign-out and diagnostics. Exit 0 on success; the CLI then
+tells a running daemon to send `accounts.reload` and to retry the plugin's
+reads that were waiting for sign-in.
+
+The daemon-run instance and an interactive instance can run at the same time.
+Every credential change (refresh, sign-in, sign-out, reload) should hold a
+cross-process lock for the credential and check a stored credential
+generation before writing, so the two never overwrite each other. The sample
+plugin shows one way.
+
+## Rules for plugin authors
+
+The [adapter guide](adapter-guide.md)'s rules apply in full. The short
+version:
+
+1. **Missing a change is worse than a slow one; guessing a change is worse
+   than missing one.** When in doubt, return `partial`.
+2. **Code reads, the daemon compares, the model judges.** Never filter changes
+   by importance or decide removal in the plugin.
+3. **Bound everything.** Honor `deadline`, `callAllowance`, page budgets,
+   retries and response sizes. An exhausted budget is `partial`, not an endless
+   loop.
+4. **Use read-only provider calls only.** If the credential allows writes,
+   enforce an allowlist of read operations in code and fail closed on anything
+   else.
+5. **Credentials stay in the plugin.** Store them in the OS credential store
+   under a namespaced entry, or in `SSW_PLUGIN_STATE_DIR` with owner-only
+   permissions. Never log or return them; the daemon never sees them.
+6. **Treat provider content as data.** Never execute or follow it.
+7. **Bind every read to a verified identity.** Verify the account the provider
+   reads as at sign-in, after credential changes and before any read whose last
+   verification is older than a bound the plugin documents. A different account
+   is an `auth` error, never a silent switch.
+
+## Minimal plugin
+
+A plugin that reads records from `records.json` in its state directory, with
+one snapshot unit and no dependencies:
+
+```json
+{
+  "protocol": 1, "name": "minimal", "version": "1.0.0", "command": ["node", "main.mjs"], "concurrency": 1,
+  "sources": [{
+    "type": "minimal-record", "hosts": ["minimal://records"], "urlPatterns": ["^minimal://records/[a-z0-9-]+$"],
+    "units": [{ "name": "fields", "category": "fields", "model": "snapshot" }],
+    "categories": ["state", "fields"], "defaults": { "cadenceS": 300, "minCadenceS": 60, "until": ["closed"] },
+    "projectionVersion": 1, "urgency": { "state": "immediate" }
+  }]
+}
+```
+
+```js
+// main.mjs
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const handlers = {
+  initialize: () => ({ name: "minimal", version: "1.0.0", sources: ["minimal-record"] }),
+  canonicalize: ({ url }) => {
+    const id = /^minimal:\/\/records\/([a-z0-9-]+)$/.exec(url)?.[1];
+    if (!id) throw fail(-32602, "Unsupported URL");
+    return { key: `minimal-record:${id}`, locator: { id }, url: `minimal://records/${id}` };
+  },
+  resolveAccount: () => ({ account: "local", budgetKey: "local" }),
+  read: async ({ locator }) => {
+    let records;
+    try {
+      records = JSON.parse(await readFile(join(process.env.SSW_PLUGIN_STATE_DIR, "records.json"), "utf8"));
+    } catch {
+      return { units: { fields: { outcome: "failed", error: "records.json is unreadable" } }, cache: {} };
+    }
+    const record = records[locator.id];
+    if (!record) throw fail(-32011, "Record not found");
+    const items = [
+      { key: "state", category: "state", projection: { state: record.state }, transitionFields: ["state"],
+        summary: { what: "state", detail: record.state } },
+      { key: "title", category: "fields", projection: { title: record.title }, summary: { what: "title", detail: record.title } },
+    ];
+    return { units: { fields: { outcome: "full", items } }, cache: {}, ...(record.state === "closed" ? { terminal: "closed" } : {}) };
+  },
+  shutdown: () => {
+    setImmediate(() => process.exit(0));
+    return {};
+  },
+};
+
+const pending = new Set();
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return; // cancel and accounts.reload: nothing to do here
+  const work = (async () => {
+    try {
+      const handler = handlers[message.method];
+      if (!handler) throw fail(-32601, "Method not found");
+      send({ id: message.id, result: await handler(message.params ?? {}) });
+    } catch (error) {
+      send({ id: message.id, error: { code: error.code ?? -32000, message: error.message } });
+    }
+  })();
+  pending.add(work);
+  work.finally(() => pending.delete(work));
+}).on("close", async () => {
+  await Promise.allSettled([...pending]);
+  process.exit(0);
+});
+```
+
+Edit `records.json` in the state directory to produce a change. The
+[sample plugin](../examples/plugin-sample/) adds cancellation, cache
+shortcuts, cursor-based `delta` reads, `partial` results under a call budget,
+typed evidence with an extension, sign-in with a credential lock and
+interactive commands.
+
+## Building a plugin
+
+1. Read this reference, the adapter guide, the sample plugin and the schemas
+   in `schemas/plugin/v1/`. Generate types from the schemas if your language
+   supports it.
+2. Map the provider: for each resource, list the read calls, how errors,
+   truncation and paging appear, and which fields are volatile.
+3. Write `plugin.json`: types, hosts, URL patterns, units, categories, defaults
+   and urgency.
+4. Implement `canonicalize` and `resolveAccount` first, then `read` for one
+   unit with `full` outcomes only.
+5. Add `partial` handling for every truncation, page-budget and count-mismatch
+   case, then `delta` units and `cache` shortcuts.
+6. Add credentials and an interactive sign-in command if the provider needs
+   one.
+7. Test with recorded provider responses, including errors, truncation, empty
+   and malformed pages, and identity changes. Never record real credentials or
+   private content.
+8. Run `ssw plugin check <dir> --url <test resource>` until it passes. Then
+   install the plugin in an isolated `SSW_STATE_DIR` and watch a test resource
+   before installing it for real.
+
+## Versioning
+
+Additive optional fields keep the protocol version. Anything else, such as a
+new required field, a changed meaning or a removed method, increases it. A
+watcher release that introduces a protocol version keeps supporting the
+previous one for at least one release cycle and publishes both schema sets.
+Evidence kinds version independently; see
+[Evidence kinds](evidence-kinds.md#versioning).

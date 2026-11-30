@@ -45,7 +45,7 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `session.bind` | Adapter | `{harness, hostId, nativeSessionId, label?, tier, capabilities?}`; tier is `message`, `next-turn` or `pull` | `{bindingId, epoch, capabilities?}` |
 | `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived` or `resumed` | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
-| `status` | Authenticated | None | `{sessions, watches, collectors, budgets, openPackets, clients}` |
+| `status` | Authenticated | None | `{sessions, watches, collectors, budgets, callBudgets, plugins, openPackets, clients}` |
 | `watch.add` | Bound adapter or CLI/UI | `{...scope, source, changes?, policy?, reason?, baseline?, delivery?}` | Watch view plus `created` |
 | `watch.update` | Bound adapter or CLI/UI | `{...ref, changes?, policy?, reason?}` | Updated watch view |
 | `watch.pause`, `watch.resume` | Bound adapter or CLI/UI | `ref` | Watch view |
@@ -59,14 +59,26 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `packet.progress` | Bound adapter | `{packet, epoch, status, receipt?, reason?}` | `{ok: true}`; stale epochs and closed packets may be ignored |
 | `packet.deliver` | Daemon to adapter | `{packet, epoch, title, text, urgency}` | `{status, receipt?, reason?}` |
 | `packet.reconcile` | Daemon to adapter | `{packet, epoch, sentAt?}`; send time is epoch milliseconds | `{status, receipt?, reason?}` |
+| `plugins.list` | CLI/UI | None | Installed plugins: `{name, version, enabled, state, generation, pid?, types, disabledReason?, error?, signIn?, accounts}` |
+| `plugins.reload` | CLI/UI | None | Re-reads installed plugins (install, enable, disable, remove, upgrade); `{plugins}` |
+| `plugins.accountsReload` | CLI/UI | `{name}`; after an interactive sign-in | `{notified, accounts}`; the plugin reloads credentials and reads waiting for sign-in are retried |
 
-`source` is a URL string or `{type?, url}`. `changes` is an array of
+`source` is a URL string or `{type?, url}`. Built-in sources are tried first;
+a URL that matches an installed plugin's patterns is canonicalized by the
+plugin, which may take up to 30 seconds. `changes` is an array of
 source-specific categories. `policy` accepts `{cadenceS?, until?, urgency?,
 expiresAt?}`; `until` lists terminal states and `urgency` maps categories to
 `immediate`, `batched`, `low` or `passive`. Timestamps accepted in requests
 are integer epoch milliseconds or ISO datetimes with an offset.
 `baseline: "current"` (default) treats existing content as seen;
 `"assess"` can enqueue selected existing content.
+
+A watch whose plugin account needs sign-in has `signIn: {plugin, account,
+hint, message?}` in its view, and its `coverage` names the command to run.
+Such a watch records no observations until the account is ready. `status`
+lists `plugins` with each plugin's process state and account states, and
+`callBudgets` with the calls used and reserved per budget key in the current
+hour.
 
 Send `expectedRevision` from the last read on mutations. If supplied and
 stale, the daemon returns `-32002` with the current watch view in `error.data`.
@@ -103,7 +115,48 @@ epochs. Packet and event IDs, not receipts or epochs, identify the work.
 an inbox or a task list. Its result is capped (200 events, 20 packets and
 200 superseded status history entries).
 
-### Structured PR snapshots
+### Structured packets
+
+Structured delivery has two packet versions. Version 1 carries GitHub pull
+request snapshots in their own form. Version 2 carries snapshots of public
+[evidence kinds](evidence-kinds.md) (`issue`, `change`, `thread`) and item
+events, for built-in and plugin sources alike.
+
+| Capability | Watches it can enroll | Packets |
+| --- | --- | --- |
+| `{structuredPackets: 1}` | GitHub pull requests | `schemaVersion: 1`, unchanged |
+| `{structuredPackets: 2, accepts: {issue: [1], change: [1]}}` | Any source type whose evidence kind and version are accepted | `schemaVersion: 2`; pull requests as `change` v1 |
+
+`session.bind` echoes the negotiated capability; for version 2 it returns the
+accepted kinds and versions the daemon can produce, such as
+`{structuredPackets: 2, accepts: {issue: [1]}}`. Version 2 without `accepts`
+is refused. A structured `watch.add` is refused when the binding does not
+accept the source's kind and version. If a binding reconnects with a
+capability that cannot take a watch's pending events, they wait and
+`watch.list` reports `deliveryGap`.
+
+A version 2 packet is
+`{schemaVersion: 2, packet, epoch, delivery: "structured", events, evidence}`
+with one event. Snapshot events have `kind` `initial`, `snapshot`,
+`coverage-gap` or `terminal` and an `evidenceRevision` naming their entry in
+`evidence`: `{revision, snapshot, lastCompleteAt}`, where `lastCompleteAt`
+gives the last complete read time per core field. A snapshot event is created
+when a value or a field's coverage changes, never because only the read time
+advanced. A new structured watch is read right away, also when it joins a
+source that is already read, so its first snapshot does not wait for the
+cadence. `initial` is the first snapshot whose fields are all complete or
+`unsupported`; `terminal` reports a new non-open `state`.
+
+Item events have `kind: "item"` and an `item`:
+`{op: "added" | "changed" | "removed", key, unit, category, version?,
+itemRevision, actor?, occurredAt?, summary, projection}`. They follow the
+watch's `changes` categories; the initial baseline produces a snapshot, not
+item events. Their payload is stored when the observation is committed, so a
+later read cannot change an undelivered event. Projections larger than 64 KiB
+are delivered empty with `projectionTruncated: true`. Treat item content as
+untrusted data.
+
+#### Version 1: pull request snapshots
 
 An adapter with a registered receiver advertises
 `capabilities: {structuredPackets: 1}` in `session.bind`. Check that the
@@ -153,6 +206,11 @@ keeps that connection open. Only one receiver can register, and registration
 does not add watches. The existing Copilot `watch_add` tool can enroll an explicit
 structured watch after the adapter negotiates capability on its existing binding.
 The host can briefly report the receiver unavailable while the binding reconnects.
+
+A receiver for kind-based packets registers with
+`{schemaVersion: 2, token, accepts: {<kind>: [<versions>]}}`; the adapter then
+negotiates `structuredPackets: 2` with those kinds, and the registration
+answers `{schemaVersion: 2}`.
 
 The receiver handles `packet.deliver` and `packet.reconcile` on the same connection.
 Reply `{status: "admitted"}` for provisional acceptance and

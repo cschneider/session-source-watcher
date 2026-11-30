@@ -37,17 +37,24 @@ src/
 │   ├── source.ts          source adapter contract
 │   ├── diff.ts            read results to observations
 │   ├── render.ts          sanitized, deterministic packet text
+│   ├── evidenceKinds.ts   public evidence kinds (issue, change, thread)
+│   ├── jsonSchema.ts      validator for plugin extension schemas
 │   ├── ids.ts, clock.ts   ULIDs and a fake clock for tests
 ├── store/             SQLite schema, migrations and transactions
 ├── protocol/          paths, handshake, JSON-RPC connection, method schemas, client
 ├── daemon/            application layer, collector, delivery, IPC server, retention
-├── sources/github/    GitHub API client and pull-request source
-├── cli/               `ssw` command
+├── sources/github/    GitHub API client, pull-request and issue sources
+├── plugin/            source plugin protocol, installation, process host, adapter, conformance
+├── cli/               `ssw` command, including `ssw plugin`
 └── adapters/copilot/  Copilot extension: tools, tracker, write extraction, canvas
 ```
 
 Dependency rules: `core` imports nothing outside itself. `sources` import
 `core` only. `adapters` import `protocol` only and never `store` or `daemon`.
+`plugin` imports `core` and `protocol`; it runs plugin processes but never
+performs provider I/O itself. `schemas/` holds the JSON Schemas and the
+OpenRPC document generated from `plugin/protocol.ts` and
+`core/evidenceKinds.ts` by `npm run schemas`.
 
 | Concern | Choice | Reason |
 | --- | --- | --- |
@@ -171,18 +178,19 @@ newer than the running watcher is refused.
 | Table | Holds |
 | --- | --- |
 | `bindings` | One row per harness session: harness, host, native session ID, tier, status, connection epoch |
-| `collection_groups` | One row per source and account: state (`active`, `final-sweep`, `completed`), terminal state, cadence, lease, health, ETags |
-| `subscriptions` | A session's watch: changes, policy, origin, reason, baseline mode, state, generation, revision, expiry |
+| `collection_groups` | One row per source and account: state (`active`, `final-sweep`, `completed`), terminal state, cadence, lease, health, ETags, budget key |
+| `subscriptions` | A session's watch: changes, policy, origin, reason, baseline mode, state, generation, revision, expiry, delivery mode and structured packet version |
 | `tombstones` | Removed watches per session and source, with who removed them |
-| `checkpoints` | One row per read unit: coverage, delta cursor, last full read, open gap, next due time |
-| `items` | Latest known state of every item: unit, revision, fingerprint, projection, summary |
-| `observations` | One row per detected change, with the summary before and after |
+| `checkpoints` | One row per read unit: coverage, delta cursor, last full read, open gap, next due time, projection version |
+| `items` | Latest known state of every item: unit, revision, fingerprint, provider version, projection, summary |
+| `observations` | One row per detected change, with the summary before and after, and the immutable evidence or item payload of structured events |
 | `expected_writes` | Legacy table; not written |
 | `events` | A change for one subscription: urgency, state, packet, deferral |
 | `packets` | Messages to sessions: state, close reason, attempts, epoch, receipt, timestamps |
 | `assessments` | History of acknowledgements and resolutions |
 | `audit` | Who added, changed or removed which watch |
 | `budgets` | Provider rate limits per account |
+| `plugin_accounts` | Sign-in state of accounts that plugins read with |
 
 Key invariants enforced by the schema:
 
@@ -220,12 +228,19 @@ interface SourceAdapter<L = unknown> {
   categories: readonly string[];                 // "reviews", "comments", ...
   units: readonly ReadUnit[];                    // independently scheduled reads
   defaults: { cadenceS: number; minCadenceS: number; until: string[] };
+  readDeadlineS?: number;                        // 30 when omitted
+  budget?: { callsPerHour: number; callsPerRead?: number }; // provider calls per budget key
+  hosts?: string[];                              // claimed hosts, such as "https://github.com"
+  evidenceKind?: { kind: string; kindVersion: number };     // for structured watches
+  projectionVersion?: number;                    // re-baseline items when the format changes
+  plugin?: string;                               // set for plugin-provided types
+  matches?(url: string): boolean;                // cheap URL check before canonicalize
 
-  /** Validate and canonicalize a locator, or reject it. */
-  canonicalize(input: unknown): { key: string; locator: L };
+  /** Validate and canonicalize a locator, or reject it; may run in another process. */
+  canonicalize(input: unknown, signal?: AbortSignal): Canonical<L> | Promise<Canonical<L>>;
 
-  /** Account that will be used to read, for collection-group sharing. */
-  resolveAccount(locator: L): Promise<string>;
+  /** Account used to read, and the budget key it shares provider limits under. */
+  resolveAccount(locator: L, signal?: AbortSignal): Promise<string | { account: string; budgetKey: string }>;
 
   /** One bounded read of the due units. Never throws for provider errors. */
   read(input: ReadInput<L>): Promise<ReadResult>;
@@ -252,22 +267,31 @@ interface ReadUnit {
 }
 
 interface ReadInput<L> {
+  key: string;                                   // canonical source key
   locator: L;
   dueUnits: readonly string[];
-  items: ReadonlyMap<string, KnownItem>;         // from the items table
+  categories: readonly string[];                 // wanted by at least one subscription
+  items: ReadonlyMap<string, KnownItem>;         // from the items table, with provider versions
   checkpoints: ReadonlyMap<string, Checkpoint>;
-  cache: Record<string, string>;                 // ETags
+  cache: Record<string, string>;                 // ETags, cursors, scan positions
   final: boolean;                                // final sweep after a terminal state
+  structured?: boolean;                          // a structured subscription wants evidence
+  snapshotRequired?: boolean;                    // one has no snapshot yet: all units due, no shortcuts
+  startedAt?: number;                            // earliest active subscription
   signal: AbortSignal;                           // deadline
-  budget: RequestBudget;
+  deadline?: number;                             // the same deadline, epoch ms
+  callAllowance?: number;                        // reserved provider calls, with a budget
 }
 
 interface ReadResult {
   units: Record<string, UnitResult>;
   cache: Record<string, string>;
+  evidence?: PullRequestEvidence | KindSnapshot; // structured watches only
   terminal?: string;                             // "merged" | "closed" | ...
-  hints?: { changedUnits: string[] };            // e.g. updated_at moved
-  rateLimit?: { remaining: number; resetAt: number };
+  nextDueS?: Record<string, number>;
+  status?: SourceStatus;                         // used when the adapter has no status function
+  calls?: number;                                // provider calls made, for call accounting
+  rateLimit?: { remaining: number; limit: number; resetAt: number };
   error?: { kind: "auth" | "not-found" | "rate-limit" | "network" | "server"; retryAfterS?: number };
 }
 
@@ -325,6 +349,38 @@ its source, such as a merged pull request, stays in the session's list as
 `completed` with its final status.
 Sources whose delta endpoints cannot report deletions schedule a periodic
 `full` read of the same unit.
+
+### Built-in and plugin sources
+
+Built-in sources (`sources/github/`) implement `SourceAdapter` directly in the
+daemon. Every other source type comes from an installed plugin:
+`plugin/adapter.ts` implements the same interface by sending
+`canonicalize`, `resolveAccount` and `read` to the plugin's process through
+`plugin/host.ts`. The [plugin protocol](../plugin-api.md) is the boundary: it
+is versioned on its own and validated in both directions, so the daemon's
+internal interface can change without breaking plugins. Scheduling, diffing,
+coverage, status confirmation and delivery are the same for both.
+
+`SourceRegistry.resolve` tries built-in sources first; a plugin source is
+asked only when one of its anchored URL patterns matches. Enrollment awaits
+canonicalization and account resolution with a 30-second deadline.
+
+The plugin adapter adds what crosses the process boundary:
+
+- Results are checked against the manifest: only due units, declared
+  categories, the item and projection limits, terminal states from
+  `defaults.until`, and evidence of the declared kind and extension. A
+  violation fails the read; mismatching evidence alone is dropped.
+- Scan chunks of a snapshot unit are accumulated per pass and become one
+  `full` result when the pass completes, unless the daemon restarted during
+  the pass.
+- Sign-in errors mark the account `sign-in-required` in `plugin_accounts`;
+  until it is ready, reads of that account return failed units without
+  calling the plugin, and structured watches get unavailable evidence with
+  reason `sign-in-required`.
+- After an upgrade that changes `projectionVersion`, a unit's items are
+  re-baselined: an unchanged provider version produces no observation, and a
+  versionless item's observation is marked `reason: "plugin-upgrade"`.
 
 ## GitHub pull-request source
 
@@ -449,7 +505,7 @@ flowchart TB
     Q -->|yes| L[Take lease:<br/>owner, now + 2 x deadline]
     L --> B{Budget allows?}
     B -->|no| S[Stretch cadence,<br/>record reduced freshness]
-    B -->|yes| R[Read with 30 s deadline]
+    B -->|yes| R[Read with the type's deadline,<br/>30 s by default]
     R --> C[One transaction:<br/>items, observations,<br/>checkpoints, events, next_run_at]
     C --> U[Release lease]
     S --> U
@@ -465,13 +521,22 @@ flowchart TB
 - **Units.** A tick reads only the group's due units, by each checkpoint's
   `next_due_at`. Groups in state `completed` are never scheduled.
 - **Concurrency.** At most four reads per provider account in parallel, one
-  read per collection group.
+  read per collection group. A plugin additionally accepts at most its
+  manifest's `concurrency`; further reads wait for a slot until their
+  deadline.
 - **Backoff.** On failure, `cadence x 2^failures`, capped at 30 minutes.
   `Retry-After` and rate-limit reset headers override it. Authentication
   failures set health `blocked` and stop the group until the user acts.
 - **Budgets.** Rate-limit headers update `budgets`. Below 20 percent of the
   limit, cadences double; below 5 percent, they quadruple. Final sweeps are
   exempt. A failure's retry time is preserved when a watch wakes.
+- **Call accounting.** A source type with a call budget reserves each read's
+  `callAllowance` against its group's budget key before the read is sent; a
+  read that cannot reserve any calls waits until the hourly window resets
+  without changing coverage. The reply's `calls` releases the unused part; a
+  read without a count keeps its reservation. A rate limit with a retry time
+  defers every group with the same budget key. Groups created before budget
+  keys use `<type>:<account>`.
 - **Sleep and restart.** Leases expire, so a sleeping or crashed daemon cannot
   hold a group. On startup, overdue groups run once in jittered order rather
   than all at once.
