@@ -243,6 +243,8 @@ async function load() {
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
       if (watch.pending) head.append(el("span", " " + watch.pending + " awaiting delivery", "badge"));
       if (gaps) head.append(el("span", gaps === 1 ? " Delivery gap" : " " + gaps + " delivery gaps", "badge attn"));
+      // A plugin account that needs sign-in: nothing is read until the user signs in.
+      if (watch.signIn) head.append(el("span", " Sign-in required", "badge attn"));
       const actions = el("span", undefined, "actions");
       if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
       if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
@@ -256,6 +258,7 @@ async function load() {
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
+      if (watch.signIn) row.append(el("div", "Sign in to " + watch.signIn.plugin + " as " + watch.signIn.account + ": " + watch.signIn.hint, "meta"));
       if (watch.delivery === "structured") {
         row.append(el("div", "Structured baseline: " + watch.structuredBaseline + (watch.deliveryGap ? " · " + watch.deliveryGap : ""), "meta"));
       }
