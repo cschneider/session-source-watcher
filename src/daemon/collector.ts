@@ -147,15 +147,6 @@ export class Collector {
       return;
     }
     const adapter = this.app.sources.get(group.source_type);
-    const budgetKey = Collector.budgetKey(group);
-    const deferred = this.budgets.deferredUntil(budgetKey, now);
-    if (deferred) return this.postpone(group, deferred);
-    let allowance: number | undefined;
-    if (adapter.budget) {
-      const reservation = this.budgets.reserve(budgetKey, adapter.budget, now);
-      if (!reservation.allowance) return this.postpone(group, reservation.resetAt);
-      allowance = reservation.allowance;
-    }
     const subscriptions = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
     const captured: Captured[] = subscriptions.map((s) => ({ id: s.id, generation: s.generation, activeUntil: s.active_until }));
     const categories = [...new Set(subscriptions.flatMap((s) => json<string[]>(s.changes_json, [])))];
@@ -166,11 +157,25 @@ export class Collector {
         { unit: row.unit, coverage: row.coverage as Checkpoint["coverage"], cursor: row.cursor ?? undefined, lastFullAt: row.last_full_at ?? undefined, nextDueAt: row.next_due_at },
       ]),
     );
-    // A structured watch without a snapshot needs every unit read, as on a final sweep.
+    // The final sweep and a structured watch without a snapshot read every unit.
     const snapshotRequired = subscriptions.some((subscription) => subscription.delivery === "structured" && subscription.evidence_fingerprint === null);
     const dueUnits = adapter.units
       .map((unit) => unit.name)
-      .filter((unit) => snapshotRequired || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+      .filter((unit) => group.state === "final-sweep" || snapshotRequired || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+    if (!dueUnits.length) {
+      // Woken before any unit is due: nothing to read, so wait for the earliest unit.
+      const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
+      return this.postpone(group, Math.max(now + 1000, next));
+    }
+    const budgetKey = Collector.budgetKey(group);
+    const deferred = this.budgets.deferredUntil(budgetKey, now);
+    if (deferred) return this.postpone(group, deferred);
+    let allowance: number | undefined;
+    if (adapter.budget) {
+      const reservation = this.budgets.reserve(budgetKey, adapter.budget, now);
+      if (!reservation.allowance) return this.postpone(group, reservation.resetAt);
+      allowance = reservation.allowance;
+    }
     const items = this.loadItems(group.id);
     let cadenceS = this.cadence(group, subscriptions, now);
     if (!group.source_type.startsWith("github.") && group.terminal && group.state === "active") cadenceS *= 10;
@@ -512,7 +517,8 @@ export class Collector {
         .map((r) => r.next_due_at);
       if (!result.error && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1000, Math.min(...dueTimes)));
       const after = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
-      if (after.state === "final-sweep") nextRun = now;
+      // The final sweep runs right away, but a failing one backs off like any read.
+      if (after.state === "final-sweep" && !result.error) nextRun = now;
       else if (!result.error && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
       this.store.run(
         `UPDATE collection_groups SET cache_json = ?, failures = ?, health = ?, last_error = ?, next_run_at = ?, lease_owner = NULL, lease_until = NULL

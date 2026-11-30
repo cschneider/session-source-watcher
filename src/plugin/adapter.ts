@@ -114,10 +114,13 @@ export class PluginSource implements SourceAdapter<unknown> {
     return error instanceof Error ? error.message : String(error);
   }
 
-  /** A read that did not reach the plugin or got no usable reply: every due unit failed, no observations. */
-  private failed(input: ReadInput<unknown>, error: NonNullable<ReadResult["error"]>, evidenceReason?: string): ReadResult {
+  /**
+   * A read that did not reach the plugin or got no usable reply: every due unit failed, no
+   * observations. `calls` is 0 when the plugin was never asked, so the reservation is released.
+   */
+  private failed(input: ReadInput<unknown>, error: NonNullable<ReadResult["error"]>, evidenceReason?: string, calls?: number): ReadResult {
     const units = Object.fromEntries(input.dueUnits.map((unit) => [unit, { outcome: "failed", error: error.message } as UnitResult]));
-    const result: ReadResult = { units, cache: input.cache, error };
+    const result: ReadResult = { units, cache: input.cache, error, ...(calls !== undefined ? { calls } : {}) };
     if (evidenceReason && input.structured && this.evidenceKind) {
       result.evidence = unavailableSnapshot(this.evidenceKind.kind, this.evidenceKind.kindVersion, input.now, evidenceReason);
     }
@@ -128,10 +131,10 @@ export class PluginSource implements SourceAdapter<unknown> {
     const gap = this.accounts.get(this.plugin, input.account);
     if (gap) {
       // Watches of an account that needs sign-in show the gap and record no observations.
-      return this.failed(input, { kind: "auth", message: `sign-in required: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required");
+      return this.failed(input, { kind: "auth", message: `sign-in required: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required", 0);
     }
     if (this.host.disabled !== undefined) {
-      return this.failed(input, { kind: "server", message: `plugin ${this.plugin} is disabled: ${this.host.disabled}` }, "plugin-disabled");
+      return this.failed(input, { kind: "server", message: `plugin ${this.plugin} is disabled: ${this.host.disabled}` }, "plugin-disabled", 0);
     }
     const due = new Set(input.dueUnits);
     const deadline = input.deadline ?? input.now + this.readDeadlineS * 1000;
@@ -211,7 +214,10 @@ export class PluginSource implements SourceAdapter<unknown> {
       return this.failed(input, { kind: "server", message });
     }
     if (error instanceof HostError) {
-      return this.failed(input, { kind: error.reason === "timeout" ? "network" : "server", message: error.reason === "timeout" ? "timeout" : error.message });
+      // Only a timed-out or crashed request may have spent provider calls.
+      const reached = error.reason === "timeout" || error.reason === "crashed" || error.reason === "protocol";
+      return this.failed(input, { kind: error.reason === "timeout" ? "network" : "server", message: error.reason === "timeout" ? "timeout" : error.message },
+        undefined, reached ? undefined : 0);
     }
     return this.failed(input, { kind: "server", message: error instanceof Error ? error.message : String(error) });
   }

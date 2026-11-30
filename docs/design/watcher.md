@@ -519,7 +519,11 @@ flowchart TB
   one active window makes the group check at the active interval. Other source
   cadences use jitter uniform in 0.9 to 1.1.
 - **Units.** A tick reads only the group's due units, by each checkpoint's
-  `next_due_at`. Groups in state `completed` are never scheduled.
+  `next_due_at`; the final sweep and a structured watch without a snapshot
+  read every unit. A group whose run time arrives with no unit due is not read
+  and waits for its earliest unit. Groups in state `completed` are never
+  scheduled. The final sweep runs right away after a terminal state, and backs
+  off like any read when it fails.
 - **Concurrency.** At most four reads per provider account in parallel, one
   read per collection group. A plugin additionally accepts at most its
   manifest's `concurrency`; further reads wait for a slot until their

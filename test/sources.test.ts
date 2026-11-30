@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { diffRead, type KnownItemState } from "../src/core/diff.js";
-import type { AccountRef, ReadInput, ReadResult } from "../src/core/source.js";
+import type { AccountRef, ReadInput, ReadResult, ReadUnit } from "../src/core/source.js";
 import { CallBudgets } from "../src/daemon/budget.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
 import type { WatchView } from "../src/protocol/methods.js";
@@ -88,6 +88,81 @@ describe("projection re-baseline", () => {
     }, known, new Set(), new Set(["notes"]));
     assert.deepEqual(diff.observations.map((o) => [o.itemKey, o.summary["reason"]]), [["b", "plugin-upgrade"], ["c", undefined]]);
     assert.equal(diff.items.find((item) => item.key === "a")?.revision, 1);
+  });
+});
+
+/** A source without an always-due state unit, as plugin sources are. */
+class UnitSource extends FakeSource {
+  override readonly type: string = "unit-record";
+  override readonly units: readonly ReadUnit[] = [
+    { name: "fields", category: "state", model: "snapshot" },
+    { name: "notes", category: "comments", model: "delta" },
+  ];
+  inputs: Array<ReadInput<{ name: string }>> = [];
+  failing = false;
+
+  override canonicalize(input: unknown) {
+    return { key: `unit-record:${String(input).slice(7)}`, locator: { name: String(input).slice(7) }, url: String(input) };
+  }
+
+  override async read(input: ReadInput<{ name: string }>): Promise<ReadResult> {
+    this.inputs.push(input);
+    if (this.failing) return { units: Object.fromEntries(input.dueUnits.map((unit) => [unit, { outcome: "failed", error: "down" }])), cache: {}, error: { kind: "network", message: "down" } };
+    return {
+      units: Object.fromEntries(input.dueUnits.map((unit) => [unit, { outcome: "full", items: [] }])),
+      cache: {},
+      nextDueS: { notes: 600 },
+      ...(this.terminal ? { terminal: this.terminal } : {}),
+    };
+  }
+}
+
+describe("collection of sources without a state unit", () => {
+  let h: Harness;
+  let adapter: FakeAdapter;
+  let source: UnitSource;
+
+  beforeEach(async () => {
+    source = new UnitSource();
+    h = await startHarness(undefined, [source]);
+    adapter = await FakeAdapter.connect(h.paths);
+  });
+
+  afterEach(async () => {
+    adapter.close();
+    await h.cleanup();
+  });
+
+  it("reads every unit on the final sweep, backs off when it fails, and skips groups with nothing due", async () => {
+    await adapter.request("watch.add", { source: "unit://one" });
+    await h.daemon.collect();
+    assert.deepEqual(source.inputs.at(-1)?.dueUnits, ["fields", "notes"]);
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    assert.deepEqual(source.inputs.at(-1)?.dueUnits, ["fields"], "notes are due later");
+
+    // Woken early, with no unit due: no read.
+    h.daemon.store.run("UPDATE collection_groups SET next_run_at = ?", h.clock.now());
+    const reads = source.inputs.length;
+    await h.daemon.collect();
+    assert.equal(source.inputs.length, reads);
+
+    source.terminal = "closed";
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    source.failing = true;
+    await h.daemon.collect();
+    assert.equal(source.inputs.at(-1)?.final, true);
+    assert.deepEqual(source.inputs.at(-1)?.dueUnits, ["fields", "notes"], "the final sweep reads every unit");
+    const failed = source.inputs.length;
+    for (let i = 0; i < 5; i++) await h.daemon.collect();
+    assert.equal(source.inputs.length, failed, "a failing final sweep backs off instead of retrying at once");
+    source.failing = false;
+    h.clock.advance(3_600_000);
+    await h.daemon.collect(); // the failed read left the terminal state unconfirmed
+    await h.daemon.collect();
+    const view = (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal(view.state, "completed");
   });
 });
 

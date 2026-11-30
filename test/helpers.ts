@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock } from "../src/core/clock.js";
 import type { Urgency } from "../src/core/model.js";
-import type { AccountRef, Canonical, ObservedItem, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
+import type { AccountRef, Canonical, ObservedItem, ReadUnit, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
 import { Daemon, type DaemonOptions } from "../src/daemon/daemon.js";
 import { silentLogger } from "../src/daemon/log.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
@@ -17,9 +17,9 @@ import { resolvePaths, type Paths } from "../src/protocol/paths.js";
 export class FakeSource implements SourceAdapter<{ name: string }> {
   readonly type: string = "test.resource";
   readonly categories = ["state", "comments", "checks"] as const;
-  readonly units = [
-    { name: "state", category: "state", model: "snapshot" as const },
-    { name: "comments", category: "comments", model: "snapshot" as const },
+  readonly units: readonly ReadUnit[] = [
+    { name: "state", category: "state", model: "snapshot" },
+    { name: "comments", category: "comments", model: "snapshot" },
   ];
   readonly defaults = { cadenceS: 60, minCadenceS: 10, until: ["closed"] };
   items: ObservedItem[] = [];

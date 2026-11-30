@@ -324,8 +324,9 @@ describe("plugin source adapter", () => {
     assert.equal((result.evidence as KindSnapshot | undefined)?.["state"] && ((result.evidence as KindSnapshot)["state"] as { reason: string }).reason, "sign-in-required");
     assert.ok(accounts.get("sample", "me"));
     replies = [{ units: {}, cache: {} }];
-    await adapter.read(input());
+    const blocked = await adapter.read(input());
     assert.equal(replies.length, 1, "no request while sign-in is required");
+    assert.equal(blocked.calls, 0, "a read the plugin never received releases its call reservation");
     replies = [new RemoteError(-32012, "Too many", { retryAfterS: 30 })];
     accounts.set("sample", "me", "ready");
     const limited = await adapter.read(input());
