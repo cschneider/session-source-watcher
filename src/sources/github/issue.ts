@@ -68,11 +68,21 @@ const UNITS: readonly ReadUnit[] = [
   { name: "comments", category: "comments", model: "snapshot" },
   { name: "activity", category: "activity", model: "snapshot" },
 ];
-const ICON: IconPart[] = [
-  { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-  { shape: "line", attrs: { x1: 8, y1: 4, x2: 8, y2: 8.5 } },
-  { shape: "circle", attrs: { cx: 8, cy: 11.5, r: 0.6 } },
-];
+const ISSUE_ICONS: Record<"open" | "closed" | "notPlanned", IconPart[]> = {
+  open: [
+    { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+    { shape: "line", attrs: { x1: 8, y1: 4.5, x2: 8, y2: 8.5 } },
+    { shape: "line", attrs: { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 } },
+  ],
+  closed: [
+    { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+    { shape: "path", attrs: { d: "M5 8l2 2 4-4" } },
+  ],
+  notPlanned: [
+    { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+    { shape: "line", attrs: { x1: 4, y1: 12, x2: 12, y2: 4 } },
+  ],
+};
 const object = (value: unknown): Json | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined;
 const string = (value: unknown): string => typeof value === "string" ? value : "";
 const timestamp = (value: unknown): number | undefined => {
@@ -259,7 +269,7 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
   readonly categories = ["state", "comments", "activity"] as const;
   readonly units = UNITS;
   readonly defaults = { cadenceS: 120, minCadenceS: 30, until: ["closed"] } as const;
-  readonly icon = ICON;
+  readonly icon = ISSUE_ICONS.open;
   private readonly hintsOff = new Map<string, number>();
 
   constructor(private readonly api: GitHubApi = new GitHubApi()) {}
@@ -278,7 +288,8 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
     const reason = string(issue["reason"]);
     return { state: closed ? "closed" : "open", label: closed ? "Closed" : "Open",
       summary: closed && reason ? `closed (${reason})` : closed ? "closed" : "open",
-      turn: closed ? "none" : "others", tone: closed ? "closed" : "active", icon: ICON };
+      turn: closed ? "none" : "others", tone: closed ? "closed" : "active",
+      icon: closed ? (reason === "not_planned" ? ISSUE_ICONS.notPlanned : ISSUE_ICONS.closed) : ISSUE_ICONS.open };
   }
 
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {
