@@ -173,6 +173,12 @@
           ],
           "additionalProperties": false
         },
+        "activePolling": {
+          "type": "boolean"
+        },
+        "batchOwnChanges": {
+          "type": "boolean"
+        },
         "readDeadlineS": {
           "type": "integer",
           "minimum": 10,

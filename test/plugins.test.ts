@@ -460,8 +460,8 @@ describe("plugin sources in the daemon", () => {
   }
   const acked = new Set<string>();
 
-  function installSample(): string {
-    installPlugin(h.paths, sample, builtIns);
+  function installSample(dir = sample): string {
+    installPlugin(h.paths, dir, builtIns);
     const stateDir = pluginStateDir(h.paths, "sample");
     writeFileSync(join(stateDir, "account.json"), JSON.stringify({ account: "tester", generation: 1 }));
     writeFileSync(join(stateDir, "records.json"), JSON.stringify({
@@ -476,6 +476,48 @@ describe("plugin sources in the daemon", () => {
     edit(records.one);
     writeFileSync(join(stateDir, "records.json"), JSON.stringify(records));
   }
+
+  it("supports active polling and immediate own changes for opted-in plugin sources", async () => {
+    const stateDir = installSample(copyPlugin(sample, (manifest) => {
+      Object.assign(manifest["sources"][0], {
+        activePolling: true,
+        batchOwnChanges: false,
+        defaults: { cadenceS: 1800, minCadenceS: 30, until: ["closed"] },
+        urgency: { comments: "immediate" },
+      });
+    }));
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const cli = await user(h.paths);
+    const next = () => h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!.next_run_at;
+    try {
+      const watch = await chat.request<WatchView>("watch.add", { source: "sample://records/one", changes: ["comments"] });
+      assert.equal(watch.polling?.activeUntil, new Date(h.clock.now() + 600_000).toISOString());
+      await h.daemon.collect();
+      assert.equal(next(), h.clock.now() + 30_000);
+      h.clock.advance(600_000);
+      await h.daemon.collect();
+      assert.equal(next(), h.clock.now() + 1_800_000);
+
+      editRecord(stateDir, (record) => {
+        record.updated = 2000;
+        record.notes.push({ id: "n2", author: "tester", text: "My own update", updated: 2000 });
+      });
+      h.clock.advance(1_800_000);
+      await cycle(chat);
+      assert.equal(chat.last().urgency, "immediate");
+      assert.match(chat.last().text, /My own update/);
+      assert.equal(next(), h.clock.now() + 30_000);
+      h.clock.advance(600_000);
+      await h.daemon.collect();
+      const woken = await cli.request<WatchView>("watch.wake", { watch: watch.id, session: chat.bindingId });
+      assert.equal(woken.polling?.state, "active");
+      assert.equal(next(), h.clock.now());
+    } finally {
+      cli.close();
+      chat.close();
+    }
+  });
 
   it("collects a plugin source for chat and kind-based structured watches, and shows sign-in gaps", async () => {
     const stateDir = installSample();

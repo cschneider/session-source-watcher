@@ -112,6 +112,8 @@ export interface Canonical<L = unknown> {
 
 export interface SourceAdapter<L = unknown> {
   type: string;
+  activePolling?: boolean;
+  batchOwnChanges?: boolean;
   categories: readonly string[];
   units: readonly ReadUnit[];
   defaults: { cadenceS: number; minCadenceS: number; until: readonly string[] };

@@ -58,6 +58,8 @@ const manifestSource = def("ManifestSource", z.object({
     minCadenceS: z.number().int().min(10).max(86_400),
     until: z.array(z.string().min(1).max(50)).max(10),
   }).strict(),
+  activePolling: z.boolean().optional(),
+  batchOwnChanges: z.boolean().optional(),
   readDeadlineS: z.number().int().min(10).max(120).optional(),
   projectionVersion: z.number().int().positive(),
   urgency: z.record(category, urgency),

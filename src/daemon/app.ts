@@ -71,6 +71,10 @@ export class App {
     return fallback;
   }
 
+  usesActivePolling(type: string): boolean {
+    return this.sources.has(type) && (type.startsWith("github.") || this.sources.get(type).activePolling === true);
+  }
+
   onChange(listener: ChangeListener): void {
     this.listeners.push(listener);
   }
@@ -358,14 +362,14 @@ export class App {
         params.baseline ?? "current",
         expiresAt,
         now,
-        adapter.type.startsWith("github.") ? now + this.settings.activeWindowSeconds * 1000 : null,
+        this.usesActivePolling(adapter.type) ? now + this.settings.activeWindowSeconds * 1000 : null,
         delivery,
         support?.version ?? null,
       );
       if (hasRead) this.completeBaseline(id);
       this.refreshCadence(group.id);
       // A structured watch needs its first snapshot now, also when it joins a source already read.
-      if (adapter.type.startsWith("github.") || delivery === "structured") this.scheduleWake(group.id, now);
+      if (this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
       this.audit(actor, "watch.add", id, { source: key, changes, reason: params.reason });
       return { subscription: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", id)!, created: true };
     });
@@ -456,8 +460,8 @@ export class App {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
       const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
-      if (subscription.state !== "active" || !group.source_type.startsWith("github.")) {
-        throw refuse("Only active GitHub watches can be woken.");
+      if (subscription.state !== "active" || !this.usesActivePolling(group.source_type)) {
+        throw refuse("Only active watches whose source supports active polling can be woken.");
       }
       const now = this.clock.now();
       this.store.run("UPDATE subscriptions SET active_until = ?, revision = revision + 1 WHERE id = ?",
@@ -638,6 +642,11 @@ export class App {
   /** Read watches of source types that were missing, such as a reinstalled plugin's, right away. */
   wakeInstalled(types: readonly string[]): void {
     if (!types.length) return;
+    for (const type of types) {
+      for (const { id } of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ? AND state <> 'completed'", type)) {
+        this.refreshCadence(id);
+      }
+    }
     const marks = types.map(() => "?").join(", ");
     const woken = this.store.run(
       `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = 'stale', last_error = NULL
@@ -736,7 +745,7 @@ export class App {
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
       checkedAt: iso(lastRead),
-      ...(subscription.state === "active" && group.source_type.startsWith("github.")
+      ...(subscription.state === "active" && this.usesActivePolling(group.source_type)
         ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now()
             ? { state: "active" as const, activeUntil: new Date(subscription.active_until).toISOString() }
             : { state: "sleeping" as const } }
