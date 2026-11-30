@@ -179,6 +179,7 @@ export class Collector {
     let result: ReadResult;
     try {
       result = await adapter.read({
+        key: group.source_key,
         locator: json(group.locator_json, {}),
         account: group.account,
         dueUnits,

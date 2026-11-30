@@ -230,7 +230,11 @@ export interface WatchView {
   status?: SourceStatus | undefined;
   /** Icon of the current status, or of the source type before the first read. */
   icon: IconPart[];
+  /** The plugin account this watch is read with needs sign-in; no changes are recorded until it is ready. */
+  signIn?: { plugin: string; account: string; hint: string; message?: string };
 }
+
+export const pluginRef = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
 
 export interface PendingView {
   history: Array<{ id: string; watch: string; summary: Record<string, string | number> }>;

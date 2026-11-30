@@ -236,4 +236,15 @@ ALTER TABLE subscriptions ADD COLUMN structured_version INTEGER;
 UPDATE subscriptions SET structured_version = 1 WHERE delivery = 'structured';
 ALTER TABLE observations ADD COLUMN item_json TEXT;
 `,
+  `
+-- Sign-in state of accounts that plugins read with.
+CREATE TABLE plugin_accounts (
+  plugin TEXT NOT NULL,
+  account TEXT NOT NULL,
+  state TEXT NOT NULL,
+  message TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin, account)
+);
+`,
 ];

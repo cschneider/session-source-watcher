@@ -52,6 +52,8 @@ export type UnitResult =
   | { outcome: "failed"; error: string };
 
 export interface ReadInput<L> {
+  /** Canonical key of the source. */
+  key?: string;
   locator: L;
   account: string;
   dueUnits: readonly string[];

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { FakeClock } from "../src/core/clock.js";
 import type { Urgency } from "../src/core/model.js";
 import type { AccountRef, Canonical, ObservedItem, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
-import { Daemon } from "../src/daemon/daemon.js";
+import { Daemon, type DaemonOptions } from "../src/daemon/daemon.js";
 import { silentLogger } from "../src/daemon/log.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
 import { connectDaemon } from "../src/protocol/client.js";
@@ -97,7 +97,8 @@ export interface Harness {
   cleanup(): Promise<void>;
 }
 
-export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }, additionalSources: SourceAdapter[] = []): Promise<Harness> {
+export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }, additionalSources: SourceAdapter[] = [],
+  options: Partial<DaemonOptions> = {}): Promise<Harness> {
   const dir = existing?.dir ?? mkdtempSync(join(tmpdir(), "ssw-"));
   const paths = resolvePaths({ SSW_STATE_DIR: dir });
   const clock = existing?.clock ?? new FakeClock();
@@ -105,7 +106,7 @@ export async function startHarness(existing?: { dir: string; clock: FakeClock; s
   const registry = new SourceRegistry();
   registry.register(source);
   for (const adapter of additionalSources) registry.register(adapter);
-  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0 });
+  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0, ...options });
   await daemon.start();
   return {
     daemon,

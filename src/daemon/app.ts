@@ -630,6 +630,27 @@ export class App {
 
   structuredAvailable: (bindingId: string) => boolean = () => false;
   structuredSupport: (bindingId: string) => StructuredSupport | undefined = () => undefined;
+  /** The sign-in gap of an account read by a plugin source; set by the plugin manager. */
+  accountGap: (type: string, account: string) => { plugin: string; hint: string; message?: string } | undefined = () => undefined;
+
+  /** Bring reads of these types and account forward, as after a sign-in. */
+  wakeAccount(types: readonly string[], account: string): void {
+    if (!types.length) return;
+    const now = this.clock.now();
+    const marks = types.map(() => "?").join(", ");
+    this.store.tx(() => {
+      this.store.run(
+        `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = CASE WHEN health = 'blocked' THEN 'stale' ELSE health END
+         WHERE source_type IN (${marks}) AND account = ? AND state <> 'completed'`,
+        now, ...types, account,
+      );
+      this.store.run(
+        `UPDATE checkpoints SET next_due_at = ? WHERE group_id IN (SELECT id FROM collection_groups WHERE source_type IN (${marks}) AND account = ?)`,
+        now, ...types, account,
+      );
+    });
+    this.emit("watches");
+  }
 
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
@@ -665,10 +686,15 @@ export class App {
         if (refreshed?.state === stored.state) status = { ...stored, icon: refreshed.icon };
       }
     }
+    const signIn = this.accountGap(group.source_type, group.account);
+    let coverage = coverageText(checkpoints);
+    if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
+    else if (!this.sources.has(group.source_type)) coverage = `unavailable: source type ${group.source_type} is not installed`;
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
       source: { type: group.source_type, key: group.source_key, url: group.source_url },
+      ...(signIn ? { signIn: { plugin: signIn.plugin, account: group.account, hint: signIn.hint, ...(signIn.message ? { message: signIn.message } : {}) } } : {}),
       changes: json<string[]>(subscription.changes_json, []),
       delivery: subscription.delivery,
       ...(subscription.delivery === "structured" ? {
@@ -707,7 +733,7 @@ export class App {
             ? { state: "checking" as const }
             : { state: "scheduled" as const, at: new Date(group.next_run_at).toISOString() } }
         : {}),
-      coverage: coverageText(checkpoints),
+      coverage,
       ...counts,
       headRef,
       headRepo,

@@ -24,6 +24,8 @@ import {
   type StructuredSupport,
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
+import { pluginRef } from "../protocol/methods.js";
+import type { PluginManager } from "../plugin/manager.js";
 import type { Actor, App } from "./app.js";
 import type { AdapterLink, Delivery } from "./delivery.js";
 import type { Logger } from "./log.js";
@@ -51,6 +53,8 @@ export class IpcServer {
   private server: Server | undefined;
   readonly peers = new Set<Peer>();
   onActivity: () => void = () => {};
+  plugins: PluginManager | undefined;
+  extras: () => Record<string, unknown> = () => ({});
 
   constructor(
     private readonly app: App,
@@ -206,7 +210,25 @@ export class IpcServer {
         return { ok: true };
       }
       case "status":
-        return { ...this.app.status(), clients: this.peers.size };
+        return { ...this.app.status(), ...this.extras(), clients: this.peers.size };
+      case "plugins.list":
+        this.user(peer);
+        return this.plugins?.status() ?? [];
+      case "plugins.reload":
+        this.user(peer);
+        await this.plugins?.reload();
+        this.app.emit("watches");
+        return { plugins: this.plugins?.status() ?? [] };
+      case "plugins.accountsReload": {
+        this.user(peer);
+        const { name } = parse(pluginRef, params);
+        if (!this.plugins) throw new RemoteError(ERR.notFound, "Plugins are not loaded");
+        try {
+          return this.plugins.accountsReload(name);
+        } catch (error) {
+          throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));
+        }
+      }
       default:
         throw new RemoteError(ERR.method, `Unknown method ${method}`);
     }

@@ -14,6 +14,8 @@ import { SourceRegistry } from "./registry.js";
 import { runRetention } from "./retention.js";
 import { readSettings } from "./settings.js";
 import { IpcServer } from "./server.js";
+import { PluginManager } from "../plugin/manager.js";
+import type { HostTimings } from "../plugin/host.js";
 
 export interface DaemonOptions {
   paths: Paths;
@@ -24,6 +26,8 @@ export interface DaemonOptions {
   idleExitMs?: number;
   /** Disable timers; tests drive ticks explicitly. */
   manual?: boolean;
+  /** Load installed source plugins (default), with optional process timings for tests; false disables plugins. */
+  plugins?: false | { timings?: Partial<HostTimings> };
 }
 
 function pidAlive(pid: number): boolean {
@@ -55,6 +59,7 @@ export class Daemon {
   readonly delivery: Delivery;
   readonly hints: Hints;
   readonly server: IpcServer;
+  readonly plugins: PluginManager;
   private readonly clock: Clock;
   private readonly log: Logger;
   private readonly timers: NodeJS.Timeout[] = [];
@@ -63,6 +68,7 @@ export class Daemon {
   private stopping = false;
   private collecting = false;
   onStop: () => void = () => {};
+  private readonly pluginsReady: Promise<void>;
 
   constructor(private readonly options: DaemonOptions) {
     // Everything the daemon creates (database, socket, log) is private to the user.
@@ -75,6 +81,11 @@ export class Daemon {
     const secret = ensureSecret(options.paths.secret);
     this.store = new Store(options.paths.database);
     this.app = new App(this.store, options.sources, this.clock, settings);
+    this.plugins = new PluginManager(options.paths, options.sources, this.store, this.log,
+      (types, account) => this.app.wakeAccount(types, account),
+      options.plugins ? options.plugins.timings : undefined, () => this.clock.now());
+    this.app.accountGap = (type, account) => this.plugins.accountGap(type, account);
+    this.pluginsReady = options.plugins === false ? Promise.resolve() : this.plugins.reload();
     for (const adapter of options.sources.all()) {
       for (const group of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
         this.app.refreshCadence(group.id);
@@ -84,6 +95,8 @@ export class Daemon {
     this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
     this.server = new IpcServer(this.app, this.delivery, secret, this.log);
+    this.server.plugins = this.plugins;
+    this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
     this.idleSince = this.clock.now();
     this.server.onActivity = () => (this.idleSince = this.clock.now());
     this.app.onChange((kind, bindingId) => {
@@ -113,6 +126,13 @@ export class Daemon {
   }
 
   async start(): Promise<void> {
+    await this.pluginsReady;
+    // Groups of plugin types refresh their cadence now that the plugins are registered.
+    for (const adapter of this.options.sources.all().filter((source) => source.plugin)) {
+      for (const group of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
+        this.app.refreshCadence(group.id);
+      }
+    }
     const socket = this.options.paths.socket;
     if (process.platform !== "win32" && existsSync(socket)) {
       if (await socketInUse(socket)) throw new AlreadyRunning(`Another daemon is listening on ${socket}`);
@@ -193,6 +213,7 @@ export class Daemon {
     this.stopping = true;
     for (const timer of this.timers) clearInterval(timer);
     await this.server.close();
+    await this.plugins.closeAll();
     this.store.close();
     if (this.lockFd !== undefined) {
       closeSync(this.lockFd);
