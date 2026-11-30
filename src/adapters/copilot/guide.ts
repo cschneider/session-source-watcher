@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { sourceName } from "../../core/source.js";
 import type { WatchView } from "../../protocol/methods.js";
 
 export const GUIDE = `Session source watcher is available. It watches external resources outside the model and sends this session a message when they change, so waiting costs no tokens.
@@ -15,7 +16,7 @@ export function sessionContext(watches: readonly WatchView[]): string {
   if (!active.length) return GUIDE;
   const lines = active.map(
     (watch) =>
-      `- ${watch.label} ${watch.source.key} (${watch.changes.join(", ")}) ${watch.state}` +
+      `- ${watch.label} ${sourceName(watch.source)} (${watch.changes.join(", ")}) ${watch.state}` +
       (watch.status ? `, ${watch.status.label}${watch.status.turn === "session" ? " (your turn)" : ""}` : "") +
       (watch.signIn ? ", sign-in required (only the user can sign in)" : "") +
       (watch.reason ? `: ${watch.reason}` : ""),

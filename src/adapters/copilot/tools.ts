@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { sourceName } from "../../core/source.js";
 import type { PendingView, WatchView } from "../../protocol/methods.js";
 
 export interface ToolSpec {
@@ -22,7 +23,7 @@ function describe(watch: WatchView): string {
   const status = watch.status ? ` [${watch.status.label}${watch.status.summary ? `: ${watch.status.summary}` : ""}]` : "";
   const delivery = watch.delivery === "structured" ? ` · structured (${watch.structuredBaseline})${watch.deliveryGap ? ` · ${watch.deliveryGap}` : ""}` : "";
   const signIn = watch.signIn ? ` · sign-in required: ${watch.signIn.hint}` : "";
-  return `${watch.label}: ${watch.source.key}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
+  return `${watch.label}: ${sourceName(watch.source)}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
 }
 
 export const TOOLS: readonly ToolSpec[] = [
