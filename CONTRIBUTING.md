@@ -96,8 +96,18 @@ app stay manual checks.
 
 ### Releases
 
-Set `version` in `package.json` in a pull request, merge it, then push a tag
-`v<version>` on that commit. The `Release` workflow checks that the tag
+Review the source diff and pass the required CI checks before tagging a release.
+For changes to the Copilot bundle, build a candidate with `npm ci` and
+`npm run package:copilot` from a clean checkout of the exact PR head. Record
+the commit SHA with the smoke-test result. Test the candidate in the consuming
+Copilot host with separate watcher state; exercise loading, delivery and
+reconnect for changes that affect those paths. Fix findings on the source PR
+and rebuild the candidate without publishing a tag.
+
+Set `version` in `package.json` in the pull request. After merge, check that
+the commit to be tagged has the same tree as the verified candidate; if it
+differs, rebuild and repeat the relevant checks on that commit. Push
+`v<version>` on the verified merge result. The `Release` workflow checks that the tag
 matches, runs the tests, and publishes `extension.mjs`, `ssw.mjs`,
 `copilot-plugin.tar.gz` and `SHA256SUMS` as a GitHub release. npm package
 publication stays disabled.
