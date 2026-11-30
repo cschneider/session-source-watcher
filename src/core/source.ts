@@ -241,3 +241,23 @@ export function safeStatus(status: SourceStatus | undefined): SourceStatus | und
     icon: safeIcon(status.icon),
   };
 }
+
+/**
+ * How to name a source to people: built-in keys are readable (`github.com/owner/repo#1`), while
+ * plugin keys can be opaque provider IDs, so plugin sources are named by their URL. Built-in
+ * source types contain a dot; plugin types cannot.
+ */
+export function sourceName(source: { type: string; key: string; url: string }): string {
+  return source.type.includes(".") ? source.key : readableUrl(source.url);
+}
+
+/** A URL as people read it: host, path, query and fragment, decoded, without the scheme. */
+export function readableUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const text = `${parsed.host}${parsed.pathname.replace(/\/$/, "")}${parsed.search}${parsed.hash}`;
+    try { return decodeURIComponent(text); } catch { return text; }
+  } catch {
+    return url;
+  }
+}

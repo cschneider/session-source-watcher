@@ -15,7 +15,7 @@ import type {
   WatchView,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
-import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
+import { readableUrl, safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
 import { accountRef, RESOLVE_DEADLINE_MS, withDeadline, type SourceRegistry } from "./registry.js";
 import type { AccountRef } from "../core/source.js";
 import type { Settings } from "./settings.js";
@@ -34,7 +34,8 @@ export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
 }
 
-export function sourceLabel(key: string): string {
+export function sourceLabel(key: string, url?: string, type?: string): string {
+  if (url && type && !type.includes(".")) return readableUrl(url);
   return key.startsWith("github.com/") ? key.slice("github.com/".length) : key;
 }
 
@@ -336,7 +337,7 @@ export class App {
         group.id,
       );
       if (actor.role === "agent" && tombstone?.removed_by === "user") {
-        throw refuse(`The user removed the watch on ${sourceLabel(key)}. Ask the user before watching it again.`);
+        throw refuse(`The user removed the watch on ${sourceLabel(key, group.source_url, group.source_type)}. Ask the user before watching it again.`);
       }
       if (actor.role === "agent") {
         const count = this.store.get<{ n: number }>(
@@ -776,8 +777,8 @@ export class App {
       .all<SubscriptionRow>("SELECT * FROM subscriptions WHERE binding_id = ? AND state <> 'removed' ORDER BY created_at", binding.id)
       .map((row) => this.view(row));
     const removed = this.store
-      .all<{ source_key: string; source_url: string; removed_by: string; removed_at: number; watch: string | null; removal_actor: string | null }>(
-        `SELECT g.source_key, g.source_url, t.removed_by, t.removed_at, w.id AS watch,
+      .all<{ source_key: string; source_url: string; source_type: string; removed_by: string; removed_at: number; watch: string | null; removal_actor: string | null }>(
+        `SELECT g.source_key, g.source_url, g.source_type, t.removed_by, t.removed_at, w.id AS watch,
            (SELECT a.actor FROM audit a WHERE a.subscription_id = w.id AND a.action = 'watch.remove' ORDER BY a.at DESC, a.id DESC LIMIT 1) AS removal_actor
          FROM tombstones t JOIN collection_groups g ON g.id = t.group_id
          LEFT JOIN subscriptions w ON w.id = (SELECT s.id FROM subscriptions s WHERE s.binding_id = t.binding_id AND s.group_id = t.group_id AND s.state = 'removed' ORDER BY s.id DESC LIMIT 1)
@@ -785,7 +786,7 @@ export class App {
         binding.id,
       )
       .map((row) => ({
-        source: sourceLabel(row.source_key),
+        source: sourceLabel(row.source_key, row.source_url, row.source_type),
         url: row.source_url,
         removedBy: row.removed_by,
         removedAt: iso(row.removed_at),
@@ -908,10 +909,10 @@ export class App {
     return {
       sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
       watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
-      collectors: this.store.all<{ source_key: string; health: string; state: string; next_run_at: number; last_error: string | null; account: string }>(
-        "SELECT source_key, health, state, next_run_at, last_error, account FROM collection_groups WHERE state <> 'completed' ORDER BY source_key",
+      collectors: this.store.all<{ source_key: string; source_url: string; source_type: string; health: string; state: string; next_run_at: number; last_error: string | null; account: string }>(
+        "SELECT source_key, source_url, source_type, health, state, next_run_at, last_error, account FROM collection_groups WHERE state <> 'completed' ORDER BY source_key",
       ).map((row) => ({
-        source: sourceLabel(row.source_key),
+        source: sourceLabel(row.source_key, row.source_url, row.source_type),
         account: row.account,
         state: row.state,
         health: row.health,

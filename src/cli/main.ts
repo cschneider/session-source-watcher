@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
+import { sourceName } from "../core/source.js";
 import { execFile, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -60,7 +61,7 @@ function printWatches(result: { watches: WatchView[]; removed: Array<{ source: s
   if (!result.watches.length) console.log("No watches.");
   for (const watch of result.watches) {
     const pending = watch.pending ? ` · ${watch.pending} pending` : "";
-    console.log(`${watch.label}  ${watch.source.key}  [${watch.state}, ${watch.health}]${pending}`);
+    console.log(`${watch.label}  ${sourceName(watch.source)}  [${watch.state}, ${watch.health}]${pending}`);
     const origin = watch.origin === "agent" ? `added by agent${watch.reason ? `: "${watch.reason}"` : ""}` : "added by you";
     const until = watch.until.length ? ` · until ${watch.until.join(" or ")}` : "";
     const expires = watch.expiresAt ? ` · expires ${watch.expiresAt}` : "";
@@ -323,7 +324,7 @@ async function main(argv: string[]): Promise<void> {
         const params: Record<string, unknown> = { session, source: argument };
         if (values.changes) params["changes"] = values.changes.split(",").map((change) => change.trim());
         if (values.reason) params["reason"] = values.reason;
-        out(await connection.request("watch.add", params), (watch: WatchView) => console.log(`Watching ${watch.label}: ${watch.source.key}`));
+        out(await connection.request("watch.add", params), (watch: WatchView) => console.log(`Watching ${watch.label}: ${sourceName(watch.source)}`));
         break;
       }
       case "pause":

@@ -370,13 +370,13 @@ export class Delivery {
       if (!seen.has(label)) {
         seen.add(label);
         const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
-        groups.push({ watchLabel: label, sourceType: group.source_type, sourceLabel: sourceLabel(group.source_key), coverage: coverageText(checkpoints) });
+        groups.push({ watchLabel: label, sourceType: group.source_type, sourceLabel: sourceLabel(group.source_key, group.source_url, group.source_type), coverage: coverageText(checkpoints) });
       }
       renderEvents.push({
         eventId: event.id,
         watchLabel: label,
         sourceType: group.source_type,
-        sourceLabel: sourceLabel(group.source_key),
+        sourceLabel: sourceLabel(group.source_key, group.source_url, group.source_type),
         sourceHost: new URL(group.source_url).host,
         kind: event.kind as ObservationKind,
         urgency: event.urgency as Urgency,

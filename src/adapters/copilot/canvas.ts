@@ -54,7 +54,14 @@ function link(text, href) {
   a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
   return a;
 }
-function sourceLabel(key, url) {
+function sourceLabel(key, url, type) {
+  if (type && !type.includes(".")) {
+    try {
+      const u = new URL(url);
+      const text = u.host + u.pathname.replace(/\\/$/, "") + u.search + u.hash;
+      try { return decodeURIComponent(text); } catch { return text; }
+    } catch { return url; }
+  }
   try { if (/\\/issues\\/\\d+\\/?$/.test(new URL(url).pathname)) return url; } catch {}
   return key;
 }
@@ -237,7 +244,7 @@ async function load() {
       row.open = expanded.has(watch.label) ? expanded.get(watch.label) : gaps > 0;
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
-      head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url), watch.source.url));
+      head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url, watch.source.type), watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
       if (watch.commitCount !== undefined) head.append(el("span", " · " + watch.commitCount + (watch.commitCount === 1 ? " commit" : " commits"), "meta"));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.

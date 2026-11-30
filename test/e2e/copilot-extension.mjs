@@ -184,12 +184,13 @@ try {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /function link\(text, href\)/, "the page links sources");
-  const labelSource = html.match(/function sourceLabel\(key, url\) \{[\s\S]*?\n\}/)?.[0];
+  const labelSource = html.match(/function sourceLabel\(key, url, type\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(labelSource, "the page formats source labels");
   const sourceLabel = runInNewContext(`(${labelSource})`, { URL });
   assert.equal(sourceLabel("github.com/octo/app#8", "https://github.com/octo/app/issues/8"), "https://github.com/octo/app/issues/8", "issue labels visibly include the issue URL");
   assert.equal(sourceLabel("github.com/octo/app#7", "https://github.com/octo/app/pull/7"), "github.com/octo/app#7", "pull request labels stay compact");
   assert.equal(sourceLabel("example", "not a URL"), "example", "invalid URLs retain the source key");
+  assert.equal(sourceLabel("tracker-issue:tracker.example:4711", "https://tracker.example/browse/ABC-1", "tracker-issue"), "tracker.example/browse/ABC-1", "plugin sources show a readable URL instead of an opaque key");
   const historySource = html.match(/function statusHistory\(history, label\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(historySource, "the page renders status history");
   const createHistory = runInNewContext(`(function () {
@@ -204,7 +205,7 @@ try {
   firstHistory.ontoggle();
   assert.equal(createHistory(history, "watch-1").open, true, "history stays expanded after refresh");
   assert.equal(createHistory(history, "watch-2").open, false, "history expansion is per watch");
-  assert.match(html, /link\(sourceLabel\(watch\.source\.key, watch\.source\.url\), watch\.source\.url\)/, "active and completed watches use the source label");
+  assert.match(html, /link\(sourceLabel\(watch\.source\.key, watch\.source\.url, watch\.source\.type\), watch\.source\.url\)/, "active and completed watches use the source label");
   assert.match(html, /link\(sourceLabel\(r\.source, r\.url\), r\.url\)/, "removed watches use the source label");
   const token = new URL(canvas.url).searchParams.get("t");
   const stateResponse = await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } });

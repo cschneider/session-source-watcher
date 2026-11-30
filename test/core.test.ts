@@ -181,3 +181,11 @@ describe("source status and icons", () => {
     assert.equal(safeStatus(undefined), undefined);
   });
 });
+
+describe("source names", () => {
+  it("names plugin sources by a readable URL that keeps the issue key, and built-in sources by their key", async () => {
+    const { sourceName } = await import("../src/core/source.js");
+    assert.equal(sourceName({ type: "tracker-issue", key: "tracker-issue:tracker.example:4711", url: "https://tracker.example/browse/ABC-123" }), "tracker.example/browse/ABC-123");
+    assert.equal(sourceName({ type: "github.pull_request", key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7" }), "github.com/octo/app#7");
+  });
+});
