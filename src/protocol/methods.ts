@@ -151,6 +151,7 @@ export interface WatchView {
 }
 
 export interface PendingView {
+  history: Array<{ id: string; watch: string; summary: Record<string, string | number> }>;
   events: Array<{
     id: string;
     watch: string;

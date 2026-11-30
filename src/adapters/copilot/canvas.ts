@@ -250,6 +250,13 @@ async function load() {
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
       for (const ev of active) row.append(changeRow(ev));
       if (!active.length) row.append(el("div", "Nothing pending.", "meta"));
+      const history = (data.pending.history ?? []).filter((ev) => ev.watch === watch.label);
+      if (history.length) {
+        const section = el("details", undefined, "meta");
+        section.append(el("summary", "Superseded status history (" + history.length + ")"));
+        for (const ev of history) section.append(el("div", String(ev.summary.detail ?? ev.summary.what ?? "Status")));
+        row.append(section);
+      }
       const group = groupOf(watch, events);
       groups[group].push(row);
       if (group === "done") doneIds.push(watch.id);

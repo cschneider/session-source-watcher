@@ -316,7 +316,7 @@ messages, and removed watches.
 | Acknowledgement before the admission report | Accepted; later progress reports cannot reopen the packet |
 | Tool name collision | Extension fails to load; `ssw doctor` names the conflicting tool |
 | Canvases unsupported | No panel; the local dashboard is offered |
-| Protected Mode blocks the state directory | Binding fails with a clear tool result; the user must allow the path or run the daemon as a service |
+| A sandbox blocks the state or runtime directory | Binding fails with a clear access error; the watcher does not bypass the policy |
 
 ## Verification checklist
 
@@ -338,5 +338,5 @@ the bundled daemon, a scripted GitHub API and a fake `gh`. See
 | Completion once per packet, after the last Autopilot continuation | Verified (`autopilot`): `onAgentStop` fires per interaction, `session.idle` once |
 | A comment by the watching account is rated `low` and delivered within the normal batch delay | Verified (`ownChanges`) |
 | Runtime killed while a packet is queued, then the session resumed | Verified (`restart`): the queued message was lost with the runtime, sent again once and delivered exactly once |
-| Starting the daemon from an extension process under Protected Mode | Open, manual |
+| Starting the daemon from an extension process with Copilot local sandboxing | Open, manual; behavior depends on the effective sandbox policy |
 | The same checks in the Copilot app | Open, manual |

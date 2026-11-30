@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { accessSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { proof, PROTOCOL_VERSION, readSecret, type Role } from "./auth.js";
@@ -60,13 +60,23 @@ export function startDaemon(command: readonly string[], paths: Paths): Promise<v
   const stderr = openSync(join(paths.stateDir, "daemon.stderr.log"), "a", 0o600);
   return new Promise<void>((resolve, reject) => {
     const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: process.env });
-    child.once("error", (error) => reject(new Error(`Could not start "${command.join(" ")}": ${error.message}`)));
+    child.once("error", (error) => reject(Object.assign(new Error(`Could not start "${command.join(" ")}": ${error.message}`), { code: (error as NodeJS.ErrnoException).code })));
     child.once("spawn", () => resolve());
     child.unref();
   }).finally(() => closeSync(stderr));
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function accessError(error: unknown, paths: Paths): Error | undefined {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code !== "EACCES" && code !== "EPERM") return undefined;
+  return new Error(
+    `Watcher access denied (${code}): ${error instanceof Error ? error.message : String(error)}. ` +
+    `Check filesystem and sandbox permissions for ${paths.stateDir} and ${paths.runtimeDir}; ` +
+    "the watcher cannot override those permissions.",
+  );
+}
 
 /** Connect and authenticate, starting the daemon if needed. */
 export async function connectDaemon(options: ConnectOptions): Promise<{ connection: Connection; welcome: Welcome }> {
@@ -76,15 +86,26 @@ export async function connectDaemon(options: ConnectOptions): Promise<{ connecti
   let delay = 100;
   for (;;) {
     try {
-      if (!existsSync(paths.secret)) throw new Error("no secret");
+      try {
+        accessSync(paths.secret);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new Error("no secret");
+      }
       const connection = await openSocket(paths.socket);
       const welcome = await handshake(connection, paths, options.role, options.client);
       return { connection, welcome };
     } catch (error) {
+      const denied = accessError(error, paths);
+      if (denied) throw denied;
       if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`);
       if (!started) {
         started = true;
-        await startDaemon(options.daemonCommand, paths);
+        try {
+          await startDaemon(options.daemonCommand, paths);
+        } catch (startError) {
+          throw accessError(startError, paths) ?? startError;
+        }
       }
       if (Date.now() > deadline) {
         throw new Error(

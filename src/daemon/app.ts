@@ -585,7 +585,7 @@ export class App {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
     const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
     const pending = this.store.get<{ n: number }>(
-      "SELECT count(*) AS n FROM events WHERE subscription_id = ? AND urgency <> 'passive' AND state IN ('pending', 'deferred', 'queued', 'delivered', 'escalated')",
+      "SELECT count(*) AS n FROM events WHERE subscription_id = ? AND urgency <> 'passive' AND state IN ('pending', 'deferred', 'queued', 'delivered', 'escalated', 'unacknowledged')",
       subscription.id,
     )!.n;
     const pr = this.store.get<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
@@ -698,13 +698,28 @@ export class App {
         packet: row.packet_id,
         deferUntil: iso(row.defer_until),
       }));
+    const history = this.store
+      .all<EventRow & { summary_json: string }>(
+        `SELECT e.*, o.summary_json FROM events e
+           JOIN subscriptions s ON s.id = e.subscription_id
+           JOIN observations o ON o.id = e.observation_id
+         WHERE s.binding_id = ? AND e.state = 'superseded' AND o.item_key = 'status'
+           AND o.kind = 'transition' AND json_extract(o.summary_json, '$.what') = 'status'
+         ORDER BY e.created_at DESC LIMIT 200`,
+        binding.id,
+      )
+      .map((row) => ({
+        id: row.id,
+        watch: watchLabel(row.subscription_id),
+        summary: json<Record<string, string | number>>(row.summary_json, {}),
+      }));
     const packets = this.store
       .all<PacketRow>(
         "SELECT * FROM packets WHERE binding_id = ? AND (state <> 'closed' OR close_reason IN ('unconfirmed', 'undeliverable')) ORDER BY created_at DESC LIMIT 20",
         binding.id,
       )
       .map((row) => ({ id: row.id, state: row.state, title: row.title, closeReason: row.close_reason }));
-    return { events, packets };
+    return { events, packets, history };
   }
 
   // ---- assessments ----------------------------------------------------

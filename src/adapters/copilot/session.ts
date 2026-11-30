@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { connectDaemon } from "../../protocol/client.js";
+import { accessError, connectDaemon } from "../../protocol/client.js";
 import { RemoteError, type Connection } from "../../protocol/connection.js";
 import type { DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, WatchView } from "../../protocol/methods.js";
 import { resolvePaths } from "../../protocol/paths.js";
@@ -179,6 +179,8 @@ async function connect(): Promise<Connection> {
         scheduleReconnect();
       });
       return connection;
+    } catch (error) {
+      throw accessError(error, paths) ?? error;
     } finally {
       connecting = undefined;
     }
