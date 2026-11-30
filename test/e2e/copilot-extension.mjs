@@ -168,16 +168,8 @@ try {
   assert.equal(view.watches[0].source.url, "https://github.com/octo/app/pull/7", "the state carries the source link");
   assert.equal(view.watches[0].nextCheck?.state, "scheduled", "the packaged daemon exposes the schedule");
   assert.ok(Number.isFinite(Date.parse(view.watches[0].nextCheck.at)));
-  const countdown = html.match(/function updateCountdowns\(\) \{[\s\S]*?\n\}/)?.[0];
-  assert.ok(countdown, "the page updates countdowns locally");
-  const node = { dataset: { nextCheck: "2027-01-04T10:01:05Z" }, textContent: "" };
-  const clock = { now: () => Date.parse("2027-01-04T10:00:00Z"), parse: Date.parse };
-  const update = runInNewContext(`(${countdown})`, { document: { querySelectorAll: () => [node] }, Date: clock });
-  update();
-  assert.equal(node.textContent, "Next scheduled check in 1m 5s");
-  clock.now = () => Date.parse("2027-01-04T10:01:05Z");
-  update();
-  assert.equal(node.textContent, "Scheduled check due", "overdue does not claim a read completed");
+  assert.doesNotMatch(html, /data-next-check|Next scheduled check in|updateCountdowns/, "the panel does not display a countdown");
+  assert.match(html, /watch\.nextCheck\?\.state === "checking"/, "the panel still indicates an active check");
   assert.match(html, /\.ibtn\.pause\{opacity:0\}/, "pause is hidden by default");
   assert.match(html, /\.row:hover \.ibtn\.pause,\.row:focus-within \.ibtn\.pause/, "pause appears on hover or keyboard focus");
   assert.match(html, /@media\(hover:none\)\{\.ibtn\.pause\{opacity:\.6\}\}/, "pause stays available on touch devices");
