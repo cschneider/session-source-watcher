@@ -94,6 +94,27 @@ function readParams(deadlineMs: number): Record<string, unknown> {
 }
 
 describe("plugin process host", () => {
+  it("waits for one initialization before dispatching concurrent startup requests", async () => {
+    const { host, starts } = scriptedHost({}, { initialize: "slow" });
+    try {
+      await Promise.all([readParams(5000), readParams(5000)].map((params) =>
+        host.request("read", params, Number(params.deadline))));
+      assert.equal(starts().length, 1);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("contains a non-object message to the plugin process", async () => {
+    const { host } = scriptedHost({}, { read: "invalid-envelope" });
+    try {
+      const params = readParams(5000);
+      await assert.rejects(host.request("read", params, Number(params.deadline)), /message must be an object/);
+    } finally {
+      await host.close();
+    }
+  });
+
   it("answers a timed-out read at its deadline, cancels it and restarts a plugin that never answers", async () => {
     const { host, behave, starts, cancels } = scriptedHost({ cancelGraceMs: 300 }, { read: "hang" });
     try {
@@ -304,6 +325,33 @@ describe("plugin source adapter", () => {
     };
   }
   const item = (key: string, category = "comments") => ({ key, category, projection: { key }, summary: {} });
+
+  it("keeps observations when a real plugin reply carries invalid optional evidence", async () => {
+    const { host } = scriptedHost({}, { read: "invalid-evidence" });
+    const fixture = loadManifest(scripted).manifest;
+    const realAdapter = new PluginSource(host, fixture, fixture.sources[0]!, undefined, accounts);
+    try {
+      const result = await realAdapter.read(input({
+        key: "scripted-item:a", locator: { id: "a" }, account: "fixture", dueUnits: ["entries"],
+        categories: ["entries"], deadline: Date.now() + 5000, structured: true,
+      }));
+      assert.equal(result.units.entries?.outcome, "full");
+      assert.equal(result.evidence, undefined);
+      assert.equal(result.error, undefined);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("rejects duplicate item keys even when they are in different units", async () => {
+    replies = [{ units: {
+      fields: { outcome: "full", items: [item("a", "fields")] },
+      notes: { outcome: "full", items: [item("a")] },
+    }, cache: {} }];
+    const result = await adapter.read(input());
+    assert.equal(result.units.notes?.outcome, "failed");
+    assert.match(result.error?.message ?? "", /duplicate key/);
+  });
 
   it("treats the union of a completed scan as one full read, but not after losing earlier chunks", async () => {
     replies = [

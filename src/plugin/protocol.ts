@@ -176,6 +176,9 @@ export const readResult = def("ReadResult", z.object({
 }).strict(), "The result of a read");
 
 export type PluginReadResult = z.infer<typeof readResult>;
+
+// The adapter validates optional evidence independently of the read's observations.
+export const runtimeReadResult = readResult.extend({ evidence: z.unknown().optional() });
 export type PluginUnitResult = z.infer<typeof unitResult>;
 
 // ---- messages ------------------------------------------------------------
