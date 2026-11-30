@@ -46,6 +46,7 @@ export class Delivery {
   private readonly links = new Map<string, AdapterLink>();
   private readonly reconciledAt = new Map<string, number>();
   private readonly running = new Set<string>();
+  private readonly gapRecovery = new WeakMap<AdapterLink, { after: string; running: boolean }>();
 
   constructor(
     private readonly app: App,
@@ -57,6 +58,7 @@ export class Delivery {
 
   attach(link: AdapterLink): void {
     this.links.set(link.bindingId, link);
+    this.gapRecovery.set(link, { after: "", running: false });
     this.reconciledAt.delete(`${link.bindingId}:chat`);
     this.reconciledAt.delete(`${link.bindingId}:structured`);
   }
@@ -78,7 +80,34 @@ export class Delivery {
     const now = this.clock.now();
     this.housekeeping(now);
     const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status = 'connected'");
-    await Promise.all(bindings.map((binding) => this.run(binding.id)));
+    await Promise.all(bindings.flatMap((binding) => [
+      this.run(binding.id),
+      ...(binding.tier === "message" ? [this.recoverChatGap(binding)] : []),
+    ]));
+  }
+
+  private async recoverChatGap(binding: BindingRow): Promise<void> {
+    const link = this.links.get(binding.id);
+    if (!link || link.epoch !== binding.connection_epoch) return;
+    const recovery = this.gapRecovery.get(link);
+    if (!recovery || recovery.running) return;
+    const packet = this.store.get<PacketRow>(
+      `SELECT * FROM packets WHERE binding_id = ? AND delivery = 'chat' AND state = 'closed'
+         AND close_reason IN ('unconfirmed', 'undeliverable') AND id > ? ORDER BY id LIMIT 1`,
+      binding.id, recovery.after,
+    );
+    if (!packet) {
+      this.gapRecovery.delete(link);
+      return;
+    }
+    // History can clear a closed gap, but a negative answer must never reopen it.
+    recovery.running = true;
+    try {
+      await this.reconcile(link, packet);
+      recovery.after = packet.id;
+    } finally {
+      recovery.running = false;
+    }
   }
 
   private housekeeping(now: number): void {

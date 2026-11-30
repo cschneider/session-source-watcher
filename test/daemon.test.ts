@@ -240,6 +240,57 @@ describe("daemon", () => {
     assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0, "late host proof clears the delivery gap");
   });
 
+  it("recovers a closed gap from host history on reconnect without replaying it", async () => {
+    adapter.answer = () => ({ status: "unknown" });
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "change")];
+    h.clock.advance(61_000);
+    await cycle();
+    const packet = adapter.last().packet;
+    adapter.close();
+    await flush();
+    h.clock.advance(11 * 60_000);
+    await h.daemon.deliver();
+
+    adapter = await FakeAdapter.connect(h.paths);
+    adapter.reconcileAnswer = () => ({ status: "not-admitted" });
+    await h.daemon.deliver();
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events[0]?.state, "unconfirmed");
+    assert.equal(adapter.delivered.length, 0);
+    adapter.close();
+    await flush();
+
+    adapter = await FakeAdapter.connect(h.paths);
+    adapter.reconcileAnswer = (params) => {
+      assert.equal(params.packet, packet);
+      return { status: "consumed" };
+    };
+    await h.daemon.deliver();
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0);
+    assert.equal(adapter.delivered.length, 0);
+  });
+
+  it("counts an older delivery gap and shows it ahead of a full queue", async () => {
+    adapter.answer = () => ({ status: "unknown" });
+    const watch = await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("gap", "old delivery gap")];
+    h.clock.advance(61_000);
+    await cycle();
+    h.clock.advance(11 * 60_000);
+    await h.daemon.deliver();
+
+    for (let i = 0; i < 205; i++) h.source.items.push(h.source.comment(String(i), `new change ${i}`));
+    await h.daemon.collect();
+    const pending = await adapter.request<PendingView>("watch.pending");
+    assert.equal(pending.events.length, 200);
+    assert.equal(pending.events[0]?.state, "unconfirmed");
+    const { watches } = await adapter.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(watches.find(({ id }) => id === watch.id)?.deliveryGaps, 1);
+    assert.equal(watches.find(({ id }) => id === watch.id)?.pending, 205);
+  });
+
   it("retries a packet that was not admitted, with the same ID", async () => {
     let calls = 0;
     adapter.answer = () => (++calls === 1 ? { status: "not-admitted", reason: "busy" } : { status: "admitted", receipt: "m" });

@@ -169,6 +169,7 @@ export interface WatchView {
   nextCheck?: { state: "scheduled"; at: string } | { state: "checking" } | undefined;
   coverage: string;
   pending: number;
+  deliveryGaps?: number;
   headRef?: string | undefined;
   /** owner/repo of the head branch, which differs from the pull request's repository for forks. */
   headRepo?: string | undefined;

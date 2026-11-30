@@ -621,10 +621,12 @@ export class App {
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
     const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
-    const pending = this.store.get<{ n: number }>(
-      "SELECT count(*) AS n FROM events WHERE subscription_id = ? AND urgency <> 'passive' AND state IN ('pending', 'queued', 'delivered')",
+    const counts = this.store.get<{ pending: number; deliveryGaps: number }>(
+      `SELECT count(*) FILTER (WHERE state IN ('pending', 'queued', 'delivered')) AS pending,
+              count(*) FILTER (WHERE state = 'unacknowledged') AS deliveryGaps
+       FROM events WHERE subscription_id = ? AND urgency <> 'passive'`,
       subscription.id,
-    )!.n;
+    )!;
     const pr = this.store.get<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
     const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
     const prSummary = pr ? json<Record<string, unknown>>(pr.summary_json, {}) : undefined;
@@ -680,7 +682,7 @@ export class App {
             : { state: "scheduled" as const, at: new Date(group.next_run_at).toISOString() } }
         : {}),
       coverage: coverageText(checkpoints),
-      pending,
+      ...counts,
       headRef,
       headRepo,
       ...(typeof commitCount === "number" ? { commitCount } : {}),
@@ -728,7 +730,7 @@ export class App {
            JOIN observations o ON o.id = e.observation_id
            LEFT JOIN packets p ON p.id = e.packet_id
          WHERE s.binding_id = ? AND e.state IN ('pending', 'queued', 'delivered', 'unacknowledged')
-         ORDER BY CASE WHEN e.urgency <> 'passive' THEN 0 ELSE 1 END,
+         ORDER BY CASE WHEN e.urgency = 'passive' THEN 2 WHEN e.state = 'unacknowledged' THEN 0 ELSE 1 END,
                   e.created_at DESC
          LIMIT 200`,
         binding.id,
