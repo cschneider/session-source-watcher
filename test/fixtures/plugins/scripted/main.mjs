@@ -12,6 +12,7 @@ const json = (name, fallback) => {
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 appendFileSync(join(dir, "starts.log"), `${process.pid}\n`);
 const version = json("behavior.json", {}).version ?? "1.0.0";
+let initialized = false;
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
@@ -22,10 +23,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (message.id === undefined) return;
   const reply = (result) => send({ id: message.id, result });
+  if (message.method !== "initialize" && !initialized) {
+    return send({ id: message.id, error: { code: -32000, message: "Request arrived before initialize completed" } });
+  }
   switch (message.method) {
-    case "initialize":
+    case "initialize": {
       if (behavior.initialize === "exit") process.exit(1);
-      return reply({ name: behavior.initialize === "mismatch" ? "other" : "scripted", version, sources: ["scripted-item"] });
+      const finish = () => {
+        initialized = true;
+        reply({ name: behavior.initialize === "mismatch" ? "other" : "scripted", version, sources: ["scripted-item"] });
+      };
+      return behavior.initialize === "slow" ? setTimeout(finish, 100) : finish();
+    }
     case "canonicalize": {
       const id = /^scripted:\/\/items\/([a-z0-9]+)$/.exec(message.params.url)?.[1];
       if (!id) return send({ id: message.id, error: { code: -32602, message: "Unsupported URL" } });
@@ -45,6 +54,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const evidence = { kind: "thread", kindVersion: 1, observedAt: message.params.now,
         replyCount: { coverage: "complete", value: entries.length }, latestReply: { coverage: "complete", value: null },
         rootAuthor: { coverage: "complete", value: null }, latestEdit: { coverage: "complete", value: null } };
+      if (behavior.read === "invalid-evidence") evidence.replyCount.value = "unknown";
+      if (behavior.read === "invalid-envelope") return process.stdout.write("null\n");
       let unit = { outcome: "full", items };
       if (behavior.read === "scan") {
         const chunk = Number(message.params.cache.chunk ?? 0);

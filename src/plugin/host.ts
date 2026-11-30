@@ -6,7 +6,7 @@ import { RELEASE } from "../core/version.js";
 import type { Logger } from "../daemon/log.js";
 import { RemoteError } from "../protocol/connection.js";
 import { inside } from "./manifest.js";
-import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, type Manifest } from "./protocol.js";
+import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, runtimeReadResult, type Manifest } from "./protocol.js";
 
 export const MAX_LINE_BYTES = 1024 * 1024;
 export const LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5000, maxProjectionBytes: 64 * 1024 };
@@ -181,8 +181,8 @@ export class PluginHost {
   private async ensure(): Promise<Running> {
     if (this.disabledReason !== undefined) throw new HostError("disabled", `Plugin ${this.name} is disabled: ${this.disabledReason}`);
     if (this.stopped || this.draining) throw new HostError("stopped", `Plugin ${this.name} is stopped`);
-    if (this.running) return this.running;
     if (this.starting) return this.starting;
+    if (this.running) return this.running;
     if (this.backoffUntil > this.now()) {
       throw new HostError("backoff", `Plugin ${this.name} is restarting after a crash; retry after ${new Date(this.backoffUntil).toISOString()}`);
     }
@@ -317,6 +317,9 @@ export class PluginHost {
     } catch {
       return this.violation(running, "a line is not JSON");
     }
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      return this.violation(running, "a message must be an object");
+    }
     if (typeof message.method === "string") {
       if (message.id !== undefined) {
         // The plugin cannot call the daemon: watch operations are not reachable from plugins.
@@ -357,7 +360,8 @@ export class PluginHost {
     }
     const definition = method(request.method);
     if (definition?.result) {
-      const result = check(definition.result, message.result, `${request.method}.result`);
+      const schema = request.method === "read" ? runtimeReadResult : definition.result;
+      const result = check(schema, message.result, `${request.method}.result`);
       if (!result.ok) {
         this.writeLog("error", `invalid reply: ${result.error}`);
         request.reject(new HostError("protocol", `Invalid ${request.method} reply from ${this.name}: ${result.error}`));

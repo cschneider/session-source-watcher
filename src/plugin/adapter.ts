@@ -226,11 +226,14 @@ export class PluginSource implements SourceAdapter<unknown> {
   /** Rules the schema cannot express; a violation fails the whole read. */
   private invalid(reply: PluginReadResult, due: ReadonlySet<string>): string | undefined {
     let count = 0;
+    const keys = new Set<string>();
     for (const [unit, outcome] of Object.entries(reply.units)) {
       if (!due.has(unit)) return `units.${unit}: not a due unit`;
       if (!("items" in outcome)) continue;
       count += outcome.items.length;
       for (const item of outcome.items) {
+        if (keys.has(item.key)) return `units.${unit}.items: duplicate key ${item.key}`;
+        keys.add(item.key);
         if (!this.categories.includes(item.category)) return `units.${unit}.items.${item.key}: category ${item.category} is not declared`;
         if (Buffer.byteLength(JSON.stringify(item.projection)) > LIMITS.maxProjectionBytes) return `units.${unit}.items.${item.key}: projection exceeds ${LIMITS.maxProjectionBytes} bytes`;
       }
