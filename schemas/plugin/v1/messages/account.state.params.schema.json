@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/account.state.params.schema.json",
+  "title": "account.state.params",
+  "type": "object",
+  "properties": {
+    "account": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "sign-in-required"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "maxLength": 500
+    }
+  },
+  "required": [
+    "account",
+    "state"
+  ],
+  "additionalProperties": false
+}

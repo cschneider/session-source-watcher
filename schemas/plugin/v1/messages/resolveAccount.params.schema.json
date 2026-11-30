@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/resolveAccount.params.schema.json",
+  "title": "resolveAccount.params",
+  "type": "object",
+  "properties": {
+    "type": {
+      "description": "Lowercase source type; dots are reserved for built-in types",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "locator": {}
+  },
+  "required": [
+    "type",
+    "locator"
+  ],
+  "additionalProperties": false
+}

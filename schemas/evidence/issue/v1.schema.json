@@ -1,0 +1,574 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/evidence/issue/v1.schema.json",
+  "title": "issue evidence, version 1",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "const": "issue"
+    },
+    "kindVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "observedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed"
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "not_planned",
+                    "duplicate",
+                    "other"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "statusName": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "title": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "assignees": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "labels": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "maxItems": 200,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "priority": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "dueDate": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "updated": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "latestComment": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "author": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "updated": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "author",
+                    "updated"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "extension": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "maxLength": 100,
+          "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9_-]*)+$"
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "additionalProperties": {}
+    }
+  },
+  "required": [
+    "kind",
+    "kindVersion",
+    "observedAt",
+    "state",
+    "resolution",
+    "statusName",
+    "title",
+    "assignees",
+    "labels",
+    "priority",
+    "dueDate",
+    "updated",
+    "latestComment"
+  ],
+  "additionalProperties": false
+}

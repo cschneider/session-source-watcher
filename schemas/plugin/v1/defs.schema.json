@@ -1,0 +1,687 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json",
+  "title": "Shared definitions of the source plugin protocol",
+  "$defs": {
+    "Checkpoint": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "partial",
+            "failed"
+          ]
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "lastFullAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "coverage"
+      ],
+      "additionalProperties": false
+    },
+    "IconPart": {
+      "type": "object",
+      "properties": {
+        "shape": {
+          "type": "string",
+          "enum": [
+            "path",
+            "circle",
+            "rect",
+            "line"
+          ]
+        },
+        "attrs": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 500
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "shape",
+        "attrs"
+      ],
+      "additionalProperties": false
+    },
+    "KnownItem": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "unit": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,49}$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fingerprint": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "key",
+        "unit",
+        "fingerprint"
+      ],
+      "additionalProperties": false
+    },
+    "ManifestSource": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "Lowercase source type; dots are reserved for built-in types",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        },
+        "hosts": {
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "description": "Scheme and host, such as https://tracker.example",
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^[a-z][a-z0-9+.-]*:\\/\\/[^/?#\\s@]+$"
+          }
+        },
+        "urlPatterns": {
+          "description": "Regular expressions, each anchored with ^ to a scheme and host listed in hosts",
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 500
+          }
+        },
+        "units": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/ReadUnit"
+          }
+        },
+        "categories": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+          }
+        },
+        "defaults": {
+          "type": "object",
+          "properties": {
+            "cadenceS": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 86400
+            },
+            "minCadenceS": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 86400
+            },
+            "until": {
+              "maxItems": 10,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 50
+              }
+            }
+          },
+          "required": [
+            "cadenceS",
+            "minCadenceS",
+            "until"
+          ],
+          "additionalProperties": false
+        },
+        "readDeadlineS": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 120
+        },
+        "projectionVersion": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "urgency": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "immediate",
+              "batched",
+              "low",
+              "passive"
+            ]
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "issue",
+                "change",
+                "thread"
+              ]
+            },
+            "kindVersion": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "extension": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9_-]*)+$"
+                },
+                "version": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "schema": {
+                  "description": "JSON Schema file in the plugin directory",
+                  "type": "string",
+                  "maxLength": 200,
+                  "pattern": "^(?!\\/)(?!.*(?:^|\\/)\\.\\.(?:\\/|$))[^\\0\\\\]+$"
+                }
+              },
+              "required": [
+                "type",
+                "version",
+                "schema"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "kindVersion"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "type",
+        "hosts",
+        "urlPatterns",
+        "units",
+        "categories",
+        "defaults",
+        "projectionVersion",
+        "urgency"
+      ],
+      "additionalProperties": false
+    },
+    "ObservedItem": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "Stable provider ID within the source, never a list position",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+        },
+        "version": {
+          "description": "Provider version: update time, revision or SHA",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "projection": {
+          "description": "Normalized state compared across reads, without volatile fields",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "transitionFields": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "actor": {
+          "description": "Who caused the change, from provider-attributed data only",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "occurredAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "summary": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "number"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "key",
+        "category",
+        "projection",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "ReadResult": {
+      "type": "object",
+      "properties": {
+        "units": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,49}$"
+          },
+          "additionalProperties": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/UnitResult"
+          }
+        },
+        "cache": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "nextDueS": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,49}$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          }
+        },
+        "status": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/SourceStatus"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/evidence/issue/v1.schema.json"
+            },
+            {
+              "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/evidence/change/v1.schema.json"
+            },
+            {
+              "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/evidence/thread/v1.schema.json"
+            }
+          ]
+        },
+        "terminal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "rateLimit": {
+          "type": "object",
+          "properties": {
+            "remaining": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "limit": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "resetAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "remaining",
+            "limit",
+            "resetAt"
+          ],
+          "additionalProperties": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "auth",
+                "not-found",
+                "rate-limit",
+                "network",
+                "server"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "retryAfterS": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 86400
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "units",
+        "cache"
+      ],
+      "additionalProperties": false
+    },
+    "ReadUnit": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,49}$"
+        },
+        "category": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+        },
+        "model": {
+          "type": "string",
+          "enum": [
+            "snapshot",
+            "delta",
+            "query"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "SourceStatus": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "turn": {
+          "type": "string",
+          "enum": [
+            "session",
+            "others",
+            "none"
+          ]
+        },
+        "urgency": {
+          "type": "string",
+          "enum": [
+            "immediate",
+            "batched",
+            "low",
+            "passive"
+          ]
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "active",
+            "draft",
+            "done",
+            "closed",
+            "attention"
+          ]
+        },
+        "icon": {
+          "maxItems": 12,
+          "type": "array",
+          "items": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/IconPart"
+          }
+        }
+      },
+      "required": [
+        "state",
+        "label",
+        "turn",
+        "tone",
+        "icon"
+      ],
+      "additionalProperties": false
+    },
+    "UnitResult": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "unchanged"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "full"
+            },
+            "items": {
+              "maxItems": 5000,
+              "type": "array",
+              "items": {
+                "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/ObservedItem"
+              }
+            },
+            "scope": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "outcome",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "delta"
+            },
+            "items": {
+              "maxItems": 5000,
+              "type": "array",
+              "items": {
+                "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/ObservedItem"
+              }
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "outcome",
+            "items",
+            "cursor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "partial"
+            },
+            "items": {
+              "maxItems": 5000,
+              "type": "array",
+              "items": {
+                "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/ObservedItem"
+              }
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "scan": {
+              "description": "Scan chunk of a snapshot unit; the complete chunk ends the pass",
+              "type": "object",
+              "properties": {
+                "generation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "generation"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "outcome",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "failed"
+            },
+            "error": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "outcome",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

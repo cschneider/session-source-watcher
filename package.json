@@ -10,6 +10,8 @@
   },
   "scripts": {
     "build": "tsc",
+    "schemas": "tsc && node scripts/schemas.mjs",
+    "schemas:check": "tsc && node scripts/schemas.mjs --check",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "tsc -p tsconfig.test.json && node --disable-warning=ExperimentalWarning --test --test-reporter=spec \".test-build/test/**/*.test.js\"",
     "package:copilot": "node scripts/package-copilot.mjs",
