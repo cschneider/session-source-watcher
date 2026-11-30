@@ -263,7 +263,8 @@ export class PluginHost {
     } catch (error) {
       if (error instanceof RemoteError) this.disable(`initialize failed: ${error.message}`);
       else if (error instanceof HostError && error.reason === "protocol") this.disable(`initialize: ${error.message}`);
-      else if (!running.expectedExit) this.recordCrash("initialize did not answer");
+      // An exit before the reply was already counted as a crash; a silent plugin was not.
+      else if (error instanceof HostError && error.reason === "timeout" && !running.expectedExit) this.recordCrash("initialize did not answer");
       if (this.running === running) void this.terminate(running);
       throw error;
     }

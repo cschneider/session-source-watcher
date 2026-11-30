@@ -14,7 +14,7 @@ import { resolvePaths } from "../src/protocol/paths.js";
 import { PluginSource, type AccountGap, type AccountStates } from "../src/plugin/adapter.js";
 import { runConformance } from "../src/plugin/conformance.js";
 import { HostError, PluginHost, type HostTimings } from "../src/plugin/host.js";
-import { installPlugin, pluginStateDir, readInstalled, setEnabled, verifyFiles } from "../src/plugin/install.js";
+import { installPlugin, pluginStateDir, readInstalled, removePlugin, setEnabled, verifyFiles } from "../src/plugin/install.js";
 import { loadManifest } from "../src/plugin/manifest.js";
 import type { PluginStatus } from "../src/plugin/manager.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
@@ -151,6 +151,21 @@ describe("plugin process host", () => {
     }
   });
 
+  it("counts a plugin that exits during initialize as one crash per start", async () => {
+    const { host, disabled } = scriptedHost({ backoffMs: 10, maxCrashes: 3, crashWindowMs: 60_000 }, { initialize: "exit" });
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const params = readParams(5000);
+        await assert.rejects(host.request("read", params, params["deadline"] as number), HostError);
+        assert.equal(host.state === "disabled", attempt === 3, `disabled only after crash ${attempt} of 3`);
+        await wait(60);
+      }
+      assert.match(disabled[0] ?? "", /crashed 3 times/);
+    } finally {
+      await host.close();
+    }
+  });
+
   it("disables a plugin whose initialize reply does not match its manifest", async () => {
     const { host, disabled } = scriptedHost({}, { initialize: "mismatch" });
     try {
@@ -234,6 +249,14 @@ describe("plugin installation and trust", () => {
     const schema = copyPlugin(sample);
     writeFileSync(join(schema, "schemas/sample-record.extension.json"), JSON.stringify({ type: "object", properties: { a: { type: "string", format: "email" } } }));
     assert.throws(() => loadManifest(schema), /unsupported keywords #\/properties\/a\/format/);
+    const alternation = copyPlugin(sample, (m) => (m["sources"][0].urlPatterns = ["^sample://records/x|https://elsewhere\\.example/"]));
+    assert.throws(() => loadManifest(alternation), /must start with \^ and a host/);
+    const grouped = copyPlugin(sample, (m) => (m["sources"][0].urlPatterns = ["^sample://records/(a|b)$"]));
+    assert.doesNotThrow(() => loadManifest(grouped), "alternation inside a group keeps the anchor");
+    const escapes = copyPlugin(sample, (m) => (m["command"] = ["node", "../../shared/main.mjs"]));
+    assert.throws(() => loadManifest(escapes), /outside the plugin directory/);
+    const option = copyPlugin(sample, (m) => (m["command"] = ["node", "--import", "main.mjs", "main.mjs"]));
+    assert.throws(() => loadManifest(option), /Node.js option --import is not allowed/);
     const future = copyPlugin(sample, (m) => (m["protocol"] = 2));
     assert.throws(() => loadManifest(future), /version 2 is not supported/);
     const outside = copyPlugin(sample, (m) => (m["command"] = ["../evil.sh"]));
@@ -546,6 +569,36 @@ describe("plugin sources in the daemon", () => {
     await h.cleanup();
     assert.equal(alive(pid), false);
     h = await startHarness(undefined, [], { plugins: false });
+  });
+
+  it("keeps watches of a removed plugin manageable and reads them right away after reinstalling", async () => {
+    installSample();
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      const watch = await chat.request<WatchView>("watch.add", { source: "sample://records/one" });
+      await h.daemon.collect();
+      removePlugin(h.paths, "sample");
+      await h.daemon.plugins.reload();
+      h.clock.advance(301_000);
+      await h.daemon.collect();
+      assert.match((await chat.request<{ watches: WatchView[] }>("watch.list")).watches[0]!.coverage, /not installed/);
+      // Expiry and user actions on the orphaned watch must not stop collection.
+      h.daemon.store.run("UPDATE subscriptions SET expires_at = ? WHERE id = ?", h.clock.now() - 1, watch.id);
+      await h.daemon.collect();
+      const second = await chat.request<WatchView>("watch.add", { source: "test://other" });
+      await h.daemon.collect();
+      assert.equal(h.source.reads > 0, true, "other sources are still read");
+      await chat.request("watch.remove", { watch: second.id });
+
+      installPlugin(h.paths, sample, builtIns);
+      await h.daemon.plugins.reload();
+      const group = h.daemon.store.get<{ next_run_at: number; health: string }>("SELECT next_run_at, health FROM collection_groups WHERE source_type = 'sample-record'")!;
+      assert.ok(group.next_run_at <= h.clock.now(), "the reinstalled plugin's watches are due now");
+      assert.notEqual(group.health, "blocked");
+    } finally {
+      chat.close();
+    }
   });
 
   it("disables a plugin whose installed files changed", async () => {

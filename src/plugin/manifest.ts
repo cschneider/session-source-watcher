@@ -47,10 +47,32 @@ export function literalPrefix(pattern: string): string | undefined {
   return prefix;
 }
 
+/** Whether a pattern has an alternation outside groups and classes, which would end its anchor. */
+export function topLevelAlternation(pattern: string): boolean {
+  let depth = 0;
+  let inClass = false;
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index];
+    if (char === "\\") {
+      index++;
+      continue;
+    }
+    if (inClass) {
+      if (char === "]") inClass = false;
+      continue;
+    }
+    if (char === "[") inClass = true;
+    else if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === "|" && depth === 0) return true;
+  }
+  return false;
+}
+
 /** A pattern is anchored when its required literal start is a declared host followed by a slash. */
 function anchored(pattern: string, hosts: readonly string[]): boolean {
   const prefix = literalPrefix(pattern);
-  return prefix !== undefined && hosts.some((host) => prefix.startsWith(`${host}/`));
+  return prefix !== undefined && !topLevelAlternation(pattern) && hosts.some((host) => prefix.startsWith(`${host}/`));
 }
 
 function sourceRules(source: ManifestSource, dir: string, schemas: Map<string, Record<string, unknown>>): string[] {
@@ -119,8 +141,14 @@ export function loadManifest(dir: string): LoadedManifest {
     if (!path || !existsSync(path)) problems.push(`plugin.json.command: ${program} must be node or a file in the plugin directory`);
     else if (lstatSync(path).isSymbolicLink()) problems.push(`plugin.json.command: ${program} is a symbolic link`);
   }
+  // Every argument stays inside the plugin directory, so the hashes cover the code that runs.
   for (const arg of manifest.command.slice(1)) {
-    if (isAbsolute(arg)) problems.push(`plugin.json.command: absolute path ${arg}; use paths relative to the plugin directory`);
+    if (program === "node" && arg.startsWith("-")) problems.push(`plugin.json.command: Node.js option ${arg} is not allowed`);
+    else if (!inside(dir, arg)) problems.push(`plugin.json.command: ${arg} is outside the plugin directory`);
+  }
+  if (program === "node") {
+    const script = manifest.command[1] ? inside(dir, manifest.command[1]) : undefined;
+    if (!script || !existsSync(script) || lstatSync(script).isSymbolicLink()) problems.push("plugin.json.command: node needs a script in the plugin directory");
   }
   const types = new Set<string>();
   const hosts = new Set<string>();

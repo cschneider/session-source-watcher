@@ -76,8 +76,9 @@ export class PluginSource implements SourceAdapter<unknown> {
     return this.manifest.signIn ? `run "ssw plugin run ${this.plugin} ${this.manifest.signIn}"` : `see the ${this.plugin} plugin's documentation`;
   }
 
+  /** A URL on one of the declared hosts that a pattern accepts. */
   matches(url: string): boolean {
-    return this.patterns.some((pattern) => pattern.test(url));
+    return this.hosts.some((host) => url.startsWith(`${host}/`)) && this.patterns.some((pattern) => pattern.test(url));
   }
 
   urgency(category: string): Urgency {

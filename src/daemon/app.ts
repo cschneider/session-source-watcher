@@ -428,7 +428,8 @@ export class App {
 
   refreshCadence(groupId: string): void {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", groupId);
-    if (!group) return;
+    // A watch of an uninstalled plugin type keeps its cadence until the type returns.
+    if (!group || !this.sources.has(group.source_type)) return;
     const adapter = this.sources.get(group.source_type);
     const policies = this.store
       .all<{ policy_json: string }>("SELECT policy_json FROM subscriptions WHERE group_id = ? AND state = 'active'", groupId)
@@ -475,6 +476,7 @@ export class App {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
       const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+      if (!this.sources.has(group.source_type)) throw refuse(`Source type ${group.source_type} is not installed; pause or remove the watch instead.`);
       const adapter = this.sources.get(group.source_type);
       const changes = params.changes ?? json<string[]>(subscription.changes_json, []);
       const unknown = changes.filter((change) => !adapter.categories.includes(change));
@@ -632,6 +634,18 @@ export class App {
   structuredSupport: (bindingId: string) => StructuredSupport | undefined = () => undefined;
   /** The sign-in gap of an account read by a plugin source; set by the plugin manager. */
   accountGap: (type: string, account: string) => { plugin: string; hint: string; message?: string } | undefined = () => undefined;
+
+  /** Read watches of source types that were missing, such as a reinstalled plugin's, right away. */
+  wakeInstalled(types: readonly string[]): void {
+    if (!types.length) return;
+    const marks = types.map(() => "?").join(", ");
+    const woken = this.store.run(
+      `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = 'stale', last_error = NULL
+       WHERE source_type IN (${marks}) AND state <> 'completed' AND last_error LIKE 'unavailable: source type %'`,
+      this.clock.now(), ...types,
+    );
+    if (woken) this.emit("watches");
+  }
 
   /** Bring reads of these types and account forward, as after a sign-in. */
   wakeAccount(types: readonly string[], account: string): void {

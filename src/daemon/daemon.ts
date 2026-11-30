@@ -83,6 +83,7 @@ export class Daemon {
     this.app = new App(this.store, options.sources, this.clock, settings);
     this.plugins = new PluginManager(options.paths, options.sources, this.store, this.log,
       (types, account) => this.app.wakeAccount(types, account),
+      (types) => this.app.wakeInstalled(types),
       options.plugins ? options.plugins.timings : undefined, () => this.clock.now());
     this.app.accountGap = (type, account) => this.plugins.accountGap(type, account);
     this.pluginsReady = options.plugins === false ? Promise.resolve() : this.plugins.reload();

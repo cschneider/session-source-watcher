@@ -24,6 +24,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const reply = (result) => send({ id: message.id, result });
   switch (message.method) {
     case "initialize":
+      if (behavior.initialize === "exit") process.exit(1);
       return reply({ name: behavior.initialize === "mismatch" ? "other" : "scripted", version, sources: ["scripted-item"] });
     case "canonicalize": {
       const id = /^scripted:\/\/items\/([a-z0-9]+)$/.exec(message.params.url)?.[1];

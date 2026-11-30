@@ -44,6 +44,8 @@ export class PluginManager implements AccountStates {
     private readonly log: Logger,
     /** An account can be read again: bring its sources' reads forward. */
     private readonly onAccountReady: (types: string[], account: string) => void,
+    /** Source types became available, such as after reinstalling a removed plugin. */
+    private readonly onTypesInstalled: (types: string[]) => void,
     private readonly timings?: Partial<HostTimings>,
     private readonly now: () => number = Date.now,
   ) {}
@@ -130,6 +132,7 @@ export class PluginManager implements AccountStates {
       }
       this.sources.register(adapter);
     }
+    this.onTypesInstalled(adapters.map((adapter) => adapter.type));
     return { plugin, host, adapters };
   }
 

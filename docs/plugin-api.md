@@ -79,7 +79,8 @@ paths.
   before plugin patterns.
 - `remove` deletes the files and record but keeps the plugin's state
   directory unless `--purge` is given. Watches of a removed or disabled plugin
-  stay and show the gap.
+  stay and show the gap; they can be paused or removed, and are read again
+  right away when the plugin is installed again.
 
 The daemon notices `install`, `enable`, `disable` and `remove` immediately
 when it runs, and otherwise loads plugins when it starts.
@@ -123,13 +124,13 @@ when it runs, and otherwise loads plugins when it starts.
 | `protocol` | Protocol major version. This watcher supports 1; other versions are refused at installation. |
 | `name` | Lowercase letters, digits and hyphens; unique among installed plugins; used in `ssw plugin` commands. |
 | `version` | Semantic version, shown in diagnostics. Upgrades keep checkpoints, items and pending events; see `projectionVersion`. |
-| `command` | Program and arguments relative to the plugin directory. `node` means the daemon's Node.js. No shell; no absolute paths. |
+| `command` | Program and arguments relative to the plugin directory. `node` means the daemon's Node.js; its first argument is the script, and Node.js options are not allowed. Every argument stays inside the plugin directory, so the recorded hashes cover the code that runs. No shell. |
 | `concurrency` | Maximum concurrent requests the plugin accepts (1–8). |
 | `budget` | Optional provider-call limit per budget key and hour. Each read reserves a `callAllowance`: `callsPerRead`, or a twentieth of `callsPerHour` by default, never more than remains. The daemon delays reads it cannot reserve. |
 | `signIn` | Optional interactive command that signs in; `ssw doctor`, `watch.list` and the panel name `ssw plugin run <name> <signIn>`. |
 | `sources[].type` | Lowercase letters, digits and hyphens, globally unique. Dots are reserved for built-in types such as `github.pull_request`. |
 | `hosts` | Schemes and hosts this type claims, such as `https://tracker.example`. |
-| `urlPatterns` | Regular expressions (JavaScript, Unicode mode) for URLs this type accepts. Each must start with `^`, then one of `hosts`, then `/`. A match routes `watch.add` to `canonicalize`. |
+| `urlPatterns` | Regular expressions (JavaScript, Unicode mode) for URLs this type accepts. Each must start with `^`, then one of `hosts`, then `/`, without a top-level `\|`. A URL that matches and starts with a declared host routes `watch.add` to `canonicalize`. |
 | `units` | Read units with unique names; each unit's category must be listed in `categories`. |
 | `categories` | Every category the plugin may emit; a read with other categories is rejected. Subscriptions filter by these. |
 | `defaults` | Default and minimum cadence in seconds (at least 10), and terminal states that end collection. A subscription can pass `policy.until: []` to keep reading after a terminal state. |
