@@ -6,19 +6,21 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { FakeClock } from "../src/core/clock.js";
 import { readSettings } from "../src/daemon/settings.js";
-import { FakeAdapter, FakeSource, flush, startHarness } from "./helpers.js";
+import { FakeAdapter, FakeSource, flush, startHarness, user } from "./helpers.js";
+import type { WatchView } from "../src/protocol/methods.js";
 
 it("loads defaults and validates per-user settings", () => {
   const dir = mkdtempSync(join(tmpdir(), "ssw-settings-"));
   const path = join(dir, "settings.json");
   try {
     assert.deepEqual(readSettings(dir), {
-      batchSeconds: 30, githubIssuePollSeconds: 120, githubPullRequestPollSeconds: 120,
+      batchSeconds: 30, githubIssuePollSeconds: 300, githubPullRequestPollSeconds: 300,
+      activePollSeconds: 30, activeWindowSeconds: 600,
     });
     writeFileSync(path, JSON.stringify({ batchSeconds: 10, githubIssuePollSeconds: 300 }));
     assert.equal(readSettings(dir).batchSeconds, 10);
     assert.equal(readSettings(dir).githubIssuePollSeconds, 300);
-    for (const invalid of ["{", '{"batchSeconds":4}', '{"batchSeconds":31}', '{"lowSeconds":15}', '{"githubIssuePollSeconds":29}', '{"githubPullRequestPollSeconds":"30"}', '{"unknown":1}']) {
+    for (const invalid of ["{", '{"batchSeconds":4}', '{"batchSeconds":31}', '{"lowSeconds":15}', '{"githubIssuePollSeconds":29}', '{"githubPullRequestPollSeconds":"30"}', '{"activePollSeconds":29}', '{"activeWindowSeconds":0}', '{"unknown":1}']) {
       writeFileSync(path, invalid);
       assert.throws(() => readSettings(dir), /Invalid watcher settings/);
     }
@@ -70,6 +72,95 @@ it("applies configured cadence to shared existing watches after restart without 
     a.close();
     b.close();
     await h.daemon.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("wakes on observed activity, sleeps after ten minutes, and allows a user to wake one watch", async () => {
+  const source = new FakeSource();
+  Object.defineProperty(source, "type", { value: "github.pull_request" });
+  const dir = mkdtempSync(join(tmpdir(), "ssw-sleeping-"));
+  const h = await startHarness({ dir, clock: new FakeClock(), source });
+  const a = await FakeAdapter.connect(h.paths, "one");
+  const b = await FakeAdapter.connect(h.paths, "two");
+  const ui = await user(h.paths);
+  try {
+    const first = await a.request<WatchView>("watch.add", { source: "test://pr", changes: ["comments"] });
+    const second = await b.request<WatchView>("watch.add", { source: "test://pr", changes: ["state"] });
+    await h.daemon.collect();
+    assert.equal(first.polling?.state, "active");
+    const group = () => h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!;
+    assert.equal(group().next_run_at, h.clock.now() + 30_000);
+
+    h.clock.advance(600_000);
+    await h.daemon.collect();
+    assert.equal(group().next_run_at, h.clock.now() + 300_000);
+    let list = await a.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(list.watches[0]?.polling?.state, "sleeping");
+    const sleeping = h.clock.now();
+    source.items.push(source.comment("1", "A review comment"));
+    h.clock.advance(300_000);
+    await h.daemon.collect();
+    assert.equal(group().next_run_at, h.clock.now() + 30_000);
+    list = await a.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(list.watches[0]?.polling?.activeUntil, new Date(h.clock.now() + 600_000).toISOString());
+    const other = await b.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(other.watches[0]?.polling?.state, "sleeping", "unsubscribed activity does not wake another watch");
+    h.clock.advance(30_000);
+    await h.daemon.collect();
+    list = await a.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(list.watches[0]?.polling?.activeUntil, new Date(sleeping + 300_000 + 600_000).toISOString(), "unchanged reads do not extend the window");
+
+    source.items.push({ key: "state:1", category: "state", version: "1", projection: { state: "open" }, summary: { what: "state" } });
+    h.clock.advance(30_000);
+    await h.daemon.collect();
+    const stateActivity = await b.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(stateActivity.watches[0]?.polling?.state, "active", "state changes also wake their subscribers");
+    h.clock.advance(600_000);
+    await h.daemon.collect();
+    await assert.rejects(a.request("watch.wake", { watch: first.id }), /user authority/);
+    await ui.request("watch.wake", { session: b.bindingId, watch: second.id });
+    const woke = await b.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(woke.watches[0]?.polling?.state, "active");
+    assert.equal(group().next_run_at, h.clock.now(), "manual wake schedules an immediate read");
+  } finally {
+    a.close(); b.close(); ui.close();
+    await h.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("preserves wakes and new subscriptions made while a read is in flight without bypassing backoff", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-wake-race-"));
+  const source = new FakeSource();
+  Object.defineProperty(source, "type", { value: "github.issue" });
+  const h = await startHarness({ dir, clock: new FakeClock(), source });
+  const a = await FakeAdapter.connect(h.paths, "one");
+  const b = await FakeAdapter.connect(h.paths, "two");
+  const ui = await user(h.paths);
+  try {
+    const watch = await a.request<WatchView>("watch.add", { source: "test://issue" });
+    await h.daemon.collect();
+    h.clock.advance(600_000);
+    await h.daemon.collect();
+    h.clock.advance(300_000);
+    source.duringRead = async () => {
+      source.duringRead = undefined;
+      await ui.request("watch.wake", { session: a.bindingId, watch: watch.id });
+      await b.request("watch.add", { source: "test://issue" });
+    };
+    await h.daemon.collect();
+    assert.equal(h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!.next_run_at, h.clock.now());
+    assert.equal(h.daemon.store.get<{ next_due_at: number }>("SELECT MAX(next_due_at) AS next_due_at FROM checkpoints")!.next_due_at, h.clock.now());
+    await h.daemon.collect();
+    assert.equal(source.lastInput?.cadenceS, 30);
+
+    h.daemon.store.run("UPDATE collection_groups SET failures = 1, next_run_at = ?", h.clock.now() + 900_000);
+    await ui.request("watch.wake", { session: a.bindingId, watch: watch.id });
+    assert.equal(h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!.next_run_at, h.clock.now() + 900_000);
+  } finally {
+    a.close(); b.close(); ui.close();
+    await h.cleanup();
     rmSync(dir, { recursive: true, force: true });
   }
 });

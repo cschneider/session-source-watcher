@@ -50,6 +50,7 @@ export interface SubscriptionRow {
   baselined_at: number | null;
   expires_at: number | null;
   created_at: number;
+  active_until: number | null;
 }
 
 export interface EventRow {

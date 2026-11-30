@@ -20,6 +20,7 @@ export const STATUS_CONFIRM_MS = 20_000;
 interface Captured {
   id: string;
   generation: number;
+  activeUntil: number | null;
 }
 
 /**
@@ -118,7 +119,7 @@ export class Collector {
     const adapter = this.app.sources.get(group.source_type);
     const now = this.clock.now();
     const subscriptions = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
-    const captured: Captured[] = subscriptions.map((s) => ({ id: s.id, generation: s.generation }));
+    const captured: Captured[] = subscriptions.map((s) => ({ id: s.id, generation: s.generation, activeUntil: s.active_until }));
     const categories = [...new Set(subscriptions.flatMap((s) => json<string[]>(s.changes_json, [])))];
     const checkpointRows = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
     const checkpoints = new Map<string, Checkpoint>(
@@ -131,8 +132,8 @@ export class Collector {
       .map((unit) => unit.name)
       .filter((unit) => unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
     const items = this.loadItems(group.id);
-    let cadenceS = group.cadence_s * this.budgetFactor(group);
-    if (group.terminal && group.state === "active") cadenceS *= 10;
+    let cadenceS = this.cadence(group, subscriptions, now);
+    if (!group.source_type.startsWith("github.") && group.terminal && group.state === "active") cadenceS *= 10;
 
     let result: ReadResult;
     try {
@@ -160,6 +161,12 @@ export class Collector {
       this.log.error(`commit failed for ${group.source_key}: ${error instanceof Error ? error.message : String(error)}`);
       this.store.run("UPDATE collection_groups SET lease_owner = NULL, lease_until = NULL WHERE id = ?", group.id);
     }
+  }
+
+  private cadence(group: GroupRow, subscriptions: SubscriptionRow[], now: number): number {
+    const active = group.source_type.startsWith("github.") &&
+      subscriptions.some((subscription) => subscription.active_until !== null && subscription.active_until > now);
+    return (active ? Math.min(group.cadence_s, this.app.settings.activePollSeconds) : group.cadence_s) * this.budgetFactor(group);
   }
 
   loadItems(groupId: string): Map<string, KnownItemState> {
@@ -302,6 +309,12 @@ export class Collector {
         .map((c) => ({ captured: c, row: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", c.id) }))
         .filter((entry): entry is { captured: Captured; row: SubscriptionRow } => !!entry.row && entry.row.state === "active" && entry.row.generation === entry.captured.generation);
 
+      const wokeDuringRead = group.source_type.startsWith("github.") &&
+        this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id).some((subscription) => {
+          const before = captured.find((entry) => entry.id === subscription.id);
+          return !before || (subscription.active_until ?? 0) > (before.activeUntil ?? 0);
+        });
+      const awakened = new Set<string>();
       for (const observation of observations) {
         const observationId = ulid(now);
         this.store.run(
@@ -323,6 +336,7 @@ export class Collector {
         for (const { row } of subscriptions) {
           const changes = json<string[]>(row.changes_json, []);
           if (!changes.includes(observation.category)) continue;
+          if (group.source_type.startsWith("github.")) awakened.add(row.id);
           const policy = json<SubscriptionPolicy>(row.policy_json, {});
           // A policy sets how urgent a category is; changes by the watching account are lowered after it.
           const urgency = ownChange(
@@ -355,6 +369,10 @@ export class Collector {
         }
       }
 
+      for (const id of awakened) {
+        this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?", now + this.app.settings.activeWindowSeconds * 1000, id);
+      }
+
       for (const { row } of subscriptions) {
         if (row.baselined_at === null) {
           this.app.completeBaseline(row.id);
@@ -367,7 +385,16 @@ export class Collector {
       const failures = result.error ? current.failures + 1 : 0;
       const anyGap = Object.values(result.units).some((u) => u.outcome === "partial" || u.outcome === "failed");
       let health = anyGap || result.error ? "degraded" : "fresh";
-      let nextRun = now + jitter(cadenceS * 1000);
+      const liveSubscriptions = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
+      let nextCadence = this.cadence(current, liveSubscriptions, now);
+      if (!current.source_type.startsWith("github.") && current.terminal && current.state === "active") nextCadence *= 10;
+      if (wokeDuringRead) {
+        this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, group.id);
+      } else if (nextCadence < cadenceS) {
+        this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?",
+          now + nextCadence * 1000, group.id);
+      }
+      let nextRun = now + (group.source_type.startsWith("github.") ? nextCadence * 1000 : jitter(nextCadence * 1000));
       if (result.error) {
         if (result.error.kind === "auth") {
           health = "blocked";
@@ -378,6 +405,7 @@ export class Collector {
           nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1000 * 2 ** failures);
         }
       }
+      if (!result.error && wokeDuringRead) nextRun = now;
       const dueTimes = this.store
         .all<{ next_due_at: number }>("SELECT next_due_at FROM checkpoints WHERE group_id = ? AND unit <> 'state'", group.id)
         .map((r) => r.next_due_at);

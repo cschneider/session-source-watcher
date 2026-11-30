@@ -260,15 +260,18 @@ reads match. Evidence never crosses account boundaries because two URLs match.
 
 ### Scheduling and provider budgets
 
-- Each subscription states a desired cadence; a collection group runs at the
-  fastest cadence of its active members, bounded by provider minimums.
-- Schedules are jittered so restarts and many watches do not align.
+- Each subscription states a desired sleeping cadence; GitHub subscriptions
+  check at an active cadence for a window after creation, observed activity or
+  a manual wake. A group shared by subscriptions uses the fastest cadence of
+  its members, bounded by provider minimums.
+- Non-GitHub schedules are jittered; GitHub active and sleeping intervals are
+  fixed scheduling targets.
 - Reads use conditional requests (`ETag`, `If-Modified-Since`) and cursors
   wherever providers support them; a "not modified" response is complete
   coverage at minimal cost.
 - Each provider account has a request budget derived from its rate-limit
-  headers. When the budget is low, the scheduler stretches cadences by
-  urgency and records the reduced freshness instead of failing silently.
+  headers. When the budget is low, the scheduler stretches cadences and
+  records the reduced freshness instead of failing silently.
 - Errors use exponential backoff per collection group. Authentication failures
   stop the group, mark it as needing the user, and do not retry in a loop.
 - Optional push hints (provider webhooks, file system events) trigger an early

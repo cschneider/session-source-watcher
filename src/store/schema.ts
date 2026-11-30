@@ -193,4 +193,7 @@ CREATE TABLE budgets (
 ALTER TABLE collection_groups ADD COLUMN status_json TEXT;
 ALTER TABLE collection_groups ADD COLUMN status_candidate TEXT;
 `,
+  `
+ALTER TABLE subscriptions ADD COLUMN active_until INTEGER;
+`,
 ];

@@ -111,12 +111,12 @@ And the decision to fix the code came from your request, not from the watcher.
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
 
-After detecting a new pull-request head, the watcher reads reviews, comments and
-checks every 30 seconds for 10 minutes, then returns to its normal cadence.
-Another head change restarts the window. Rate-limit backoff and low-budget
-throttling can slow these reads; refresh the watch to look for a new head sooner.
-The Watches panel shows when the next check is scheduled; notifications can
-bring it forward.
+New GitHub issue and pull-request watches check every 30 seconds for 10 minutes.
+Any observed change in a watch's selected categories restarts its active window.
+After 10 minutes without a change it sleeps and checks every 5 minutes. Click
+the moon icon in the Watches panel to wake it for another 10 minutes. The panel
+shows the next scheduled check; notification hints can bring checks forward.
+Rate limits and failures can delay them.
 New PR commits and merges are delivered immediately when observed, including
 those made by the watching account.
 
@@ -131,23 +131,34 @@ the extension's activation configuration. For example:
 ```json
 {
   "batchSeconds": 30,
-  "githubIssuePollSeconds": 120,
-  "githubPullRequestPollSeconds": 120
+  "githubIssuePollSeconds": 300,
+  "githubPullRequestPollSeconds": 300,
+  "activePollSeconds": 30,
+  "activeWindowSeconds": 600
 }
 ```
 
-All values are whole seconds. The batch wait ranges from 5 to 30; poll
-intervals range from 30 to 86,400. Batched and low-priority changes share the
-batch wait. Omitted
-values use the defaults shown. Invalid JSON, unknown keys and out-of-range
+All values are whole seconds:
+
+- `batchSeconds`: maximum scheduled wait for batched and low-priority changes (5–30).
+- `githubIssuePollSeconds` and `githubPullRequestPollSeconds`: sleeping intervals
+  for issues and pull requests respectively (30–86,400).
+- `activePollSeconds`: check interval during an active window (30–86,400).
+- `activeWindowSeconds`: time after starting, waking, or observing activity before
+  sleeping (30–86,400).
+
+Omitted values use the defaults shown. Invalid JSON, unknown keys and out-of-range
 values prevent the daemon from starting; the startup error identifies the file.
 Settings are read on daemon startup, so restart the daemon to apply changes.
 Existing watches are updated as well.
 
-Collectors shared by watches use the shortest requested interval. A watch's
-explicit cadence replaces the corresponding default for that watch, subject to
-the source minimum. Notification hints, PR head-change acceleration, rate-limit
-backoff and low-budget throttling can change the actual interval. The wait
+Collectors shared by watches use the shortest requested interval. If any watch
+is active, its group uses the shorter of that interval and `activePollSeconds`;
+each watch's active window is tracked separately. A watch's explicit cadence
+replaces its sleeping default, subject to the source minimum. GitHub notification
+hints are checked separately, normally once per minute per source type and
+account, and can trigger earlier reads. Rate-limit backoff and low-budget
+throttling can delay reads. The wait
 values are scheduling targets: a five-second delivery tick, busy or disconnected
 sessions, failures, and machine sleep affect when a message actually arrives.
 Immediate events or large batches can be sent sooner.
