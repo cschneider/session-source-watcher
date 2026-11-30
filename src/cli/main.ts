@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-import { sourceName } from "../core/source.js";
+import { githubHost, sourceName } from "../core/source.js";
 import { execFile, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -172,7 +172,7 @@ async function doctor(): Promise<void> {
   } catch {
     // No mappings.
   }
-  let status: { watches: number; sessions: number; collectors: Array<{ source: string; health: string; error: string | null }> } | undefined;
+  let status: { watches: number; sessions: number; collectors: Array<{ source: string; type?: string; health: string; error: string | null }> } | undefined;
   try {
     const { connection } = await connectDaemon({ role: "cli", client: "ssw-doctor", startTimeoutMs: 1 });
     status = (await connection.request<Record<string, unknown>>("status")) as typeof status;
@@ -181,7 +181,7 @@ async function doctor(): Promise<void> {
     status = undefined;
   }
   for (const collector of status?.collectors ?? []) {
-    const host = /^([\w.-]+\.[a-z]{2,})\//i.exec(collector.source)?.[1];
+    const host = githubHost(collector);
     if (host && ![...targets.keys()].some((key) => key.split("|")[0] === host)) targets.set(host, mappedAccount(host, undefined));
   }
   for (const [key, login] of targets) {

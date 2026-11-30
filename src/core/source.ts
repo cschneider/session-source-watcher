@@ -251,6 +251,15 @@ export function sourceName(source: { type: string; key: string; url: string }): 
   return source.type.includes(".") ? source.key : readableUrl(source.url);
 }
 
+/**
+ * The GitHub host a collector needs credentials for, or undefined for plugin sources. Collectors
+ * from daemons that do not report a type are named by their key, which only has a host when built in.
+ */
+export function githubHost(collector: { source: string; type?: string }): string | undefined {
+  if (collector.type !== undefined && !collector.type.startsWith("github.")) return undefined;
+  return /^([\w.-]+\.[a-z]{2,})\//i.exec(collector.source)?.[1];
+}
+
 /** A URL as people read it: host, path, query and fragment, decoded, without the scheme. */
 export function readableUrl(url: string): string {
   try {

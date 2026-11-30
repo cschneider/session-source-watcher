@@ -188,4 +188,11 @@ describe("source names", () => {
     assert.equal(sourceName({ type: "tracker-issue", key: "tracker-issue:tracker.example:4711", url: "https://tracker.example/browse/ABC-123" }), "tracker.example/browse/ABC-123");
     assert.equal(sourceName({ type: "github.pull_request", key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7" }), "github.com/octo/app#7");
   });
+
+  it("derives GitHub credential hosts only from built-in GitHub collectors", async () => {
+    const { githubHost } = await import("../src/core/source.js");
+    assert.equal(githubHost({ source: "tracker.example/browse/ABC-123", type: "tracker-issue" }), undefined);
+    assert.equal(githubHost({ source: "ghe.example/octo/app#7", type: "github.pull_request" }), "ghe.example");
+    assert.equal(githubHost({ source: "github.com/octo/app#7" }), "github.com");
+  });
 });

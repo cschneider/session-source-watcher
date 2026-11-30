@@ -913,6 +913,7 @@ export class App {
         "SELECT source_key, source_url, source_type, health, state, next_run_at, last_error, account FROM collection_groups WHERE state <> 'completed' ORDER BY source_key",
       ).map((row) => ({
         source: sourceLabel(row.source_key, row.source_url, row.source_type),
+        type: row.source_type,
         account: row.account,
         state: row.state,
         health: row.health,
