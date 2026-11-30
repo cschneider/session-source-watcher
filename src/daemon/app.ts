@@ -605,7 +605,7 @@ export class App {
     if (stored && group.source_type === "github.issue") {
       const adapter = this.sources.get(group.source_type);
       if (adapter.status) {
-        const items = new Map(this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id)
+        const items = new Map(this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'issue' AND removed = 0", group.id)
           .map((item) => [item.item_key, { projection: json<Record<string, unknown>>(item.projection_json, {}), summary: json<Record<string, string | number>>(item.summary_json, {}) }]));
         const refreshed = safeStatus(adapter.status(items));
         if (refreshed?.state === stored.state) status = { ...stored, icon: refreshed.icon };

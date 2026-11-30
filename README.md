@@ -114,9 +114,8 @@ And the decision to fix the code came from your request, not from the watcher.
 New GitHub issue and pull-request watches check every 30 seconds for 10 minutes.
 Any observed change in a watch's selected categories restarts its active window.
 After 10 minutes without a change it sleeps and checks every 5 minutes. Click
-the moon icon in the Watches panel to wake it for another 10 minutes. The panel
-shows the next scheduled check; notification hints can bring checks forward.
-Rate limits and failures can delay them.
+the moon icon in the Watches panel to wake it for another 10 minutes. Notification
+hints can bring checks forward; rate limits and failures can delay them.
 New PR commits and merges are delivered immediately when observed, including
 those made by the watching account.
 
