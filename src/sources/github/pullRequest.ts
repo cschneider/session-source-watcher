@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto";
 import type { Urgency } from "../../core/model.js";
+import { unavailablePullRequestEvidence, type EvidenceField, type PullRequestEvidence } from "../../core/evidence.js";
 import type { HintGroup, HintResult, IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError } from "./api.js";
 
@@ -35,6 +36,18 @@ const REVIEW_STATES: Record<string, string> = {
 };
 
 type Json = Record<string, unknown>;
+
+const REVIEW_DECISION = `query PullRequestDecision($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid reviewDecision } }
+}`;
+
+function complete<T>(value: T): EvidenceField<T> {
+  return { coverage: "complete", value };
+}
+
+function unavailable(reason: string): EvidenceField<never> {
+  return { coverage: "unavailable", reason };
+}
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
@@ -280,7 +293,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     let headChanged = false;
     let headSha = str(input.items.get("head")?.projection["sha"]);
     try {
-      const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: cache["state"], signal });
+      const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? undefined : cache["state"], signal });
       if (response.status === 304) {
         units["state"] = { outcome: "unchanged" };
       } else {
@@ -321,6 +334,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       }
       nextDueS["state"] = input.cadenceS;
     } catch (error) {
+      if (input.structured) result.evidence = unavailablePullRequestEvidence(input.now);
       return this.fail(result, error, "state");
     }
 
@@ -378,9 +392,57 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       }
     }
 
+    if (input.structured) {
+      result.evidence = pr ? await this.evidence(pr, input, stop) : unavailablePullRequestEvidence(input.now);
+    }
     if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
     if (stop) result.error = { kind: stop.kind, message: stop.message, ...(stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {}) };
     return result;
+  }
+
+  private async evidence(pr: Json, input: ReadInput<PullRequestLocator>, stopped?: GitHubError): Promise<PullRequestEvidence> {
+    const snapshot = unavailablePullRequestEvidence(input.now);
+    const { host, owner, repo, number } = input.locator;
+    const state = pr["state"];
+    const merged = pr["merged"];
+    const rawSha = (pr["head"] as Json | undefined)?.["sha"];
+    const mergeability = pr["mergeable_state"];
+    const mergedAt = pr["merged_at"];
+    const draft = pr["draft"];
+    snapshot.state = typeof merged === "boolean" && (state === "closed" || (state === "open" && !merged))
+      ? complete(merged ? "merged" : state) : unavailable("invalid-state");
+    snapshot.draft = typeof draft === "boolean" ? complete(draft) : unavailable("invalid-draft");
+    snapshot.headSha = typeof rawSha === "string" && /^[0-9a-f]{40}$/i.test(rawSha)
+      ? complete(rawSha.toLowerCase()) : unavailable("invalid-head");
+    snapshot.mergeability = snapshot.state.coverage === "complete" && snapshot.state.value !== "open"
+      ? complete(null)
+      : mergeability === "unknown"
+        ? { coverage: "unknown", reason: "provider-computing" }
+        : typeof mergeability === "string" && /^(behind|blocked|clean|dirty|draft|has_hooks|unstable)$/.test(mergeability)
+          ? complete(mergeability) : unavailable("invalid-mergeability");
+    const mergeTime = typeof mergedAt === "string" ? Date.parse(mergedAt) : NaN;
+    snapshot.mergedAt = snapshot.state.coverage === "complete" && snapshot.state.value !== "merged" && mergedAt === null
+      ? complete(null)
+      : merged === true && Number.isFinite(mergeTime)
+        ? complete(new Date(mergeTime).toISOString()) : unavailable("invalid-merge-time");
+    snapshot.reviewDecision = unavailable("review-decision-not-read");
+    if (snapshot.headSha.coverage !== "complete" || stopped) return snapshot;
+    try {
+      const data = await this.api.graphql<{ repository?: { pullRequest?: { headRefOid?: unknown; reviewDecision?: unknown } } }>(
+        host, REVIEW_DECISION, { owner, repo, number }, { signal: input.signal, scope: `${owner}/${repo}` },
+      );
+      const review = data.repository?.pullRequest;
+      const decision = review?.reviewDecision;
+      snapshot.reviewDecision = typeof review?.headRefOid !== "string"
+        ? unavailable("invalid-review-head")
+        : review.headRefOid.toLowerCase() !== snapshot.headSha.value
+          ? { coverage: "unknown", reason: "head-changed-during-read" }
+          : decision === null || decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "REVIEW_REQUIRED"
+            ? complete(decision) : unavailable("invalid-review-decision");
+    } catch (error) {
+      snapshot.reviewDecision = unavailable(error instanceof GitHubError ? `review-decision-${error.kind}` : "review-decision-failed");
+    }
+    return snapshot;
   }
 
   private fail(result: ReadResult, error: unknown, unit: string): ReadResult {

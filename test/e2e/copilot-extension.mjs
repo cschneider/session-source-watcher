@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +30,7 @@ export async function joinSession(c) {
   config = c;
   const session = {
     sessionId: "e2e-session",
+    workspacePath: process.env.SSW_TEST_WORKSPACE,
     send: async (message) => { sent.push(message); return "msg-" + sent.length; },
     getEvents: async () => [],
     on: (handler) => { listeners.push(handler); return () => {}; },
@@ -68,6 +71,10 @@ const github = createServer((req, res) => {
   if (path === "/repos/octo/app/pulls/7") {
     return send({ state: "open", merged: false, draft: false, title: "Fix", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/pull/7", head: { sha, ref: "fix", repo: { full_name: "octo/app" } }, base: { ref: "main" } });
   }
+  if (path === "/repos/octo/app/pulls/9") {
+    return send({ state: "open", merged: false, merged_at: null, mergeable_state: "blocked", draft: false, title: "Typed", updated_at: "2027-01-04T09:00:00Z", head: { sha, ref: "fix" }, base: { ref: "main" } });
+  }
+  if (path === "/graphql") return send({ data: { repository: { pullRequest: { headRefOid: sha, reviewDecision: "REVIEW_REQUIRED" } } } });
   if (path === "/repos/octo/app/issues/8") {
     return send({ number: 8, state: "open", state_reason: null, title: "Issue", body: "Details", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/issues/8", user: { login: "reporter" }, labels: [], assignees: [], milestone: null });
   }
@@ -84,6 +91,7 @@ const child = fork(join(ext, "extension.mjs"), [], {
   env: {
     ...process.env,
     SSW_STATE_DIR: state,
+    SSW_TEST_WORKSPACE: dir,
     SSW_GITHUB_TOKEN: "test-token",
     SSW_GITHUB_API_BASE: apiBase,
     SSW_DAEMON_COMMAND: JSON.stringify([process.execPath, "--disable-warning=ExperimentalWarning", join(ext, "ssw.mjs"), "daemon"]),
@@ -106,7 +114,16 @@ const call = (command) =>
     child.send({ ...command, id });
   });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(check, what) {
+  for (let i = 0; i < 80; i++) {
+    const result = await check();
+    if (result) return result;
+    await sleep(250);
+  }
+  throw new Error(`Timed out: ${what}`);
+}
 
+let receiver;
 try {
   const info = await joinedPromise;
   assert.ok(info.tools.includes("watch_add") && info.tools.includes("watch_ack"), "tools registered");
@@ -216,6 +233,66 @@ try {
   });
   assert.equal(forged.status, 403, "cross-origin action refused");
 
+  const structuredArgs = { source: "https://github.com/octo/app/pull/9", reason: "typed fixture", delivery: "structured" };
+  const notRegistered = await call({ type: "tool", name: "watch_add", args: structuredArgs });
+  assert.equal(notRegistered.resultType, "failure", "registration is required");
+  const route = join(dir, "session-source-watcher/receiver.json");
+  await until(() => existsSync(route), "receiver route");
+  const descriptor = JSON.parse(readFileSync(route, "utf8"));
+  const processed = new Map();
+  let first;
+  async function register(handle) {
+    receiver = createConnection({ port: descriptor.port, host: "127.0.0.1" });
+    const lines = createInterface({ input: receiver });
+    const write = (value) => receiver.write(`${JSON.stringify({ jsonrpc: "2.0", ...value })}\n`);
+    return new Promise((resolve, reject) => {
+      receiver.once("error", reject);
+      lines.on("line", (line) => {
+        const request = JSON.parse(line);
+        if (request.method) {
+          write({ id: request.id, result: handle(request) });
+        } else if (request.error) {
+          reject(new Error(request.error.message));
+        } else {
+          resolve(request.result);
+        }
+      });
+      write({ id: "registration", method: "receiver.register", params: { schemaVersion: 1, token: descriptor.token } });
+    });
+  }
+  await register(({ method, params }) => {
+    if (method === "packet.deliver") {
+      first = params;
+      processed.set(params.packet, params.events.map(({ id }) => id));
+    }
+    return { status: "admitted" };
+  });
+  const structured = await until(async () => {
+    const added = await call({ type: "tool", name: "watch_add", args: structuredArgs });
+    return added.resultType === "success" && added;
+  }, "structured negotiation");
+  assert.match(structured.textResultForLlm, /structured/);
+  await until(() => first, "baseline over the local receiver route");
+  assert.equal(first.events[0].kind, "initial");
+  assert.equal(first.evidence[0].snapshot.mergeability.value, "blocked");
+  const modelAck = await call({ type: "tool", name: "watch_ack", args: { packet: first.packet, events: processed.get(first.packet), outcome: "handled" } });
+  assert.equal(modelAck.resultType, "failure", "model-facing acknowledgment cannot bypass the receiver");
+  receiver.destroy();
+  await until(async () => /Structured receiver is not connected/.test(
+    (await call({ type: "tool", name: "watch_list", args: {} })).textResultForLlm,
+  ), "gap after receiver disconnect");
+  await register(({ params }) => processed.has(params.packet)
+    ? { status: "admitted", processed: processed.get(params.packet) }
+    : { status: "not-admitted" });
+  await until(() => {
+    const db = new DatabaseSync(join(state, "state.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT close_reason FROM packets WHERE id = ?").get(first.packet)?.close_reason === "assessed";
+    } finally {
+      db.close();
+    }
+  }, "persisted processing receipt acknowledged after reconnect");
+
   // Turned off for the user: the extension joins without tools and starts no daemon.
   const offState = join(dir, "off-state");
   mkdirSync(offState, { recursive: true });
@@ -227,6 +304,7 @@ try {
   assert.equal(existsSync(join(offState, "daemon.lock")), false, "no daemon when disabled");
   console.log("copilot extension e2e: ok");
 } finally {
+  receiver?.destroy();
   child.kill("SIGTERM");
   github.close();
   try {

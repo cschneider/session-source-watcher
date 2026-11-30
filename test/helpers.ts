@@ -10,7 +10,7 @@ import { silentLogger } from "../src/daemon/log.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
 import { connectDaemon } from "../src/protocol/client.js";
 import type { Connection } from "../src/protocol/connection.js";
-import type { DeliverParams, ProgressReply, ReconcileParams } from "../src/protocol/methods.js";
+import type { DeliverParams, ProgressReply, ReconcileParams, StructuredDelivery } from "../src/protocol/methods.js";
 import { resolvePaths, type Paths } from "../src/protocol/paths.js";
 
 /** A scripted source: tests set the current items and terminal state. */
@@ -123,7 +123,9 @@ export async function startHarness(existing?: { dir: string; clock: FakeClock; s
 /** A fake harness adapter that records deliveries and answers as told. */
 export class FakeAdapter {
   delivered: DeliverParams[] = [];
-  answer: (params: DeliverParams) => ProgressReply = () => ({ status: "admitted", receipt: "msg-1" });
+  structured: StructuredDelivery[] = [];
+  structuredAnswer: () => ProgressReply = () => ({ status: "admitted" });
+  answer: (params: DeliverParams) => ProgressReply | Promise<ProgressReply> = () => ({ status: "admitted", receipt: "msg-1" });
   reconcileAnswer: (params: ReconcileParams) => ProgressReply = () => ({ status: "unknown" });
   bindingId = "";
   epoch = 0;
@@ -131,6 +133,10 @@ export class FakeAdapter {
   constructor(readonly connection: Connection) {
     connection.onRequest = (method, params) => {
       if (method === "packet.deliver") {
+        if ((params as { delivery?: string }).delivery === "structured") {
+          this.structured.push(params as StructuredDelivery);
+          return this.structuredAnswer();
+        }
         this.delivered.push(params as DeliverParams);
         return this.answer(params as DeliverParams);
       }
@@ -139,15 +145,17 @@ export class FakeAdapter {
     };
   }
 
-  static async connect(paths: Paths, session = "session-1"): Promise<FakeAdapter> {
+  static async connect(paths: Paths, session = "session-1", structured = false): Promise<FakeAdapter> {
     const { connection } = await connectDaemon({ role: "adapter", client: "fake", paths });
     const adapter = new FakeAdapter(connection);
-    const bound = await connection.request<{ bindingId: string; epoch: number }>("session.bind", {
+    const bound = await connection.request<{ bindingId: string; epoch: number; capabilities?: { structuredPackets: number } }>("session.bind", {
       harness: "fake",
       hostId: "host-1",
       nativeSessionId: session,
       tier: "message",
+      ...(structured ? { capabilities: { structuredPackets: 1 } } : {}),
     });
+    if (structured && bound.capabilities?.structuredPackets !== 1) throw new Error("Structured negotiation failed");
     adapter.bindingId = bound.bindingId;
     adapter.epoch = bound.epoch;
     return adapter;

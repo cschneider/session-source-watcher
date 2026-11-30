@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Urgency } from "./model.js";
+import type { PullRequestEvidence } from "./evidence.js";
 
 export interface ReadUnit {
   name: string;
@@ -58,6 +59,7 @@ export interface ReadInput<L> {
   final: boolean;
   cadenceS: number;
   now: number;
+  structured?: boolean;
   /** Earliest active subscription's creation time. */
   startedAt?: number;
   signal: AbortSignal;
@@ -68,6 +70,7 @@ export type ReadErrorKind = "auth" | "not-found" | "rate-limit" | "network" | "s
 export interface ReadResult {
   units: Record<string, UnitResult>;
   cache: Record<string, string>;
+  evidence?: PullRequestEvidence;
   terminal?: string | undefined;
   /** Seconds until each read unit is due again. */
   nextDueS?: Record<string, number>;

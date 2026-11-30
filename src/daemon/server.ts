@@ -19,6 +19,8 @@ import {
   type DeliverParams,
   type ProgressReply,
   type ReconcileParams,
+  type StructuredDelivery,
+  type StructuredReconcile,
 } from "../protocol/methods.js";
 import type { Actor, App } from "./app.js";
 import type { AdapterLink, Delivery } from "./delivery.js";
@@ -53,7 +55,9 @@ export class IpcServer {
     private readonly delivery: Delivery,
     private readonly secret: Buffer,
     private readonly log: Logger,
-  ) {}
+  ) {
+    this.app.structuredAvailable = (bindingId) => this.delivery.supportsStructured(bindingId);
+  }
 
   listen(path: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -99,10 +103,8 @@ export class IpcServer {
     peer.connection.onClose(() => {
       clearTimeout(helloTimer);
       this.peers.delete(peer);
-      if (peer.link) {
-        this.delivery.detach(peer.link);
-        const stillAttached = [...this.peers].some((other) => other.bindingId === peer.bindingId && other.link);
-        if (!stillAttached && peer.bindingId) this.app.lifecycle(peer.bindingId, "disconnected");
+      if (peer.link && this.delivery.detach(peer.link) && peer.bindingId) {
+        this.app.lifecycle(peer.bindingId, "disconnected");
       }
       this.onActivity();
     });
@@ -123,6 +125,14 @@ export class IpcServer {
     return actor;
   }
 
+  private currentAgent(peer: Peer): Actor & { role: "agent" } {
+    const actor = this.agent(peer);
+    if (!peer.link || !this.delivery.current(peer.link)) {
+      throw new RemoteError(ERR.unauthorized, "This adapter binding has been replaced.");
+    }
+    return actor;
+  }
+
   private user(peer: Peer): Actor {
     if (peer.role === "adapter") throw new RemoteError(ERR.unauthorized, "This needs user authority");
     return { role: "user" };
@@ -134,23 +144,26 @@ export class IpcServer {
         if (peer.role !== "adapter") throw new RemoteError(ERR.unauthorized, "Only adapters bind sessions");
         const bind = parse(bindParams, params);
         const result = this.app.bind(bind);
-        if (peer.link) this.delivery.detach(peer.link);
+        if (peer.link && this.delivery.detach(peer.link) && peer.bindingId !== result.bindingId && peer.bindingId) {
+          this.app.lifecycle(peer.bindingId, "disconnected");
+        }
         peer.bindingId = result.bindingId;
         peer.epoch = result.epoch;
         const connection = peer.connection;
         peer.link = {
           bindingId: result.bindingId,
           epoch: result.epoch,
-          deliver: (deliver: DeliverParams) => connection.request<ProgressReply>("packet.deliver", deliver, 30_000),
-          reconcile: (reconcile: ReconcileParams) => connection.request<ProgressReply>("packet.reconcile", reconcile, 30_000),
+          structured: bind.capabilities?.structuredPackets === 1,
+          deliver: (deliver: DeliverParams | StructuredDelivery) => connection.request<ProgressReply>("packet.deliver", deliver, 30_000),
+          reconcile: (reconcile: ReconcileParams | StructuredReconcile) => connection.request<ProgressReply>("packet.reconcile", reconcile, 30_000),
         };
         this.delivery.attach(peer.link);
         this.log.info(`bound ${bind.harness} session ${result.bindingId} epoch ${result.epoch}`);
         this.app.emit("binding", result.bindingId);
-        return result;
+        return peer.link.structured ? { ...result, capabilities: { structuredPackets: 1 } } : result;
       }
       case "session.lifecycle": {
-        const actor = this.agent(peer);
+        const actor = this.currentAgent(peer);
         const { state } = parse(lifecycleParams, params);
         this.app.lifecycle(actor.bindingId, state);
         return { ok: true };
@@ -159,7 +172,7 @@ export class IpcServer {
         this.user(peer);
         return this.app.sessions();
       case "watch.add":
-        return this.app.add(this.actor(peer), parse(watchAddParams, params));
+        return this.app.add(peer.role === "adapter" ? this.currentAgent(peer) : this.actor(peer), parse(watchAddParams, params));
       case "watch.update":
         return this.app.update(this.actor(peer), parse(watchUpdateParams, params));
       case "watch.pause":
@@ -179,11 +192,11 @@ export class IpcServer {
       case "watch.pending":
         return this.app.pending(this.actor(peer), parse(sessionScope, params).session);
       case "watch.ack":
-        return this.app.ack(this.agent(peer), parse(ackParams, params));
+        return this.app.ack(this.currentAgent(peer), parse(ackParams, params));
       case "packet.progress": {
-        const actor = this.agent(peer);
+        const actor = this.currentAgent(peer);
         const progress = parse(progressParams, params);
-        this.delivery.progress(actor.bindingId, progress.epoch, progress.packet, progress.status, progress.receipt);
+        if (progress.epoch === peer.epoch) this.delivery.progress(actor.bindingId, progress.epoch, progress.packet, progress.status, progress.receipt);
         return { ok: true };
       }
       case "escalation.resolve": {

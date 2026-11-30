@@ -20,7 +20,8 @@ const changesArg = {
 function describe(watch: WatchView): string {
   const until = watch.until.length ? ` until ${watch.until.join(" or ")}` : "";
   const status = watch.status ? ` [${watch.status.label}${watch.status.summary ? `: ${watch.status.summary}` : ""}]` : "";
-  return `${watch.label}: ${watch.source.key}${status} (${watch.changes.join(", ")}) ${watch.state}${until}`;
+  const delivery = watch.delivery === "structured" ? ` · structured (${watch.structuredBaseline})${watch.deliveryGap ? ` · ${watch.deliveryGap}` : ""}` : "";
+  return `${watch.label}: ${watch.source.key}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}`;
 }
 
 export const TOOLS: readonly ToolSpec[] = [
@@ -36,6 +37,7 @@ export const TOOLS: readonly ToolSpec[] = [
         changes: changesArg,
         reason: { type: "string", description: "Why you are watching, shown to the user" },
         baseline: { type: "string", enum: ["current", "assess"], description: "assess: report collected existing content once; large GitHub issue histories may be omitted" },
+        delivery: { type: "string", enum: ["chat", "structured"], description: "Defaults to chat. Use structured only when explicitly requested and a local PR evidence receiver is registered." },
         policy: {
           type: "object",
           properties: {
