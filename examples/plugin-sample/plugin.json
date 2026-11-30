@@ -1,0 +1,30 @@
+{
+  "protocol": 1,
+  "name": "sample",
+  "version": "1.0.0",
+  "command": ["node", "main.mjs"],
+  "concurrency": 2,
+  "budget": { "callsPerHour": 600, "callsPerRead": 20 },
+  "signIn": "connect",
+  "sources": [
+    {
+      "type": "sample-record",
+      "hosts": ["sample://records"],
+      "urlPatterns": ["^sample://records/[A-Za-z0-9-]+$"],
+      "units": [
+        { "name": "fields", "category": "fields", "model": "snapshot" },
+        { "name": "notes", "category": "comments", "model": "delta" }
+      ],
+      "categories": ["state", "fields", "comments"],
+      "defaults": { "cadenceS": 300, "minCadenceS": 10, "until": ["closed"] },
+      "readDeadlineS": 60,
+      "projectionVersion": 1,
+      "urgency": { "state": "immediate", "comments": "batched", "fields": "low" },
+      "evidence": {
+        "kind": "issue",
+        "kindVersion": 1,
+        "extension": { "type": "sample.record", "version": 1, "schema": "schemas/sample-record.extension.json" }
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Urgency } from "./model.js";
 import type { PullRequestEvidence } from "./evidence.js";
+import type { KindSnapshot } from "./evidenceKinds.js";
 
 export interface ReadUnit {
   name: string;
@@ -13,6 +14,8 @@ export interface KnownItem {
   unit: string;
   revision: number;
   fingerprint: string;
+  /** Provider version of the last observation, if the source reported one. */
+  version?: string | undefined;
   projection: Record<string, unknown>;
   missingCount: number;
 }
@@ -49,6 +52,8 @@ export type UnitResult =
   | { outcome: "failed"; error: string };
 
 export interface ReadInput<L> {
+  /** Canonical key of the source. */
+  key?: string;
   locator: L;
   account: string;
   dueUnits: readonly string[];
@@ -60,9 +65,19 @@ export interface ReadInput<L> {
   cadenceS: number;
   now: number;
   structured?: boolean;
+  /**
+   * A structured subscription has no snapshot yet, such as a new watch joining a source that is
+   * already read, or one resumed: every unit is due; return complete evidence and do not answer
+   * from a cache shortcut.
+   */
+  snapshotRequired?: boolean;
   /** Earliest active subscription's creation time. */
   startedAt?: number;
   signal: AbortSignal;
+  /** Absolute deadline of the read, epoch ms. */
+  deadline?: number;
+  /** Provider calls this read may make; reserved against the source's budget key. Absent without a call budget. */
+  callAllowance?: number;
 }
 
 export type ReadErrorKind = "auth" | "not-found" | "rate-limit" | "network" | "server";
@@ -70,12 +85,29 @@ export type ReadErrorKind = "auth" | "not-found" | "rate-limit" | "network" | "s
 export interface ReadResult {
   units: Record<string, UnitResult>;
   cache: Record<string, string>;
-  evidence?: PullRequestEvidence;
+  /** Typed snapshot for structured watches; GitHub pull requests keep their own v1 form. */
+  evidence?: PullRequestEvidence | KindSnapshot;
   terminal?: string | undefined;
   /** Seconds until each read unit is due again. */
   nextDueS?: Record<string, number>;
   rateLimit?: { remaining: number; limit: number; resetAt: number };
   error?: { kind: ReadErrorKind; message: string; retryAfterS?: number };
+  /** Provider calls the read made, for call accounting. */
+  calls?: number;
+  /** Status reported by the source itself; used when the adapter has no `status` function. */
+  status?: SourceStatus;
+}
+
+/** The identity a source is read with, and the key whose provider limits it shares. */
+export interface AccountRef {
+  account: string;
+  budgetKey: string;
+}
+
+export interface Canonical<L = unknown> {
+  key: string;
+  locator: L;
+  url: string;
 }
 
 export interface SourceAdapter<L = unknown> {
@@ -83,8 +115,23 @@ export interface SourceAdapter<L = unknown> {
   categories: readonly string[];
   units: readonly ReadUnit[];
   defaults: { cadenceS: number; minCadenceS: number; until: readonly string[] };
-  canonicalize(input: unknown): { key: string; locator: L; url: string };
-  resolveAccount(locator: L): Promise<string>;
+  /** Read deadline in seconds; 30 when omitted. */
+  readDeadlineS?: number;
+  /** Projection format; when it changes, items reporting an unchanged provider version are re-baselined without events. */
+  projectionVersion?: number;
+  /** Provider-call budget shared by every source with the same budget key. */
+  budget?: { callsPerHour: number; callsPerRead?: number };
+  /** Schemes and hosts this type claims, such as `https://github.com`. */
+  hosts?: readonly string[];
+  /** The evidence kind and version the type produces for structured watches. */
+  evidenceKind?: { kind: string; kindVersion: number };
+  /** Set for source types provided by an installed plugin; built-in matchers are tried first. */
+  plugin?: string;
+  /** Cheap check whether a URL belongs to this type, before a possibly remote `canonicalize`. */
+  matches?(url: string): boolean;
+  canonicalize(input: unknown, signal?: AbortSignal): Canonical<L> | Promise<Canonical<L>>;
+  /** The account a locator is read with; a plain string uses `<type>:<account>` as budget key. */
+  resolveAccount(locator: L, signal?: AbortSignal): Promise<string | AccountRef>;
   read(input: ReadInput<L>): Promise<ReadResult>;
   /** Icon shown before the source has been read. */
   icon?: readonly IconPart[];

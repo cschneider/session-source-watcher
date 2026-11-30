@@ -1,0 +1,21 @@
+{
+  "protocol": 1,
+  "name": "scripted",
+  "version": "1.0.0",
+  "command": ["node", "main.mjs"],
+  "concurrency": 2,
+  "sources": [
+    {
+      "type": "scripted-item",
+      "hosts": ["scripted://items"],
+      "urlPatterns": ["^scripted://items/[a-z0-9]+$"],
+      "units": [{ "name": "entries", "category": "entries", "model": "snapshot" }],
+      "categories": ["entries"],
+      "defaults": { "cadenceS": 60, "minCadenceS": 10, "until": [] },
+      "readDeadlineS": 10,
+      "projectionVersion": 1,
+      "urgency": { "entries": "immediate" },
+      "evidence": { "kind": "thread", "kindVersion": 1 }
+    }
+  ]
+}

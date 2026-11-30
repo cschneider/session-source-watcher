@@ -3,7 +3,12 @@ import type { Clock } from "../core/clock.js";
 import { ulid } from "../core/ids.js";
 import { renderPacket, type RenderEvent, type RenderGroup } from "../core/render.js";
 import type { ObservationKind, Urgency } from "../core/model.js";
-import type { DeliverParams, DeliveryMode, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredReconcile } from "../protocol/methods.js";
+import type {
+  DeliverParams, DeliveryMode, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredDeliveryV2,
+  StructuredItem, StructuredReconcile, StructuredSupport,
+} from "../protocol/methods.js";
+import { changeFromPullRequest, isKindSnapshot, type KindSnapshot } from "../core/evidenceKinds.js";
+import type { PullRequestEvidence } from "../core/evidence.js";
 import { json, type Store } from "../store/store.js";
 import { coverageText, sourceLabel, watchLabel, type App } from "./app.js";
 import type { Logger } from "./log.js";
@@ -23,7 +28,9 @@ export interface AdapterLink {
   bindingId: string;
   epoch: number;
   structured: boolean;
-  deliver(params: DeliverParams | StructuredDelivery): Promise<ProgressReply>;
+  /** Negotiated structured packet version and accepted kinds; absent without a structured receiver. */
+  support?: StructuredSupport;
+  deliver(params: DeliverParams | StructuredDelivery | StructuredDeliveryV2): Promise<ProgressReply>;
   reconcile(params: ReconcileParams | StructuredReconcile): Promise<ProgressReply>;
 }
 
@@ -40,7 +47,39 @@ type DueEvent = EventRow & {
   sub_state: string;
   sub_generation: number;
   evidence_json: string | null;
+  item_json: string | null;
 };
+
+/** What a structured packet stores: snapshot events with their evidence, or one item event. */
+type StoredStructured = {
+  events: Array<Record<string, unknown> & { id: string; generation: number }>;
+  evidence: Array<{ revision: string; snapshot: PullRequestEvidence | KindSnapshot; lastCompleteAt: Record<string, number> }>;
+};
+
+/** Whether a receiver with this support can take a stored structured payload. */
+export function deliverable(payload: StoredStructured, support: StructuredSupport | undefined): boolean {
+  if (!support) return false;
+  if (payload.events.some((event) => event["kind"] === "item")) return support.version === 2;
+  return payload.evidence.every(({ snapshot }) => {
+    if (!isKindSnapshot(snapshot)) return support.version === 1 || (support.accepts["change"] ?? []).includes(1);
+    return support.version === 2 && (support.accepts[snapshot.kind] ?? []).includes(snapshot.kindVersion);
+  });
+}
+
+/** The wire form of a stored structured payload for a receiver's negotiated version. */
+export function structuredParams(payload: StoredStructured, support: StructuredSupport, envelope: { packet: string; epoch: number }): StructuredDelivery | StructuredDeliveryV2 {
+  if (support.version === 1) return { ...(payload as unknown as Pick<StructuredDelivery, "events" | "evidence">), ...envelope, delivery: "structured", schemaVersion: 1 };
+  return {
+    schemaVersion: 2,
+    delivery: "structured",
+    ...envelope,
+    events: payload.events as unknown as StructuredDeliveryV2["events"],
+    evidence: payload.evidence.map((entry) => ({
+      ...entry,
+      snapshot: isKindSnapshot(entry.snapshot) ? entry.snapshot : changeFromPullRequest(entry.snapshot),
+    })),
+  };
+}
 
 type GapRetry = { attempts: number; due: number };
 type GapRecovery = {
@@ -77,6 +116,11 @@ export class Delivery {
 
   supportsStructured(bindingId: string): boolean {
     return this.links.get(bindingId)?.structured === true;
+  }
+
+  structuredSupport(bindingId: string): StructuredSupport | undefined {
+    const link = this.links.get(bindingId);
+    return link?.structured ? link.support ?? { version: 1, accepts: {} } : undefined;
   }
 
   detach(link: AdapterLink): boolean {
@@ -181,14 +225,14 @@ export class Delivery {
       return;
     }
     this.reconciledAt.set(lane, now);
-    const packet = this.assemble(bindingId, mode, now);
+    const packet = this.assemble(bindingId, mode, now, link);
     if (packet) await this.send(link, packet);
   }
 
   private dueEvents(bindingId: string, mode: DeliveryMode): DueEvent[] {
     return this.store.all<DueEvent>(
       `SELECT e.*, o.item_key, o.kind, o.category, o.summary_json, o.previous_json, o.occurred_at, o.group_id,
-              s.state AS sub_state, s.generation AS sub_generation, o.evidence_json
+              s.state AS sub_state, s.generation AS sub_generation, o.evidence_json, o.item_json
        FROM events e
          JOIN subscriptions s ON s.id = e.subscription_id
          JOIN observations o ON o.id = e.observation_id
@@ -231,7 +275,27 @@ export class Delivery {
     return kept.reverse();
   }
 
-  private assemble(bindingId: string, mode: DeliveryMode, now: number): PacketRow | undefined {
+  /** The stored packet payload of a structured event, or undefined if it has none. */
+  private structuredPayload(event: DueEvent): StoredStructured | undefined {
+    if (event.item_json) {
+      const subscription = this.store.get<{ binding_id: string; group_id: string }>("SELECT binding_id, group_id FROM subscriptions WHERE id = ?", event.subscription_id)!;
+      const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+      const item = json<StructuredItem>(event.item_json, undefined as never);
+      const observedAt = this.store.get<{ observed_at: number }>("SELECT observed_at FROM observations WHERE id = ?", event.observation_id)!.observed_at;
+      return {
+        events: [{
+          id: event.id, watch: event.subscription_id, generation: event.generation,
+          source: { type: group.source_type, key: group.source_key, url: group.source_url },
+          kind: "item", category: item.category, observedAt, item,
+        }],
+        evidence: [],
+      };
+    }
+    const payload = JSON.parse(event.evidence_json ?? "null") as StoredStructured | null;
+    return payload && payload.events.length === 1 ? payload : undefined;
+  }
+
+  private assemble(bindingId: string, mode: DeliveryMode, now: number, link?: AdapterLink): PacketRow | undefined {
     return this.store.tx(() => {
       let events = this.dueEvents(bindingId, mode).filter((event) => {
         const valid = (event.sub_state === "active" || event.sub_state === "completed") && event.sub_generation === event.generation;
@@ -239,16 +303,29 @@ export class Delivery {
         return valid;
       });
       if (mode === "structured") {
-        const event = this.coalesceStructured(events)[0];
-        if (!event) return undefined;
+        // Events wait, in order per watch, until a receiver that accepts their kind is connected.
+        const blocked = new Set<string>();
+        let chosen: { event: DueEvent; payload: StoredStructured } | undefined;
+        for (const event of this.coalesceStructured(events)) {
+          if (blocked.has(event.subscription_id)) continue;
+          const payload = this.structuredPayload(event);
+          if (!payload) throw new Error("Missing structured event evidence");
+          if (deliverable(payload, link?.support ?? (link?.structured ? { version: 1, accepts: {} } : undefined))) {
+            chosen = { event, payload };
+            break;
+          }
+          blocked.add(event.subscription_id);
+        }
+        if (!chosen) return undefined;
+        const { event, payload } = chosen;
         const id = ulid(now);
-        const payload = JSON.parse(event.evidence_json ?? "null") as Pick<StructuredDelivery, "events" | "evidence"> | null;
-        if (!payload || payload.events.length !== 1) throw new Error("Missing structured event evidence");
         payload.events[0]!.generation = event.generation;
+        const title = payload.events[0]!["kind"] === "item" ? "Structured item change" : isKindSnapshot(payload.evidence[0]?.snapshot)
+          ? "Structured source snapshot" : "Structured pull request snapshot";
         this.store.run(
           `INSERT INTO packets (id, binding_id, state, title, text, urgency, attempts, created_at, delivery, structured_json)
-           VALUES (?, ?, 'sending', 'Structured pull request snapshot', '', 'immediate', 0, ?, 'structured', ?)`,
-          id, bindingId, now, JSON.stringify(payload),
+           VALUES (?, ?, 'sending', ?, '', 'immediate', 0, ?, 'structured', ?)`,
+          id, bindingId, title, now, JSON.stringify(payload),
         );
         this.store.run("UPDATE events SET state = 'queued', packet_id = ? WHERE id = ?", id, event.id);
         return this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ?", id);
@@ -324,9 +401,16 @@ export class Delivery {
     let reply: ProgressReply;
     try {
       const envelope = { packet: packet.id, epoch: link.epoch };
-      const params: DeliverParams | StructuredDelivery = packet.delivery === "structured"
-        ? { ...JSON.parse(packet.structured_json!), ...envelope, delivery: "structured", schemaVersion: 1 }
-        : { ...envelope, title: packet.title, text: packet.text, urgency: packet.urgency as Urgency };
+      let params: DeliverParams | StructuredDelivery | StructuredDeliveryV2;
+      if (packet.delivery === "structured") {
+        const payload = JSON.parse(packet.structured_json!) as StoredStructured;
+        const support = this.structuredSupport(link.bindingId);
+        // A receiver reconnected with a version that cannot take this packet: keep it unconfirmed.
+        if (!support || !deliverable(payload, support)) throw new Error("The structured receiver does not accept this packet");
+        params = structuredParams(payload, support, envelope);
+      } else {
+        params = { ...envelope, title: packet.title, text: packet.text, urgency: packet.urgency as Urgency };
+      }
       reply = await withTimeout(link.deliver(params), ADMISSION_TIMEOUT_MS);
     } catch (error) {
       reply = { status: "unknown", reason: error instanceof Error ? error.message : String(error) };
@@ -340,7 +424,7 @@ export class Delivery {
     try {
       const envelope = { packet: packet.id, epoch: link.epoch, ...(packet.sent_at ? { sentAt: packet.sent_at } : {}) };
       const params: ReconcileParams | StructuredReconcile = packet.delivery === "structured"
-        ? { ...envelope, schemaVersion: 1, delivery: "structured" }
+        ? { ...envelope, schemaVersion: this.structuredSupport(link.bindingId)?.version ?? 1, delivery: "structured" }
         : envelope;
       reply = await withTimeout(link.reconcile(params), ADMISSION_TIMEOUT_MS);
     } catch (error) {

@@ -13,6 +13,7 @@ import type { PendingView, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
+import { pluginCommand, pluginDoctor } from "./plugin.js";
 
 const USAGE = `Usage: ssw <command> [options]
 
@@ -28,6 +29,8 @@ Commands:
   pending [--session <id>]             Updates awaiting delivery and delivery gaps
   accounts [set <scope> <login> | clear <scope>]
                                        GitHub CLI account per host or host/owner
+  plugin <install|enable|disable|remove|list|run|check> ...
+                                       Source plugins; see "ssw plugin help"
   enable                               Let Copilot sessions use the watcher
   disable                              Stop new Copilot sessions from using the watcher
   doctor                               Check credentials, socket and daemon
@@ -191,6 +194,7 @@ async function doctor(): Promise<void> {
     else if (required) healthy &&= check("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host}"`);
     else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests and issues)`);
   }
+  healthy &&= await pluginDoctor(check);
   if (status) {
     check("Daemon", true, `${status.watches} active watches, ${status.sessions} connected sessions`);
     for (const collector of status.collectors) {
@@ -251,6 +255,8 @@ WantedBy=default.target
 }
 
 async function main(argv: string[]): Promise<void> {
+  // Plugin commands pass their own arguments through, such as an interactive command's flags.
+  if (argv[0] === "plugin") return pluginCommand(argv.slice(1));
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,

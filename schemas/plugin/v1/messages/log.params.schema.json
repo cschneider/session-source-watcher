@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/log.params.schema.json",
+  "title": "log.params",
+  "type": "object",
+  "properties": {
+    "level": {
+      "type": "string",
+      "enum": [
+        "debug",
+        "info",
+        "warn",
+        "error"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "maxLength": 2000
+    }
+  },
+  "required": [
+    "level",
+    "message"
+  ],
+  "additionalProperties": false
+}

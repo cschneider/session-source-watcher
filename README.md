@@ -111,6 +111,9 @@ And the decision to fix the code came from your request, not from the watcher.
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
 
+GitHub pull requests and issues are built in. Other resources come from
+[source plugins](#source-plugins).
+
 New GitHub issue and pull-request watches check every 30 seconds for 10 minutes.
 Any observed change in a watch's selected categories restarts its active window.
 After 10 minutes without a change it sleeps and checks every 5 minutes. Click
@@ -174,6 +177,30 @@ deletions. Incremental traversals read at most 10 pages per tick and resume
 until complete, with coverage partial until the watermark advances. Unrecognized
 timeline events are retained as generic activity without event-specific details.
 
+## Source plugins
+
+A source plugin adds resource types, such as another issue tracker or chat
+system, without changing the watcher. Each plugin runs as its own process,
+started, restarted and stopped by the watcher daemon; it only reads its
+provider, and keeps its own credentials. Its watches work like built-in ones:
+the same baselines, coverage, delivery and controls.
+
+```sh
+npx ssw plugin check ./my-plugin --url <test resource>  # manifest and conformance checks
+npx ssw plugin install ./my-plugin                      # an explicit trust decision
+npx ssw plugin run my-plugin connect                    # its interactive sign-in, if it has one
+npx ssw plugin list                                     # state, files and accounts
+npx ssw plugin disable my-plugin | enable | remove
+```
+
+Installing a plugin trusts it like installing the watcher. The daemon runs
+only installed, enabled plugins whose files are unchanged since installation.
+When a plugin's account needs sign-in, its watches show the gap and resume
+after you sign in. The [plugin API](docs/plugin-api.md) describes the
+protocol, with JSON Schemas and an OpenRPC document under `schemas/` and a
+runnable [sample plugin](examples/plugin-sample/). Structured watches deliver
+typed [evidence kinds](docs/evidence-kinds.md) shared by every provider.
+
 ## How it works
 
 The steps behind the [overview diagram](#at-a-glance):
@@ -235,6 +262,8 @@ The steps behind the [overview diagram](#at-a-glance):
   storage, protocol and algorithms for the first release.
 - [Writing adapters](docs/adapter-guide.md): rules and pitfalls for new
   source and harness adapters, with a checklist.
+- [Source plugin API](docs/plugin-api.md) and [evidence kinds](docs/evidence-kinds.md):
+  building a source plugin, and the typed evidence structured watches receive.
 - [Prior art](docs/prior-art.md): how related public projects are built and
   what this design takes from them.
 
@@ -267,6 +296,7 @@ npx ssw pending --session <id>     # outstanding deliveries and delivery gaps
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
 npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
+npx ssw plugin list                # installed source plugins and their accounts
 npx ssw disable                    # new sessions start without the watcher
 npx ssw enable                     # turn it back on
 ```

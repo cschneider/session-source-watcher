@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { SourceAdapter } from "../core/source.js";
+import type { AccountRef, Canonical, SourceAdapter } from "../core/source.js";
+
+export const DEFAULT_READ_DEADLINE_S = 30;
+/** How long enrollment may wait for canonicalization and account resolution. */
+export const RESOLVE_DEADLINE_MS = 30_000;
 
 export class SourceRegistry {
   private readonly adapters = new Map<string, SourceAdapter>();
@@ -8,8 +12,20 @@ export class SourceRegistry {
     this.adapters.set(adapter.type, adapter);
   }
 
+  unregister(type: string): void {
+    this.adapters.delete(type);
+  }
+
   all(): SourceAdapter[] {
     return [...this.adapters.values()];
+  }
+
+  builtIn(): SourceAdapter[] {
+    return this.all().filter((adapter) => !adapter.plugin);
+  }
+
+  has(type: string): boolean {
+    return this.adapters.has(type);
   }
 
   get(type: string): SourceAdapter {
@@ -18,17 +34,56 @@ export class SourceRegistry {
     return adapter;
   }
 
-  /** Find the adapter for a URL, or the named type. */
-  resolve(input: string, type?: string): { adapter: SourceAdapter; key: string; locator: unknown; url: string } {
-    const candidates = type ? [this.get(type)] : [...this.adapters.values()];
-    const errors: string[] = [];
+  /**
+   * Find the adapter for a URL, or the named type. Built-in sources are tried first; a plugin
+   * source is asked only when its URL patterns match, because its canonicalization runs in
+   * another process and may read the provider.
+   */
+  async resolve(input: string, type?: string, signal?: AbortSignal): Promise<{ adapter: SourceAdapter } & Canonical> {
+    const all = [...this.adapters.values()];
+    const candidates = type
+      ? [this.get(type)]
+      : [...all.filter((adapter) => !adapter.plugin), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
+    let failure: string | undefined;
     for (const adapter of candidates) {
       try {
-        return { adapter, ...adapter.canonicalize(input) };
+        return { adapter, ...(await adapter.canonicalize(input, signal)) };
       } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        // A matching plugin owns the URL: its answer is final and more specific than a built-in's.
+        if (adapter.plugin) throw new Error(message);
+        failure ??= message;
       }
     }
-    throw new Error(errors[0] ?? `Unsupported source: ${input}`);
+    throw new Error(failure ?? `Unsupported source: ${input}`);
   }
+}
+
+export function accountRef(adapter: SourceAdapter, resolved: string | AccountRef): AccountRef {
+  return typeof resolved === "string" ? { account: resolved, budgetKey: `${adapter.type}:${resolved}` } : resolved;
+}
+
+export function readDeadlineMs(adapter: SourceAdapter): number {
+  return (adapter.readDeadlineS ?? DEFAULT_READ_DEADLINE_S) * 1000;
+}
+
+/** Reject when `promise` does not settle within `ms`, aborting `controller`. */
+export function withDeadline<T>(promise: Promise<T>, ms: number, controller: AbortController, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${what} timed out after ${Math.round(ms / 1000)} s`));
+    }, ms);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
 }

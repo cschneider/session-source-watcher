@@ -87,6 +87,9 @@ const github = createServer((req, res) => {
     return send({ number: 8, state: "open", state_reason: null, title: "Issue", body: "Details", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/issues/8", user: { login: "reporter" }, labels: [], assignees: [], milestone: null });
   }
   if (path === "/repos/octo/app/issues/8/comments") return send(issueComments);
+  if (path === "/repos/octo/app/issues/12") {
+    return send({ number: 12, state: "open", state_reason: null, title: "Typed issue", body: "", updated_at: "2027-01-04T09:00:00Z", html_url: "https://github.com/octo/app/issues/12", user: { login: "reporter" }, labels: [], assignees: [], milestone: null });
+  }
   if (path.endsWith("/check-runs")) return send({ check_runs: [] });
   if (path.endsWith("/status")) return send({ statuses: [] });
   return send([]);
@@ -270,7 +273,7 @@ try {
   const descriptor = JSON.parse(readFileSync(route, "utf8"));
   const processed = new Map();
   let first;
-  async function register(handle) {
+  async function register(handle, registration = { schemaVersion: 1 }) {
     receiver = createConnection({ port: descriptor.port, host: "127.0.0.1" });
     const lines = createInterface({ input: receiver });
     const write = (value) => receiver.write(`${JSON.stringify({ jsonrpc: "2.0", ...value })}\n`);
@@ -286,7 +289,7 @@ try {
           resolve(request.result);
         }
       });
-      write({ id: "registration", method: "receiver.register", params: { schemaVersion: 1, token: descriptor.token } });
+      write({ id: "registration", method: "receiver.register", params: { ...registration, token: descriptor.token } });
     });
   }
   await register(({ method, params }) => {
@@ -319,6 +322,22 @@ try {
       db.close();
     }
   }, "persisted processing receipt acknowledged after reconnect");
+
+  // A receiver for kind-based packets gets issue evidence; the adapter forwards its receipt.
+  receiver.destroy();
+  let kindBased;
+  const registered = await register(({ method, params }) => {
+    if (method === "packet.deliver" && params.schemaVersion === 2 && params.evidence[0]?.snapshot.kind === "issue") kindBased = params;
+    return method === "packet.deliver" ? { status: "admitted", processed: params.events.map(({ id }) => id) } : { status: "not-admitted" };
+  }, { schemaVersion: 2, accepts: { issue: [1], change: [1] } });
+  assert.deepEqual(registered, { schemaVersion: 2 });
+  await until(async () => {
+    const added = await call({ type: "tool", name: "watch_add", args: { source: "https://github.com/octo/app/issues/12", delivery: "structured", reason: "typed issue" } });
+    return added.resultType === "success" && added;
+  }, "kind-based negotiation");
+  await until(() => kindBased, "issue evidence over the local receiver route");
+  assert.equal(kindBased.events[0].kind, "initial");
+  assert.deepEqual(kindBased.evidence[0].snapshot.state, { coverage: "complete", value: "open" });
 
   // Turned off for the user: the extension joins without tools and starts no daemon.
   const offState = join(dir, "off-state");

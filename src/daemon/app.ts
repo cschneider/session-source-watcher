@@ -11,11 +11,13 @@ import type {
   WatchAddParams,
   WatchRef,
   WatchUpdateParams,
+  StructuredSupport,
   WatchView,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import { safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
-import type { SourceRegistry } from "./registry.js";
+import { accountRef, RESOLVE_DEADLINE_MS, withDeadline, type SourceRegistry } from "./registry.js";
+import type { AccountRef } from "../core/source.js";
 import type { Settings } from "./settings.js";
 import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, PacketRow, SubscriptionRow } from "./rows.js";
 
@@ -228,28 +230,32 @@ export class App {
     const binding = this.resolveBinding(actor, params.session);
     const raw = typeof params.source === "string" ? params.source : params.source.url;
     const type = typeof params.source === "string" ? undefined : params.source.type;
-    let resolved: ReturnType<SourceRegistry["resolve"]>;
+    // Canonicalization of a plugin source runs in another process and may read the provider.
+    const controller = new AbortController();
+    let resolved: Awaited<ReturnType<SourceRegistry["resolve"]>>;
     try {
-      resolved = this.sources.resolve(raw, type);
+      resolved = await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
     } catch (error) {
       throw refuse(error instanceof Error ? error.message : String(error), ERR.params);
     }
     const { adapter, key, locator, url } = resolved;
     const delivery = params.delivery ?? "chat";
+    const support = delivery === "structured" && actor.role === "agent" ? this.structuredSupport(binding.id) : undefined;
     if (delivery === "structured") {
-      if (actor.role !== "agent" || !this.structuredAvailable(binding.id)) {
+      if (actor.role !== "agent" || !support) {
         throw refuse("Structured delivery requires a bound adapter with a registered receiver.");
       }
-      if (adapter.type !== "github.pull_request" || params.baseline === "assess") {
-        throw refuse("Structured delivery supports GitHub pull request snapshots, not historical assessment.");
-      }
+      if (params.baseline === "assess") throw refuse("Structured delivery delivers snapshots, not historical assessment.");
+      const gap = structuredGap(adapter.type, adapter.evidenceKind, support);
+      if (gap) throw refuse(gap);
     }
-    let account: string;
+    let ref: AccountRef;
     try {
-      account = await adapter.resolveAccount(locator);
+      ref = accountRef(adapter, await withDeadline(adapter.resolveAccount(locator, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
     } catch (error) {
       throw refuse(`Cannot read ${url}: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const { account, budgetKey } = ref;
 
     const changes = params.changes ?? [...adapter.categories];
     const unknown = changes.filter((change) => !adapter.categories.includes(change));
@@ -281,8 +287,8 @@ export class App {
       if (!group) {
         const id = ulid(now);
         this.store.run(
-          `INSERT INTO collection_groups (id, source_type, source_key, source_url, locator_json, account, state, cadence_s, next_run_at, health)
-           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 'stale')`,
+          `INSERT INTO collection_groups (id, source_type, source_key, source_url, locator_json, account, state, cadence_s, next_run_at, health, budget_key)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 'stale', ?)`,
           id,
           adapter.type,
           key,
@@ -291,9 +297,13 @@ export class App {
           account,
           this.defaultCadence(adapter.type, adapter.defaults.cadenceS),
           now,
+          budgetKey,
         );
         group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", id)!;
-      } else if (group.state === "completed" || group.health === "blocked") {
+      } else if (group.budget_key !== budgetKey) {
+        this.store.run("UPDATE collection_groups SET budget_key = ? WHERE id = ?", budgetKey, group.id);
+      }
+      if (group.state === "completed" || group.health === "blocked") {
         this.store.run(
           "UPDATE collection_groups SET state = 'active', terminal = NULL, health = 'stale', failures = 0, next_run_at = ? WHERE id = ?",
           now,
@@ -336,8 +346,8 @@ export class App {
       const id = ulid(now);
       const hasRead = this.store.get<{ n: number }>("SELECT count(*) AS n FROM checkpoints WHERE group_id = ?", group.id)!.n > 0;
       this.store.run(
-        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?)`,
+        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery, structured_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?, ?)`,
         id,
         binding.id,
         group.id,
@@ -350,10 +360,12 @@ export class App {
         now,
         adapter.type.startsWith("github.") ? now + this.settings.activeWindowSeconds * 1000 : null,
         delivery,
+        support?.version ?? null,
       );
       if (hasRead) this.completeBaseline(id);
       this.refreshCadence(group.id);
-      if (adapter.type.startsWith("github.")) this.scheduleWake(group.id, now);
+      // A structured watch needs its first snapshot now, also when it joins a source already read.
+      if (adapter.type.startsWith("github.") || delivery === "structured") this.scheduleWake(group.id, now);
       this.audit(actor, "watch.add", id, { source: key, changes, reason: params.reason });
       return { subscription: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", id)!, created: true };
     });
@@ -416,7 +428,8 @@ export class App {
 
   refreshCadence(groupId: string): void {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", groupId);
-    if (!group) return;
+    // A watch of an uninstalled plugin type keeps its cadence until the type returns.
+    if (!group || !this.sources.has(group.source_type)) return;
     const adapter = this.sources.get(group.source_type);
     const policies = this.store
       .all<{ policy_json: string }>("SELECT policy_json FROM subscriptions WHERE group_id = ? AND state = 'active'", groupId)
@@ -463,6 +476,7 @@ export class App {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
       const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+      if (!this.sources.has(group.source_type)) throw refuse(`Source type ${group.source_type} is not installed; pause or remove the watch instead.`);
       const adapter = this.sources.get(group.source_type);
       const changes = params.changes ?? json<string[]>(subscription.changes_json, []);
       const unknown = changes.filter((change) => !adapter.categories.includes(change));
@@ -617,6 +631,40 @@ export class App {
   }
 
   structuredAvailable: (bindingId: string) => boolean = () => false;
+  structuredSupport: (bindingId: string) => StructuredSupport | undefined = () => undefined;
+  /** The sign-in gap of an account read by a plugin source; set by the plugin manager. */
+  accountGap: (type: string, account: string) => { plugin: string; hint: string; message?: string } | undefined = () => undefined;
+
+  /** Read watches of source types that were missing, such as a reinstalled plugin's, right away. */
+  wakeInstalled(types: readonly string[]): void {
+    if (!types.length) return;
+    const marks = types.map(() => "?").join(", ");
+    const woken = this.store.run(
+      `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = 'stale', last_error = NULL
+       WHERE source_type IN (${marks}) AND state <> 'completed' AND last_error LIKE 'unavailable: source type %'`,
+      this.clock.now(), ...types,
+    );
+    if (woken) this.emit("watches");
+  }
+
+  /** Bring reads of these types and account forward, as after a sign-in. */
+  wakeAccount(types: readonly string[], account: string): void {
+    if (!types.length) return;
+    const now = this.clock.now();
+    const marks = types.map(() => "?").join(", ");
+    this.store.tx(() => {
+      this.store.run(
+        `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = CASE WHEN health = 'blocked' THEN 'stale' ELSE health END
+         WHERE source_type IN (${marks}) AND account = ? AND state <> 'completed'`,
+        now, ...types, account,
+      );
+      this.store.run(
+        `UPDATE checkpoints SET next_due_at = ? WHERE group_id IN (SELECT id FROM collection_groups WHERE source_type IN (${marks}) AND account = ?)`,
+        now, ...types, account,
+      );
+    });
+    this.emit("watches");
+  }
 
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
@@ -652,15 +700,33 @@ export class App {
         if (refreshed?.state === stored.state) status = { ...stored, icon: refreshed.icon };
       }
     }
+    const signIn = this.accountGap(group.source_type, group.account);
+    let coverage = coverageText(checkpoints);
+    if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
+    else if (!this.sources.has(group.source_type)) coverage = `unavailable: source type ${group.source_type} is not installed`;
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
       source: { type: group.source_type, key: group.source_key, url: group.source_url },
+      ...(signIn ? { signIn: { plugin: signIn.plugin, account: group.account, hint: signIn.hint, ...(signIn.message ? { message: signIn.message } : {}) } } : {}),
       changes: json<string[]>(subscription.changes_json, []),
       delivery: subscription.delivery,
       ...(subscription.delivery === "structured" ? {
         structuredBaseline: subscription.baselined_at === null ? "unverified" : "verified",
-        ...(!this.structuredAvailable(subscription.binding_id) ? { deliveryGap: "Structured receiver is not connected" } : {}),
+        ...(() => {
+          const support = this.structuredSupport(subscription.binding_id);
+          if (!support) return { deliveryGap: "Structured receiver is not connected" };
+          let kind: { kind: string; kindVersion: number } | undefined;
+          try {
+            kind = this.sources.get(group.source_type).evidenceKind;
+          } catch {
+            kind = undefined;
+          }
+          const gap = subscription.structured_version === 2 && support.version === 1
+            ? "Structured receiver negotiated only pull request packets"
+            : structuredGap(group.source_type, kind, support);
+          return gap ? { deliveryGap: gap } : {};
+        })(),
       } : {}),
       origin: subscription.origin as "user" | "agent",
       reason: subscription.reason,
@@ -681,7 +747,7 @@ export class App {
             ? { state: "checking" as const }
             : { state: "scheduled" as const, at: new Date(group.next_run_at).toISOString() } }
         : {}),
-      coverage: coverageText(checkpoints),
+      coverage,
       ...counts,
       headRef,
       headRepo,
@@ -849,6 +915,14 @@ export class App {
   }
 }
 
+
+/** Why a structured receiver cannot take a source type's evidence, or undefined if it can. */
+export function structuredGap(type: string, kind: { kind: string; kindVersion: number } | undefined, support: StructuredSupport): string | undefined {
+  if (support.version === 1) return type === "github.pull_request" ? undefined : "Structured packets version 1 support GitHub pull request snapshots only.";
+  if (!kind) return `Source type ${type} produces no structured evidence.`;
+  return (support.accepts[kind.kind] ?? []).includes(kind.kindVersion) ? undefined
+    : `The structured receiver does not accept ${kind.kind} evidence version ${kind.kindVersion}.`;
+}
 
 export function coverageText(checkpoints: CheckpointRow[]): string {
   if (!checkpoints.length) return "not read yet";

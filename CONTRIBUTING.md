@@ -28,6 +28,7 @@ harness SDKs and validate external data at runtime.
 | `npm run build` | `dist/`: `tsc` output of `src/`, one module per file | The `ssw` command (`npx ssw` in a checkout) |
 | `npm run package:copilot` | `dist/copilot-plugin/`: `extension.mjs` and `ssw.mjs`, each one esbuild bundle without `node_modules` | The Copilot extension, `install:copilot`, `test:e2e`, `test:live` |
 | `npm run install:copilot` | The bundle copied to `~/.copilot/extensions/session-source-watcher/` | Local use with the Copilot CLI |
+| `npm run schemas` | `schemas/`: JSON Schemas and the OpenRPC document of the plugin protocol and evidence kinds | Plugin authors and receivers |
 
 The extension bundle leaves `@github/copilot-sdk/extension` external, because
 Copilot provides the SDK to its extensions. `ssw.mjs` holds the command line
@@ -39,7 +40,7 @@ package publication is disabled.
 | Command | Scope | Cost |
 | --- | --- | --- |
 | `npm run typecheck` | Source and tests, without output | Seconds |
-| `npm test` | `test/*.test.ts`: core logic, the GitHub source against a fake HTTP API, the daemon over its real socket with a fake clock, source and adapter (`test/helpers.ts`), and the Copilot adapter's tracker and write extraction | Seconds |
+| `npm test` | `test/*.test.ts`: core logic, the GitHub source against a fake HTTP API, the daemon over its real socket with a fake clock, source and adapter (`test/helpers.ts`), source plugins with the sample and a scripted fixture plugin (`test/fixtures/plugins/`), the schema drift check, and the Copilot adapter's tracker and write extraction | Seconds |
 | `npm run test:e2e` | The packaged extension and bundled daemon against a stub SDK and a fake GitHub API (`test/e2e/`) | Seconds |
 | `npm run test:live` | The packaged extension in real Copilot sessions (`test/live/`, see below) | About 20 minutes and AI credits |
 
@@ -60,6 +61,28 @@ before a pull request can merge into `main`. CI needs no secrets and never runs
 `test:live`. Run the same commands locally before pushing, and run
 `npm run test:live` when a change depends on Copilot runtime behavior, such
 as message delivery, hooks or session events.
+
+### Source plugins and schemas
+
+The plugin protocol and the evidence kinds are defined once, in
+`src/plugin/protocol.ts` and `src/core/evidenceKinds.ts`. After changing
+either, run `npm run schemas` and commit the regenerated `schemas/`;
+`npm test` fails while the committed files differ (`npm run schemas:check`
+checks the same). Keep [the plugin API](docs/plugin-api.md) and
+[evidence kinds](docs/evidence-kinds.md) in step with the definitions.
+
+`examples/plugin-sample/` is the reference plugin. `npm test` runs the
+conformance suite (`ssw plugin check`), a daemon run and the `ssw plugin`
+commands against it, and drives the process host's failure handling with the
+scripted fixture plugin. To try a plugin by hand, use a dedicated
+`SSW_STATE_DIR`, as the [sample's README](examples/plugin-sample/README.md)
+shows; never install test plugins into your normal state directory.
+
+A release that changes the protocol or an evidence kind follows the
+versioning rules in the [plugin API](docs/plugin-api.md#versioning): additive
+optional fields keep the version, anything else increases it, and the previous
+version stays supported for at least one release. Check the generated schemas
+in the release candidate and run the conformance suite against the sample.
 
 ### Development overrides
 

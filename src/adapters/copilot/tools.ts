@@ -13,15 +13,16 @@ const watchArg = { type: "string", description: "Watch label such as w-1a2b3c, o
 const revisionArg = { type: "integer", description: "Revision from watch_list; a stale revision is refused" };
 const changesArg = {
   type: "array",
-  items: { type: "string", enum: ["state", "commits", "reviews", "comments", "checks", "activity"] },
-  description: "Change categories to report; defaults to all",
+  items: { type: "string" },
+  description: "Change categories to report, such as state, commits, reviews, comments, checks or activity; they depend on the source type. Defaults to all",
 };
 
 function describe(watch: WatchView): string {
   const until = watch.until.length ? ` until ${watch.until.join(" or ")}` : "";
   const status = watch.status ? ` [${watch.status.label}${watch.status.summary ? `: ${watch.status.summary}` : ""}]` : "";
   const delivery = watch.delivery === "structured" ? ` · structured (${watch.structuredBaseline})${watch.deliveryGap ? ` · ${watch.deliveryGap}` : ""}` : "";
-  return `${watch.label}: ${watch.source.key}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}`;
+  const signIn = watch.signIn ? ` · sign-in required: ${watch.signIn.hint}` : "";
+  return `${watch.label}: ${watch.source.key}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
 }
 
 export const TOOLS: readonly ToolSpec[] = [
@@ -33,11 +34,11 @@ export const TOOLS: readonly ToolSpec[] = [
     parameters: {
       type: "object",
       properties: {
-        source: { type: "string", description: "GitHub pull request or issue URL, e.g. https://github.com/owner/repo/issues/42" },
+        source: { type: "string", description: "GitHub pull request or issue URL, e.g. https://github.com/owner/repo/issues/42, or a URL of a source type an installed plugin provides" },
         changes: changesArg,
         reason: { type: "string", description: "Why you are watching, shown to the user" },
         baseline: { type: "string", enum: ["current", "assess"], description: "assess: report collected existing content once; large GitHub issue histories may be omitted" },
-        delivery: { type: "string", enum: ["chat", "structured"], description: "Defaults to chat. Use structured only when explicitly requested and a local PR evidence receiver is registered." },
+        delivery: { type: "string", enum: ["chat", "structured"], description: "Defaults to chat. Use structured only when explicitly requested and a local evidence receiver is registered." },
         policy: {
           type: "object",
           properties: {

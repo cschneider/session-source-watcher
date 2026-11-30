@@ -111,6 +111,8 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
   readonly categories = ["state", "commits", "reviews", "comments", "checks"] as const;
   readonly units = UNITS;
   readonly defaults = { cadenceS: 120, minCadenceS: 30, until: ["merged", "closed"] } as const;
+  readonly evidenceKind = { kind: "change", kindVersion: 1 };
+  readonly hosts = ["https://github.com"];
 
   /** Accounts whose notification feed is unavailable (for example a token without access), until a time. */
   private readonly hintsOff = new Map<string, number>();

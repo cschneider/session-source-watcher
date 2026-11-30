@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.result.schema.json",
+  "title": "read.result",
+  "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/ReadResult"
+}

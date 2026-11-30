@@ -216,6 +216,50 @@ failed, more than about the individual items behind them. A status has a stable
   about your own actions, a pile-up of routine results, or a misleading
   coverage or count line each point to a missing rule above.
 
+## Writing a source plugin
+
+A source can be built into the watcher (`src/sources/`) or provided by a
+**source plugin**: a separate program the daemon runs and talks to over the
+[plugin protocol](plugin-api.md). Every rule above applies to plugins in
+full; a plugin's reads go through the same comparison, coverage and delivery
+as a built-in source's.
+
+Write a plugin rather than a built-in source when:
+
+- the provider is private to an organization, or needs credentials, sign-in
+  flows or dependencies the watcher should not carry;
+- the source is not useful to most users of the watcher; or
+- it should be released, versioned or written in another language
+  independently of the watcher.
+
+A source that most users need and that reads a public provider with
+credentials the watcher already has belongs in the watcher.
+
+Plugin-specific rules:
+
+- **Start from the sample.** Copy [`examples/plugin-sample/`](../examples/plugin-sample/)
+  and change the manifest first. Generate types from `schemas/plugin/v1/` if
+  your language supports it.
+- **Anchor URL patterns.** Every pattern starts with `^` and one of the
+  manifest's `hosts` followed by `/`; built-in matchers run first. Claim only
+  hosts the plugin really reads.
+- **Honor the deadline and the call allowance.** Stop when either runs out and
+  return `partial`; report `calls`. Answer `cancel` promptly; a plugin that
+  ignores it is restarted.
+- **Keep state in `SSW_PLUGIN_STATE_DIR`.** Installed files are verified by
+  hash; any change to them disables the plugin.
+- **Report the account.** Answer `-32010` or send `account.state` when sign-in
+  is needed; never return empty results for an account that cannot read. Lock
+  and generation-check every credential change, because the daemon-run and the
+  interactive instance can run at the same time.
+- **Return evidence of the declared kind** on structured reads, and mark what
+  the read did not verify as `unknown` rather than repeating an old value.
+- **Bump `projectionVersion`** when the projection format changes, and keep
+  provider `version`s stable, so an upgrade re-baselines without false events.
+- **Check before installing.** `ssw plugin check <dir> --url <test resource>`
+  validates the manifest and runs the conformance suite; then try the plugin in
+  an isolated `SSW_STATE_DIR`.
+
 ## Harness adapters
 
 Harness SDKs change quickly and document their timing poorly. Verify each
@@ -248,3 +292,4 @@ the pattern for Copilot.
 - [ ] The source was used on real work in a real session before release.
 - [ ] Harness assumptions about admission, consumption, completion and restart are verified in a live session.
 - [ ] No private names, identifiers or payloads in fixtures, examples or documentation.
+- [ ] A plugin passes `ssw plugin check` against a test resource and was tried in an isolated `SSW_STATE_DIR`.

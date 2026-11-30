@@ -11,6 +11,7 @@ import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.
 import { coverageText } from "../src/daemon/app.js";
 import { runRetention } from "../src/daemon/retention.js";
 import type { CheckpointRow } from "../src/daemon/rows.js";
+import { MIGRATIONS } from "../src/store/schema.js";
 
 let h: Harness;
 let adapter: FakeAdapter;
@@ -94,7 +95,8 @@ describe("daemon", () => {
     h.clock.advance(11 * 60_000);
     await h.daemon.deliver();
     const { dir, clock, source } = h;
-    h.daemon.store.db.exec(`PRAGMA user_version = ${h.daemon.store.version - 1}`);
+    // Apply the delivery-receipt data migration again, as an older database would on upgrade.
+    h.daemon.store.db.exec(MIGRATIONS.find((migration) => migration.includes("Old assessments prove receipt"))!);
     adapter.close();
     await h.daemon.stop();
     h = await startHarness({ dir, clock, source });

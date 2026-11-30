@@ -1,0 +1,583 @@
+{
+  "openrpc": "1.3.2",
+  "info": {
+    "title": "Session source watcher plugin protocol",
+    "version": "1",
+    "description": "JSON-RPC 2.0 over newline-delimited stdin/stdout between the watcher daemon and an out-of-process source plugin. x-direction names the sender; methods marked x-notification have no reply.",
+    "license": {
+      "name": "Apache-2.0"
+    }
+  },
+  "methods": [
+    {
+      "name": "initialize",
+      "summary": "Sent once after start. The reply must match the manifest.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "protocol",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/initialize.params.schema.json#/properties/protocol"
+          }
+        },
+        {
+          "name": "daemonVersion",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/initialize.params.schema.json#/properties/daemonVersion"
+          }
+        },
+        {
+          "name": "limits",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/initialize.params.schema.json#/properties/limits"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/initialize.result.schema.json"
+        }
+      },
+      "examples": [
+        {
+          "name": "sample",
+          "params": [
+            {
+              "name": "protocol",
+              "value": 1
+            },
+            {
+              "name": "daemonVersion",
+              "value": "0.4.0"
+            },
+            {
+              "name": "limits",
+              "value": {
+                "maxMessageBytes": 1048576,
+                "maxItems": 5000,
+                "maxProjectionBytes": 65536
+              }
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "name": "sample",
+              "version": "1.0.0",
+              "sources": [
+                "sample-record"
+              ]
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "canonicalize",
+      "summary": "A URL to its canonical key, locator and browser URL.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/canonicalize.params.schema.json#/properties/type"
+          }
+        },
+        {
+          "name": "url",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/canonicalize.params.schema.json#/properties/url"
+          }
+        },
+        {
+          "name": "deadline",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/canonicalize.params.schema.json#/properties/deadline"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/canonicalize.result.schema.json"
+        }
+      },
+      "errors": [
+        {
+          "code": -32602,
+          "message": "Unsupported URL"
+        }
+      ],
+      "examples": [
+        {
+          "name": "record",
+          "params": [
+            {
+              "name": "type",
+              "value": "sample-record"
+            },
+            {
+              "name": "url",
+              "value": "sample://records/one"
+            },
+            {
+              "name": "deadline",
+              "value": 1764496722000
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "key": "sample-record:one",
+              "locator": {
+                "id": "one"
+              },
+              "url": "sample://records/one"
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "resolveAccount",
+      "summary": "The account a locator is read with, and the budget key its provider limits are shared under.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/resolveAccount.params.schema.json#/properties/type"
+          }
+        },
+        {
+          "name": "locator",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/resolveAccount.params.schema.json#/properties/locator"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/resolveAccount.result.schema.json"
+        }
+      },
+      "errors": [
+        {
+          "code": -32010,
+          "message": "Sign-in required"
+        }
+      ],
+      "examples": [
+        {
+          "name": "local",
+          "params": [
+            {
+              "name": "type",
+              "value": "sample-record"
+            },
+            {
+              "name": "locator",
+              "value": {
+                "id": "one"
+              }
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "account": "local",
+              "budgetKey": "local"
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "read",
+      "summary": "Read the due units of one source.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "requestId",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/requestId"
+          }
+        },
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/type"
+          }
+        },
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/key"
+          }
+        },
+        {
+          "name": "locator",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/locator"
+          }
+        },
+        {
+          "name": "account",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/account"
+          }
+        },
+        {
+          "name": "dueUnits",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/dueUnits"
+          }
+        },
+        {
+          "name": "categories",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/categories"
+          }
+        },
+        {
+          "name": "items",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/items"
+          }
+        },
+        {
+          "name": "checkpoints",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/checkpoints"
+          }
+        },
+        {
+          "name": "cache",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/cache"
+          }
+        },
+        {
+          "name": "final",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/final"
+          }
+        },
+        {
+          "name": "structured",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/structured"
+          }
+        },
+        {
+          "name": "snapshotRequired",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/snapshotRequired"
+          }
+        },
+        {
+          "name": "startedAt",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/startedAt"
+          }
+        },
+        {
+          "name": "cadenceS",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/cadenceS"
+          }
+        },
+        {
+          "name": "now",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/now"
+          }
+        },
+        {
+          "name": "deadline",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/deadline"
+          }
+        },
+        {
+          "name": "callAllowance",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/callAllowance"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.result.schema.json"
+        }
+      },
+      "errors": [
+        {
+          "code": -32010,
+          "message": "Sign-in required"
+        },
+        {
+          "code": -32011,
+          "message": "Source not found or no longer accessible"
+        },
+        {
+          "code": -32012,
+          "message": "Rate limited"
+        },
+        {
+          "code": -32800,
+          "message": "Request cancelled"
+        }
+      ],
+      "examples": [
+        {
+          "name": "first read",
+          "params": [
+            {
+              "name": "requestId",
+              "value": "r-1"
+            },
+            {
+              "name": "type",
+              "value": "sample-record"
+            },
+            {
+              "name": "key",
+              "value": "sample-record:one"
+            },
+            {
+              "name": "locator",
+              "value": {
+                "id": "one"
+              }
+            },
+            {
+              "name": "account",
+              "value": "local"
+            },
+            {
+              "name": "dueUnits",
+              "value": [
+                "fields",
+                "notes"
+              ]
+            },
+            {
+              "name": "categories",
+              "value": [
+                "state",
+                "fields",
+                "comments"
+              ]
+            },
+            {
+              "name": "items",
+              "value": []
+            },
+            {
+              "name": "checkpoints",
+              "value": {}
+            },
+            {
+              "name": "cache",
+              "value": {}
+            },
+            {
+              "name": "final",
+              "value": false
+            },
+            {
+              "name": "structured",
+              "value": false
+            },
+            {
+              "name": "snapshotRequired",
+              "value": false
+            },
+            {
+              "name": "startedAt",
+              "value": 1764496692000
+            },
+            {
+              "name": "cadenceS",
+              "value": 300
+            },
+            {
+              "name": "now",
+              "value": 1764496692000
+            },
+            {
+              "name": "deadline",
+              "value": 1764496752000
+            },
+            {
+              "name": "callAllowance",
+              "value": 30
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "units": {
+                "fields": {
+                  "outcome": "full",
+                  "items": [
+                    {
+                      "key": "state",
+                      "category": "state",
+                      "projection": {
+                        "state": "open"
+                      },
+                      "transitionFields": [
+                        "state"
+                      ],
+                      "summary": {
+                        "what": "state",
+                        "detail": "open"
+                      }
+                    }
+                  ]
+                },
+                "notes": {
+                  "outcome": "full",
+                  "items": [],
+                  "cursor": "1764496692000"
+                }
+              },
+              "cache": {},
+              "calls": 1
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "cancel",
+      "summary": "Abandon a request; answer it promptly with its result or error -32800.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "requestId",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/cancel.params.schema.json#/properties/requestId"
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": true
+    },
+    {
+      "name": "accounts.reload",
+      "summary": "Credentials changed after an interactive sign-in; reload them.",
+      "paramStructure": "by-name",
+      "params": [],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": true
+    },
+    {
+      "name": "shutdown",
+      "summary": "Finish or abandon in-flight work, then exit.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/shutdown.result.schema.json"
+        }
+      },
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "account.state",
+      "summary": "An account became ready or needs sign-in.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "account",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/account.state.params.schema.json#/properties/account"
+          }
+        },
+        {
+          "name": "state",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/account.state.params.schema.json#/properties/state"
+          }
+        },
+        {
+          "name": "message",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/account.state.params.schema.json#/properties/message"
+          }
+        }
+      ],
+      "x-direction": "plugin-to-daemon",
+      "x-notification": true
+    },
+    {
+      "name": "log",
+      "summary": "A diagnostic for the plugin log. Never include credentials or source content.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "level",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/log.params.schema.json#/properties/level"
+          }
+        },
+        {
+          "name": "message",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/log.params.schema.json#/properties/message"
+          }
+        }
+      ],
+      "x-direction": "plugin-to-daemon",
+      "x-notification": true
+    }
+  ]
+}

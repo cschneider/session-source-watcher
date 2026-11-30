@@ -1,7 +1,7 @@
 # Session source watcher architecture
 
 **Status:** The implementation includes the core, the daemon, the GitHub
-pull-request and issue sources and the Copilot adapter as designed in
+pull-request and issue sources, source plugins and the Copilot adapter as designed in
 [watcher.md](design/watcher.md) and [copilot-plugin.md](design/copilot-plugin.md);
 the rest of this document is the target architecture. The conversation-facing
 contract is described in [session interaction](session-interaction.md).
@@ -116,6 +116,7 @@ an executable client example.
 | Store | Transactional registry, checkpoints, observations, outbox and audit log |
 | Service | Scheduling, leases, provider budgets, collection and delivery |
 | Source adapters | Locator validation, reads, item identity, versions, actors and coverage |
+| Plugin host | Installed source plugins as separate processes: trust checks, protocol validation, deadlines, restarts and account states |
 | Application API | The single entry point for agent tools, UI and MCP |
 | Harness adapters | Session binding, delivery tier, admission receipts and write reports |
 | UI | Watch list, coverage, delivery gaps and audit history |
@@ -246,6 +247,71 @@ Rules for all adapters:
 Initial registration records a baseline. Existing content is delivered only
 when the registration explicitly asks for assessment.
 
+## Source plugins
+
+Built-in sources run inside the daemon. Other source types come from
+**plugins**: separate processes the daemon starts and talks to over JSON-RPC
+on stdin/stdout, defined by the versioned [plugin protocol](plugin-api.md).
+A plugin only reads its provider; scheduling, comparison, coverage and
+delivery stay in the daemon and work the same for both kinds of sources.
+
+```mermaid
+flowchart LR
+    subgraph Daemon[Watcher daemon]
+        Col[Collector and delivery]
+        Reg[Source registry]
+        BI[Built-in sources]
+        PS[Plugin source adapters]
+        Host[Plugin host<br/>validation, deadlines,<br/>restarts]
+    end
+    subgraph Plugins[Plugin processes]
+        P1[Plugin A]
+        P2[Plugin B]
+    end
+    Files[(Installed plugin files<br/>with recorded hashes)]
+    PState[(Plugin state directories)]
+    Cred[(Plugin credentials)]
+    Col --> Reg
+    Reg --> BI
+    Reg --> PS --> Host
+    Host <-->|JSON-RPC on stdio| P1
+    Host <-->|JSON-RPC on stdio| P2
+    Host -. verifies .-> Files
+    P1 --- PState
+    P1 --- Cred
+    P1 -->|reads| Prov[(Provider)]
+    BI -->|reads| GH[(GitHub)]
+```
+
+- **Why processes.** The daemon serves every session. A plugin inside it could
+  block the event loop, leak memory or crash and take every watch down, and a
+  deadline cannot stop a blocked event loop. A separate process can be killed
+  and restarted on its own, keeps its dependencies and credentials out of the
+  daemon, and can be written in any language.
+- **Lifecycle.** The user decides which plugins are installed and enabled;
+  the daemon decides when they run. It starts a plugin on demand, bounds every
+  request with a deadline, cancels and fences requests that miss it, restarts
+  a process that does not answer a cancellation, restarts crashed plugins with
+  backoff and disables them after repeated crashes, stops idle plugins, drains
+  the old process on upgrade and shuts every plugin down when it exits.
+- **Trust boundary.** Installing a plugin is an explicit user decision at the
+  level of installing the watcher. The daemon runs only installed, enabled
+  plugins whose files match their recorded hashes, with a minimal environment
+  and the plugin directory as working directory. It validates every message in
+  both directions against the protocol schemas; an invalid result is a failed
+  read. Plugins cannot call daemon methods or reach other plugins. Provider
+  content from plugins is untrusted evidence, like any source content.
+- **Credentials.** A plugin owns its credentials: it signs in through an
+  interactive command (`ssw plugin run`) and stores them in its own credential
+  store entry or state directory. The daemon never sees them; it knows only
+  the account name and whether it is ready or needs sign-in.
+- **Sign-in gaps.** While an account needs sign-in, the daemon sends no reads
+  for it. Its watches show the gap in `watch.list`, the panel and structured
+  coverage, record no observations, and resume once the account is ready.
+- **Budgets.** Sources that share provider limits share a budget key. Each read
+  reserves a call allowance against the key's hourly budget before it is sent,
+  and a rate limit defers every source with the key.
+
 ## Collection
 
 ### Credentials and collection modes
@@ -255,7 +321,8 @@ when the registration explicitly asks for assessment.
 | Direct | The watcher's own provider connection from the OS credential store or an explicit authorization | Yes | The user has authorized the watcher for that provider and account |
 | Bridged | The harness's authenticated tools, via the adapter | No | The harness owns the only credential; collection pauses with a visible gap while disconnected |
 
-The mode is part of the collection group key. Collection is shared between
+Plugin sources collect directly through the plugin's own provider connection,
+including while sessions are disconnected. The mode is part of the collection group key. Collection is shared between
 subscriptions only when provider, account, access scope, connector and required
 reads match. Evidence never crosses account boundaries because two URLs match.
 
@@ -539,6 +606,9 @@ flowchart LR
   permission to post messages, modify resources, merge code, remediate systems
   or create other sessions.
 - A session can see only its own subscriptions and packets.
+- Source plugins run only after explicit installation, with recorded file
+  hashes, a minimal environment and validated messages; see
+  [Source plugins](#source-plugins).
 
 ## Privacy and retention
 

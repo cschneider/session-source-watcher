@@ -53,3 +53,48 @@ it("preserves an existing chat packet and its events while allowing the separate
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("upgrades a database of the previous release without changing its watches, items or packets", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  try {
+    const old = new DatabaseSync(path);
+    try {
+      // Schema 5 is the last schema released without source plugins and kind-based evidence.
+      for (const migration of MIGRATIONS.slice(0, 5)) old.exec(migration);
+      old.exec(`
+        PRAGMA user_version = 5;
+        INSERT INTO bindings (id,harness,host_id,native_session_id,tier,status,last_seen_at,revision)
+          VALUES ('b','copilot','h','s','message','disconnected',1,1);
+        INSERT INTO collection_groups (id,source_type,source_key,source_url,locator_json,account,state,cadence_s,next_run_at,health)
+          VALUES ('g','github.pull_request','github.com/o/r#1','https://github.com/o/r/pull/1','{}','me','active',30,1,'fresh');
+        INSERT INTO subscriptions (id,binding_id,group_id,changes_json,policy_json,origin,baseline,state,generation,revision,created_at,delivery,evidence_revision)
+          VALUES ('chat','b','g','["state"]','{}','agent','current','active',1,1,1,'chat',0);
+        INSERT INTO items (group_id,item_key,unit,revision,fingerprint,projection_json,summary_json,last_seen_at)
+          VALUES ('g','pr','state',3,'f','{"state":"open"}','{}',1);
+        INSERT INTO checkpoints (group_id,unit,coverage,next_due_at) VALUES ('g','state','complete',1);
+      `);
+      old.exec(`INSERT INTO bindings (id,harness,host_id,native_session_id,tier,status,last_seen_at,revision)
+          VALUES ('b2','copilot','h','s2','message','disconnected',1,1);
+        INSERT INTO subscriptions (id,binding_id,group_id,changes_json,policy_json,origin,baseline,state,generation,revision,created_at,delivery,evidence_revision)
+          VALUES ('structured','b2','g','["state"]','{}','agent','current','active',1,1,1,'structured',2);`);
+    } finally {
+      old.close();
+    }
+    const store = new Store(path);
+    try {
+      assert.equal(store.version, MIGRATIONS.length);
+      const rows = store.all<{ id: string; structured_version: number | null }>("SELECT id, structured_version FROM subscriptions ORDER BY id");
+      assert.deepEqual(rows.map((row) => ({ ...row })), [{ id: "chat", structured_version: null }, { id: "structured", structured_version: 1 }]);
+      const item = store.get<{ revision: number; version: string | null }>("SELECT revision, version FROM items");
+      assert.deepEqual({ ...item }, { revision: 3, version: null });
+      const group = store.get<{ budget_key: string | null }>("SELECT budget_key FROM collection_groups");
+      assert.equal(group?.budget_key, null, "budget keys of existing sources fall back to type and account");
+      assert.deepEqual(store.all("PRAGMA foreign_key_check"), []);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Checkpoint, KnownItem, ReadInput, ReadResult } from "../src/core/source.js";
+import type { PullRequestEvidence } from "../src/core/evidence.js";
 import { diffRead, fingerprint } from "../src/core/diff.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,7 +150,7 @@ describe("GitHub pull-request source", () => {
       const finished = await read();
       assert.deepEqual(finished.evidence?.state, { coverage: "complete", value: "merged" });
       assert.deepEqual(finished.evidence?.mergedAt, { coverage: "complete", value: "2027-01-04T10:00:00.000Z" });
-      assert.equal(finished.evidence?.reviewDecision.coverage, "unavailable");
+      assert.equal((finished.evidence as PullRequestEvidence | undefined)?.reviewDecision.coverage, "unavailable");
     });
   }
 

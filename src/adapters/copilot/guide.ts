@@ -17,6 +17,7 @@ export function sessionContext(watches: readonly WatchView[]): string {
     (watch) =>
       `- ${watch.label} ${watch.source.key} (${watch.changes.join(", ")}) ${watch.state}` +
       (watch.status ? `, ${watch.status.label}${watch.status.turn === "session" ? " (your turn)" : ""}` : "") +
+      (watch.signIn ? ", sign-in required (only the user can sign in)" : "") +
       (watch.reason ? `: ${watch.reason}` : ""),
   );
   return `${GUIDE}\n\nCurrent watches of this session:\n${lines.join("\n")}`;

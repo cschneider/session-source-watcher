@@ -4,22 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock } from "../src/core/clock.js";
 import type { Urgency } from "../src/core/model.js";
-import type { ObservedItem, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
-import { Daemon } from "../src/daemon/daemon.js";
+import type { AccountRef, Canonical, ObservedItem, ReadUnit, ReadInput, ReadResult, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../src/core/source.js";
+import { Daemon, type DaemonOptions } from "../src/daemon/daemon.js";
 import { silentLogger } from "../src/daemon/log.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
 import { connectDaemon } from "../src/protocol/client.js";
 import type { Connection } from "../src/protocol/connection.js";
-import type { DeliverParams, ProgressReply, ReconcileParams, StructuredDelivery } from "../src/protocol/methods.js";
+import type { DeliverParams, ProgressReply, ReconcileParams, StructuredDelivery, StructuredDeliveryV2 } from "../src/protocol/methods.js";
 import { resolvePaths, type Paths } from "../src/protocol/paths.js";
 
 /** A scripted source: tests set the current items and terminal state. */
 export class FakeSource implements SourceAdapter<{ name: string }> {
-  readonly type = "test.resource";
+  readonly type: string = "test.resource";
   readonly categories = ["state", "comments", "checks"] as const;
-  readonly units = [
-    { name: "state", category: "state", model: "snapshot" as const },
-    { name: "comments", category: "comments", model: "snapshot" as const },
+  readonly units: readonly ReadUnit[] = [
+    { name: "state", category: "state", model: "snapshot" },
+    { name: "comments", category: "comments", model: "snapshot" },
   ];
   readonly defaults = { cadenceS: 60, minCadenceS: 10, until: ["closed"] };
   items: ObservedItem[] = [];
@@ -44,14 +44,14 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
     return { due: this.hintKeys, nextAt: this.hintKeys.length ? now + 60_000 : now };
   }
 
-  canonicalize(input: unknown) {
+  canonicalize(input: unknown): Canonical<{ name: string }> | Promise<Canonical<{ name: string }>> {
     const raw = typeof input === "string" ? input : String((input as { url?: string }).url);
     const match = /^test:\/\/([\w-]+)$/.exec(raw);
     if (!match) throw new Error(`Not a test resource: ${raw}`);
     return { key: `test/${match[1]}`, locator: { name: match[1]! }, url: `https://test.example/${match[1]}` };
   }
 
-  async resolveAccount(): Promise<string> {
+  async resolveAccount(): Promise<string | AccountRef> {
     return "tester";
   }
 
@@ -97,7 +97,8 @@ export interface Harness {
   cleanup(): Promise<void>;
 }
 
-export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }, additionalSources: SourceAdapter[] = []): Promise<Harness> {
+export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }, additionalSources: SourceAdapter[] = [],
+  options: Partial<DaemonOptions> = {}): Promise<Harness> {
   const dir = existing?.dir ?? mkdtempSync(join(tmpdir(), "ssw-"));
   const paths = resolvePaths({ SSW_STATE_DIR: dir });
   const clock = existing?.clock ?? new FakeClock();
@@ -105,7 +106,7 @@ export async function startHarness(existing?: { dir: string; clock: FakeClock; s
   const registry = new SourceRegistry();
   registry.register(source);
   for (const adapter of additionalSources) registry.register(adapter);
-  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0 });
+  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0, ...options });
   await daemon.start();
   return {
     daemon,
@@ -124,11 +125,18 @@ export async function startHarness(existing?: { dir: string; clock: FakeClock; s
 export class FakeAdapter {
   delivered: DeliverParams[] = [];
   structured: StructuredDelivery[] = [];
+
+  /** Structured packets received in the kind-based version 2 form. */
+  get v2(): StructuredDeliveryV2[] {
+    return (this.structured as unknown as Array<StructuredDelivery | StructuredDeliveryV2>)
+      .filter((packet): packet is StructuredDeliveryV2 => packet.schemaVersion === 2);
+  }
   structuredAnswer: () => ProgressReply = () => ({ status: "admitted" });
   answer: (params: DeliverParams) => ProgressReply | Promise<ProgressReply> = () => ({ status: "admitted", receipt: "msg-1" });
   reconcileAnswer: (params: ReconcileParams) => ProgressReply = () => ({ status: "unknown" });
   bindingId = "";
   epoch = 0;
+  accepts: Record<string, number[]> | undefined;
 
   constructor(readonly connection: Connection) {
     connection.onRequest = (method, params) => {
@@ -145,17 +153,20 @@ export class FakeAdapter {
     };
   }
 
-  static async connect(paths: Paths, session = "session-1", structured = false): Promise<FakeAdapter> {
+  /** `structured`: true for version 1 packets, or the accepted kinds for version 2. */
+  static async connect(paths: Paths, session = "session-1", structured: boolean | Record<string, number[]> = false): Promise<FakeAdapter> {
     const { connection } = await connectDaemon({ role: "adapter", client: "fake", paths });
     const adapter = new FakeAdapter(connection);
-    const bound = await connection.request<{ bindingId: string; epoch: number; capabilities?: { structuredPackets: number } }>("session.bind", {
+    const version = structured === false ? 0 : structured === true ? 1 : 2;
+    const bound = await connection.request<{ bindingId: string; epoch: number; capabilities?: { structuredPackets: number; accepts?: Record<string, number[]> } }>("session.bind", {
       harness: "fake",
       hostId: "host-1",
       nativeSessionId: session,
       tier: "message",
-      ...(structured ? { capabilities: { structuredPackets: 1 } } : {}),
+      ...(version === 1 ? { capabilities: { structuredPackets: 1 } } : version === 2 ? { capabilities: { structuredPackets: 2, accepts: structured } } : {}),
     });
-    if (structured && bound.capabilities?.structuredPackets !== 1) throw new Error("Structured negotiation failed");
+    if (version && bound.capabilities?.structuredPackets !== version) throw new Error("Structured negotiation failed");
+    adapter.accepts = bound.capabilities?.accepts;
     adapter.bindingId = bound.bindingId;
     adapter.epoch = bound.epoch;
     return adapter;

@@ -222,4 +222,29 @@ UPDATE events SET state = 'invalidated'
    SELECT id FROM packets WHERE close_reason = 'invalidated'
  );
 `,
+  `
+-- Sources share provider limits per budget key; items keep the provider version for plugins
+-- that resume after a restart, and checkpoints the projection format their items were read in.
+ALTER TABLE collection_groups ADD COLUMN budget_key TEXT;
+ALTER TABLE items ADD COLUMN version TEXT;
+ALTER TABLE checkpoints ADD COLUMN projection_version INTEGER;
+`,
+  `
+-- Structured watches record the packet version they were enrolled with; observations keep the
+-- immutable item payload that kind-based packets deliver.
+ALTER TABLE subscriptions ADD COLUMN structured_version INTEGER;
+UPDATE subscriptions SET structured_version = 1 WHERE delivery = 'structured';
+ALTER TABLE observations ADD COLUMN item_json TEXT;
+`,
+  `
+-- Sign-in state of accounts that plugins read with.
+CREATE TABLE plugin_accounts (
+  plugin TEXT NOT NULL,
+  account TEXT NOT NULL,
+  state TEXT NOT NULL,
+  message TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin, account)
+);
+`,
 ];

@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/evidence/change/v1.schema.json",
+  "title": "change evidence, version 1",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "const": "change"
+    },
+    "kindVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "observedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed",
+                "merged"
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "draft": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "headSha": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "reviewDecision": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "approved",
+                    "changes_requested",
+                    "review_required"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mergeability": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "mergedAt": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "const": "complete"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "coverage",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "extension": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "maxLength": 100,
+          "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9_-]*)+$"
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "additionalProperties": {}
+    }
+  },
+  "required": [
+    "kind",
+    "kindVersion",
+    "observedAt",
+    "state",
+    "draft",
+    "headSha",
+    "reviewDecision",
+    "mergeability",
+    "mergedAt"
+  ],
+  "additionalProperties": false
+}

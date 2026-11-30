@@ -19,8 +19,13 @@ import {
   type ProgressReply,
   type ReconcileParams,
   type StructuredDelivery,
+  type StructuredDeliveryV2,
   type StructuredReconcile,
+  type StructuredSupport,
 } from "../protocol/methods.js";
+import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
+import { pluginRef } from "../protocol/methods.js";
+import type { PluginManager } from "../plugin/manager.js";
 import type { Actor, App } from "./app.js";
 import type { AdapterLink, Delivery } from "./delivery.js";
 import type { Logger } from "./log.js";
@@ -48,6 +53,8 @@ export class IpcServer {
   private server: Server | undefined;
   readonly peers = new Set<Peer>();
   onActivity: () => void = () => {};
+  plugins: PluginManager | undefined;
+  extras: () => Record<string, unknown> = () => ({});
 
   constructor(
     private readonly app: App,
@@ -56,6 +63,7 @@ export class IpcServer {
     private readonly log: Logger,
   ) {
     this.app.structuredAvailable = (bindingId) => this.delivery.supportsStructured(bindingId);
+    this.app.structuredSupport = (bindingId) => this.delivery.structuredSupport(bindingId);
   }
 
   listen(path: string): Promise<void> {
@@ -142,6 +150,7 @@ export class IpcServer {
       case "session.bind": {
         if (peer.role !== "adapter") throw new RemoteError(ERR.unauthorized, "Only adapters bind sessions");
         const bind = parse(bindParams, params);
+        const support = negotiate(bind.capabilities);
         const result = this.app.bind(bind);
         if (peer.link && this.delivery.detach(peer.link) && peer.bindingId !== result.bindingId && peer.bindingId) {
           this.app.lifecycle(peer.bindingId, "disconnected");
@@ -152,14 +161,16 @@ export class IpcServer {
         peer.link = {
           bindingId: result.bindingId,
           epoch: result.epoch,
-          structured: bind.capabilities?.structuredPackets === 1,
-          deliver: (deliver: DeliverParams | StructuredDelivery) => connection.request<ProgressReply>("packet.deliver", deliver, 30_000),
+          structured: support !== undefined,
+          ...(support ? { support } : {}),
+          deliver: (deliver: DeliverParams | StructuredDelivery | StructuredDeliveryV2) => connection.request<ProgressReply>("packet.deliver", deliver, 30_000),
           reconcile: (reconcile: ReconcileParams | StructuredReconcile) => connection.request<ProgressReply>("packet.reconcile", reconcile, 30_000),
         };
         this.delivery.attach(peer.link);
         this.log.info(`bound ${bind.harness} session ${result.bindingId} epoch ${result.epoch}`);
         this.app.emit("binding", result.bindingId);
-        return peer.link.structured ? { ...result, capabilities: { structuredPackets: 1 } } : result;
+        if (!support) return result;
+        return { ...result, capabilities: support.version === 1 ? { structuredPackets: 1 } : { structuredPackets: 2, accepts: support.accepts } };
       }
       case "session.lifecycle": {
         const actor = this.currentAgent(peer);
@@ -199,9 +210,43 @@ export class IpcServer {
         return { ok: true };
       }
       case "status":
-        return { ...this.app.status(), clients: this.peers.size };
+        return { ...this.app.status(), ...this.extras(), clients: this.peers.size };
+      case "plugins.list":
+        this.user(peer);
+        return this.plugins?.status() ?? [];
+      case "plugins.reload":
+        this.user(peer);
+        await this.plugins?.reload();
+        this.app.emit("watches");
+        return { plugins: this.plugins?.status() ?? [] };
+      case "plugins.accountsReload": {
+        this.user(peer);
+        const { name } = parse(pluginRef, params);
+        if (!this.plugins) throw new RemoteError(ERR.notFound, "Plugins are not loaded");
+        try {
+          return this.plugins.accountsReload(name);
+        } catch (error) {
+          throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));
+        }
+      }
       default:
         throw new RemoteError(ERR.method, `Unknown method ${method}`);
     }
   }
+}
+
+/**
+ * The structured capability both sides support. Version 2 needs the receiver's accepted kinds;
+ * the daemon answers with the kinds and versions it can produce among them.
+ */
+function negotiate(capabilities: { structuredPackets?: 1 | 2 | undefined; accepts?: Record<string, number[]> | undefined } | undefined): StructuredSupport | undefined {
+  if (capabilities?.structuredPackets === 1) return { version: 1, accepts: {} };
+  if (capabilities?.structuredPackets !== 2) return undefined;
+  if (!capabilities.accepts) throw new RemoteError(ERR.params, "structuredPackets 2 requires accepts: the evidence kinds and versions the receiver accepts");
+  const accepts: Record<string, number[]> = {};
+  for (const [kind, versions] of Object.entries(capabilities.accepts)) {
+    const common = versions.filter((version) => SUPPORTED_KINDS[kind]?.includes(version));
+    if (common.length) accepts[kind] = [...new Set(common)].sort((a, b) => a - b);
+  }
+  return { version: 2, accepts };
 }
