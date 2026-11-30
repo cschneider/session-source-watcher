@@ -14,16 +14,12 @@ export interface HistoryEvent {
 }
 
 /**
- * Tracks watcher messages in one Copilot session: admission, consumption
- * (a user.message echoing the packet ID as clientTurnId) and completion
- * (the session went idle, or the top-level agent was aborted, after consuming
- * it). Autopilot continuations repeat the clientTurnId and end with their own
- * agent stop, so a stop alone does not mean the work is over.
+ * Tracks admission separately from delivery, which is proven by the host
+ * emitting a user.message with the packet ID as clientTurnId.
  */
 export class PacketTracker {
   private readonly sent = new Map<string, Sent>();
   private readonly consumed = new Set<string>();
-  private readonly completed = new Set<string>();
   report: (packet: string, status: ProgressStatus, receipt?: string) => void = () => {};
 
   recordSend(packet: string, messageId: string | undefined, failed: boolean): void {
@@ -38,17 +34,6 @@ export class PacketTracker {
         this.consumed.add(id);
         this.report(id, "consumed");
       }
-    } else if (event.type === "session.idle" || (event.type === "abort" && !event.agentId)) {
-      this.stopped();
-    }
-  }
-
-  /** The session is idle: every consumed packet's work is over. */
-  stopped(): void {
-    for (const packet of this.consumed) {
-      if (this.completed.has(packet)) continue;
-      this.completed.add(packet);
-      this.report(packet, "completed");
     }
   }
 
@@ -58,11 +43,6 @@ export class PacketTracker {
     const sent = this.sent.get(packet);
     if (consumedInHistory || this.consumed.has(packet)) {
       this.consumed.add(packet);
-      // A packet not sent by this process was consumed before a restart; that turn is over.
-      if (this.completed.has(packet) || !sent) {
-        this.completed.add(packet);
-        return { status: "completed" };
-      }
       return { status: "consumed" };
     }
     if (sent?.messageId && !sent.failed) return { status: "admitted", receipt: sent.messageId };

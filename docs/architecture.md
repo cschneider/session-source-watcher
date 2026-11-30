@@ -39,7 +39,7 @@ interprets changes under its existing permissions.
 | Checkpoint | The latest complete or partial coverage of a collection group |
 | Change event | An observation that matters to one subscription, with a stable event ID |
 | Packet | A bounded set of change events delivered to one session |
-| Acknowledgment | The session's assessment outcome for exact event IDs |
+| Delivery confirmation | Evidence from the host or receiver that the intended session received the packet |
 
 ## System context
 
@@ -118,7 +118,7 @@ an executable client example.
 | Source adapters | Locator validation, reads, item identity, versions, actors and coverage |
 | Application API | The single entry point for agent tools, UI and MCP |
 | Harness adapters | Session binding, delivery tier, admission receipts and write reports |
-| UI | Watch list, coverage, pending updates, escalations and audit history |
+| UI | Watch list, coverage, delivery gaps and audit history |
 
 Start with one TypeScript package with separated modules. Dependencies point
 inwards; only `harness/*` imports harness SDKs, and only `sources/*` performs
@@ -349,15 +349,14 @@ session. A packet is the content of one such message.
 
 ### Packets
 
-- At most one packet per session is outstanding. Later events accumulate for
+- At most one packet per session and delivery mode is outstanding. Later events accumulate for
   the next packet.
 - A packet preserves distinct messages, reviews and decision-relevant
   transitions. Repeated snapshot changes to the same field collapse into
   first-to-last (`passed -> failed -> passed` stays visible as a flap).
 - Packets are rendered deterministically within a size budget. Omitted events
   are counted and retrievable; truncation never hides a terminal transition.
-- Packets are framed as untrusted external content and contain no
-  instructions beyond how to acknowledge.
+- Packets are framed as untrusted external content, not instructions.
 
 ### Delivery cycle
 
@@ -373,11 +372,10 @@ sequenceDiagram
     Dl->>St: Recheck generation, expiry and binding, mark queued
     Dl->>HA: admit(packet, idempotency key = packet ID)
     alt Accepted
-        HA-->>Dl: Receipt
-        Dl->>St: Mark admitted
-        HA->>S: Message starts a turn (next boundary if busy)
-        S->>HA: watch_ack(events, outcome)
-        HA->>St: Record acknowledgment
+        HA-->>Dl: Provisional admission
+        HA->>S: Deliver message to the session
+        HA-->>Dl: Host confirms receipt
+        Dl->>St: Close delivery
     else Ambiguous (timeout, crash)
         Dl->>St: Mark unconfirmed
         Dl->>HA: Reconcile receipt by packet ID
@@ -398,16 +396,14 @@ stateDiagram-v2
     queued --> unconfirmed: ambiguous admission
     unconfirmed --> admitted: reconciled as delivered
     unconfirmed --> queued: reconciled as not delivered
-    admitted --> acknowledged: handled or dismissed
-    admitted --> pending: deferred until time
-    admitted --> escalated: needs user
-    escalated --> acknowledged: user resolves
+    admitted --> confirmed: host receipt
+    unconfirmed --> confirmed: recover host receipt
     pending --> invalidated: paused or expired
     pending --> held: removed
     held --> pending: removal undone within a minute
     held --> invalidated: undo window passed
     queued --> invalidated: generation changed before admission
-    acknowledged --> [*]
+    confirmed --> [*]
     invalidated --> [*]
 ```
 
@@ -416,10 +412,11 @@ it. Pause, expiry and removal stop collection and unadmitted delivery for that
 subscription only. They do not delete external resources, cancel admitted work
 or affect other sessions' subscriptions.
 
-An unconfirmed packet is not re-sent blindly. If the adapter cannot reconcile
-receipts, the packet is shown as unconfirmed in the UI and offered again only
-through `watch_pending` or an explicit user action, with the same event IDs so
-the session can deduplicate.
+An unconfirmed packet is not re-sent blindly. When reconciliation proves it
+was dropped, retries use the same packet ID. If delivery cannot be confirmed,
+the gap is visible in the UI and `watch_pending`, separately from watch
+completion. A structured receiver confirms delivery by providing a durable
+receipt for every event in the packet. Neither path tracks model follow-up.
 
 ## Subscription lifecycle
 
@@ -493,8 +490,8 @@ availability inspection, admission receipts and reconciliation, write
 reporting, context updates, bridged tool execution and embedded UI.
 Unsupported capabilities remain explicit and degrade to the next tier.
 
-The portable MCP server supplies subscription management, `watch_pending` and
-`watch_ack`. MCP resource notifications do not by themselves guarantee model
+The portable MCP design supplies subscription management and `watch_pending`.
+MCP resource notifications do not by themselves guarantee model
 wakeups, persisted subscriptions or exact-session delivery.
 
 Adapters are pluggable and packaged per harness; see

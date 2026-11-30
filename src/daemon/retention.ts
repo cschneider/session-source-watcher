@@ -17,12 +17,11 @@ export function runRetention(store: Store, now: number): void {
       store.run("DELETE FROM events WHERE packet_id = ?", packet.id);
       store.run("DELETE FROM packets WHERE id = ?", packet.id);
     }
-    // Escalated and unacknowledged events are kept for 30 days.
-    const stale = store.all<{ id: string; packet_id: string | null }>(
-      "SELECT id, packet_id FROM events WHERE state IN ('escalated', 'unacknowledged') AND created_at < ?",
+    // Keep delivery gaps for 30 days without treating expiration as receipt.
+    store.run(
+      "UPDATE events SET state = 'invalidated' WHERE state = 'unacknowledged' AND created_at < ?",
       now - 30 * DAY,
     );
-    for (const event of stale) store.run("UPDATE events SET state = 'acknowledged' WHERE id = ?", event.id);
     // Passive events are informational and summarized by the source status; they expire after a day.
     store.run("UPDATE events SET state = 'invalidated' WHERE urgency = 'passive' AND state = 'pending' AND created_at < ?", now - DAY);
     // Events that never reached a packet and are closed.

@@ -86,7 +86,7 @@ export class LocalReceiver {
   async forward(
     method: "packet.deliver" | "packet.reconcile",
     params: StructuredDelivery | StructuredReconcile,
-    acknowledge: (ids: string[]) => Promise<unknown>,
+    confirmDelivery: (ids: string[]) => Promise<unknown>,
   ): Promise<ProgressReply> {
     const receiver = this.peer;
     if (!receiver) return { status: "unknown", reason: "Structured receiver disconnected" };
@@ -94,11 +94,11 @@ export class LocalReceiver {
       const result = receipt.parse(await receiver.request(method, params, 8000));
       if (receiver !== this.peer) return { status: "unknown", reason: "Structured receiver changed" };
       if (result.processed) {
-        if (result.status !== "admitted" || new Set(result.processed).size !== result.processed.length) throw new Error("Invalid processing receipt");
+        if (result.status !== "admitted" || new Set(result.processed).size !== result.processed.length) throw new Error("Invalid delivery receipt");
         if ("events" in params && (result.processed.length !== params.events.length || params.events.some(({ id }) => !result.processed!.includes(id)))) {
-          throw new Error("Processing receipt does not cover the packet");
+          throw new Error("Delivery receipt does not cover the packet");
         }
-        await acknowledge(result.processed);
+        await confirmDelivery(result.processed);
       }
       return { status: result.status };
     } catch (error) {

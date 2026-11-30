@@ -8,7 +8,7 @@ import { ulid } from "../src/core/ids.js";
 
 
 describe("PacketTracker", () => {
-  it("reports consumption and completion of a sent packet", () => {
+  it("reports receipt at the host message without waiting for idle or completion", () => {
     const tracker = new PacketTracker();
     const reports: string[] = [];
     tracker.report = (packet, status) => reports.push(`${packet}:${status}`);
@@ -16,12 +16,12 @@ describe("PacketTracker", () => {
     tracker.recordSend(packet, "m1", false);
     tracker.observe({ type: "user.message", data: { clientTurnId: packet } });
     tracker.observe({ type: "abort", agentId: "sub-1", data: {} });
-    assert.deepEqual(reports, [`${packet}:consumed`], "a sub-agent abort is not a stop");
+    assert.deepEqual(reports, [`${packet}:consumed`]);
     tracker.observe({ type: "session.idle", data: {} });
-    assert.deepEqual(reports, [`${packet}:consumed`, `${packet}:completed`]);
+    assert.deepEqual(reports, [`${packet}:consumed`]);
   });
 
-  it("waits for Autopilot continuations before completing", () => {
+  it("does not report receipt again for Autopilot continuations", () => {
     const tracker = new PacketTracker();
     const reports: string[] = [];
     tracker.report = (packet, status) => reports.push(`${packet}:${status}`);
@@ -30,9 +30,7 @@ describe("PacketTracker", () => {
     tracker.observe({ type: "user.message", data: { clientTurnId: packet, source: "automation-session-source-watcher" } });
     tracker.observe({ type: "assistant.idle", data: {} });
     tracker.observe({ type: "user.message", data: { clientTurnId: packet, source: "autopilot" } });
-    assert.deepEqual(reports, [`${packet}:consumed`], "a continuation is neither a new consumption nor the end");
-    tracker.observe({ type: "session.idle", data: {} });
-    assert.deepEqual(reports, [`${packet}:consumed`, `${packet}:completed`]);
+    assert.deepEqual(reports, [`${packet}:consumed`]);
   });
 
   it("reconciles from history", () => {
@@ -44,7 +42,7 @@ describe("PacketTracker", () => {
     tracker.recordSend(failed, undefined, true);
     assert.deepEqual(tracker.reconcile(sent, []), { status: "admitted", receipt: "m1" });
     assert.equal(tracker.reconcile(failed, []).status, "unknown");
-    assert.equal(tracker.reconcile(earlier, [{ type: "user.message", data: { clientTurnId: earlier } }]).status, "completed");
+    assert.equal(tracker.reconcile(earlier, [{ type: "user.message", data: { clientTurnId: earlier } }]).status, "consumed");
     assert.equal(tracker.reconcile(sent, [{ type: "user.message", data: { clientTurnId: sent } }]).status, "consumed");
   });
 
@@ -56,7 +54,7 @@ describe("PacketTracker", () => {
     assert.equal(tracker.reconcile(lost, resumed, sentAt).status, "not-admitted");
     assert.equal(tracker.reconcile(lost, [{ type: "session.resume", timestamp: "2027-01-04T09:00:00Z" }], sentAt).status, "unknown", "resumed before the send");
     assert.equal(tracker.reconcile(lost, resumed).status, "unknown", "no send time");
-    assert.equal(tracker.reconcile(lost, [...resumed, { type: "user.message", data: { clientTurnId: lost } }], sentAt).status, "completed", "consumed wins");
+    assert.equal(tracker.reconcile(lost, [...resumed, { type: "user.message", data: { clientTurnId: lost } }], sentAt).status, "consumed", "receipt wins");
   });
 });
 

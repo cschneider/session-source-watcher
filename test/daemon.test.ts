@@ -48,7 +48,7 @@ describe("daemon", () => {
     connection.close();
   });
 
-  it("baselines, then delivers a change and closes the packet on acknowledgement", async () => {
+  it("baselines, then closes delivery on host receipt without waiting for the agent", async () => {
     h.source.items = [h.source.comment("1", "old comment")];
     const watch = await addWatch();
     assert.equal(watch.origin, "agent");
@@ -65,13 +65,16 @@ describe("daemon", () => {
     assert.match(packet.text, new RegExp(watch.label));
     assert.equal(packet.urgency, "immediate");
 
-    const ack = await adapter.request<{ assessed: number; packetClosed: boolean }>("watch.ack", { packet: packet.packet, outcome: "handled" });
-    assert.deepEqual(ack, { assessed: 1, packetClosed: true });
+    assert.doesNotMatch(packet.text, /watch_ack/);
+    await assert.rejects(adapter.request("watch.ack", { packet: packet.packet, outcome: "handled" }), /no assessment is needed/);
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events[0]?.state, "admitted");
+    await adapter.request("packet.progress", { packet: packet.packet, epoch: adapter.epoch, status: "consumed" });
     const pending = await adapter.request<PendingView>("watch.pending");
     assert.equal(pending.events.length, 0);
+    assert.equal(pending.packets.length, 0);
   });
 
-  it("assesses deferred events early by ID, with or without their original packet", async () => {
+  it("migrates historical assessments and confirmed delivery without hiding uncertain delivery", async () => {
     await addWatch();
     await cycle();
     h.source.items = [h.source.comment("1", "first"), h.source.comment("2", "second")];
@@ -80,18 +83,26 @@ describe("daemon", () => {
     const packet = adapter.last().packet;
     const ids = (await adapter.request<PendingView>("watch.pending")).events.map((event) => event.id);
     assert.equal(ids.length, 2);
-    const later = new Date(h.clock.now() + 3_600_000).toISOString();
-    await adapter.request("watch.ack", { packet, outcome: "deferred", deferUntil: later });
-    await assert.rejects(adapter.request("watch.ack", { events: ["01ZZZZZZZZZZZZZZZZZZZZZZZZ"], outcome: "handled" }), /No deferred events/);
-
-    const withPacket = await adapter.request<{ assessed: number }>("watch.ack", { packet, events: [ids[0]], outcome: "handled" });
-    assert.equal(withPacket.assessed, 1, "the original packet is accepted");
-    const withoutPacket = await adapter.request<{ assessed: number }>("watch.ack", { events: [ids[1]], outcome: "dismissed" });
-    assert.equal(withoutPacket.assessed, 1);
-    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0);
-    h.clock.advance(3_700_000);
+    h.daemon.store.run("UPDATE events SET state = 'escalated', packet_id = NULL WHERE id = ?", ids[0]);
+    h.daemon.store.run("UPDATE events SET state = 'unacknowledged' WHERE id = ?", ids[1]);
+    h.daemon.store.run("UPDATE packets SET state = 'closed', close_reason = 'completed' WHERE id = ?", packet);
+    adapter.answer = () => ({ status: "unknown" });
+    h.source.items.push(h.source.comment("3", "no receipt"));
+    h.clock.advance(61_000);
     await cycle();
-    assert.equal(adapter.delivered.length, 1, "assessed events are not resent");
+    const uncertain = adapter.last().packet;
+    h.clock.advance(11 * 60_000);
+    await h.daemon.deliver();
+    const { dir, clock, source } = h;
+    h.daemon.store.db.exec(`PRAGMA user_version = ${h.daemon.store.version - 1}`);
+    adapter.close();
+    await h.daemon.stop();
+    h = await startHarness({ dir, clock, source });
+    adapter = await FakeAdapter.connect(h.paths);
+    const pending = await adapter.request<PendingView>("watch.pending");
+    assert.deepEqual(pending.events.map((event) => event.state), ["unconfirmed"]);
+    assert.equal(pending.events[0]?.packet, uncertain);
+    assert.equal((await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]?.pending, 0);
   });
 
   it("reads a source as soon as a hint names it, not at its next cadence", async () => {
@@ -157,13 +168,14 @@ describe("daemon", () => {
     h.clock.advance(61_000);
     await cycle();
     assert.equal(adapter.delivered.length, 1, "second change waits for the first packet");
-    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "completed" });
+    const first = adapter.last().packet;
+    await adapter.request("packet.progress", { packet: first, epoch: adapter.epoch, status: "consumed" });
     await h.daemon.deliver();
     await flush();
     assert.equal(adapter.delivered.length, 2);
     assert.match(adapter.last().text, /second/);
     const pending = await adapter.request<PendingView>("watch.pending");
-    assert.ok(pending.events.some((event) => event.state === "unacknowledged"), "completion without assessment is visible");
+    assert.ok(pending.events.every((event) => event.packet !== first), "received updates are not pending");
   });
 
   it("reconciles an unknown admission instead of resending", async () => {
@@ -182,7 +194,8 @@ describe("daemon", () => {
     h.clock.advance(61_000);
     await cycle();
     const pending = await adapter.request<PendingView>("watch.pending");
-    assert.equal(pending.packets[0]?.state, "consumed");
+    assert.equal(pending.packets.length, 0);
+    assert.equal(pending.events.length, 0);
     assert.equal(adapter.delivered.length, 1);
   });
 
@@ -222,7 +235,9 @@ describe("daemon", () => {
     await h.daemon.deliver();
     const pending = await adapter.request<PendingView>("watch.pending");
     assert.equal(pending.packets[0]?.closeReason, "unconfirmed");
-    assert.equal(pending.events[0]?.state, "unacknowledged");
+    assert.equal(pending.events[0]?.state, "unconfirmed");
+    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "consumed" });
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0, "late host proof clears the delivery gap");
   });
 
   it("retries a packet that was not admitted, with the same ID", async () => {
@@ -334,14 +349,12 @@ describe("daemon", () => {
     }
   });
 
-  it("keeps a deferral and offers Undo only to the actor that removed a watch", async () => {
+  it("offers Undo only to the actor that removed a watch", async () => {
     const watch = await addWatch(undefined, { policy: { urgency: { comments: "batched" } } });
     await cycle();
     h.source.items = [h.source.comment("1", "later")];
     h.clock.advance(61_000);
     await h.daemon.collect();
-    const later = h.clock.now() + 3_600_000;
-    h.daemon.store.run("UPDATE events SET state = 'deferred', defer_until = ?", later);
     await adapter.request("watch.remove", { watch: watch.label });
     const cli = await user(h.paths);
     try {
@@ -352,26 +365,22 @@ describe("daemon", () => {
     }
     await adapter.request("watch.restore", { watch: watch.label });
     const state = h.daemon.store.get<{ state: string }>("SELECT state FROM events")!.state;
-    assert.equal(state, "deferred");
+    assert.equal(state, "pending");
   });
 
   it("holds every unsent change of a removed watch until the undo window ends", async () => {
     const watch = await addWatch(undefined, { policy: { urgency: { comments: "batched" } } });
     await cycle();
-    // Many unsent changes, and an old deferred one that retention would otherwise delete.
     h.source.items = Array.from({ length: 600 }, (_, i) => h.source.comment(String(i), `change ${i}`));
     h.clock.advance(61_000);
     await h.daemon.collector.tick();
     const first = h.daemon.store.get<{ id: string }>("SELECT id FROM events ORDER BY id LIMIT 1")!.id;
-    h.daemon.store.run("UPDATE events SET state = 'deferred', defer_until = ?, created_at = ? WHERE id = ?", h.clock.now() + 3_600_000, h.clock.now() - 30 * 86_400_000, first);
+    h.daemon.store.run("UPDATE events SET created_at = ? WHERE id = ?", h.clock.now() - 30 * 86_400_000, first);
     await adapter.request("watch.remove", { watch: watch.label });
     runRetention(h.daemon.store, h.clock.now());
     await adapter.request("watch.restore", { watch: watch.label });
-    const counts = h.daemon.store.get<{ pending: number; deferred: number }>(
-      "SELECT sum(state = 'pending') AS pending, sum(state = 'deferred') AS deferred FROM events",
-    )!;
-    assert.equal(counts.pending, 599, "none is cut off");
-    assert.equal(counts.deferred, 1, "the old deferred change survives retention");
+    const counts = h.daemon.store.get<{ pending: number }>("SELECT count(*) AS pending FROM events WHERE state = 'pending'")!;
+    assert.equal(counts.pending, 600, "none is cut off, including the oldest change");
 
     await adapter.request("watch.remove", { watch: watch.label });
     h.clock.advance(61_000);
@@ -380,7 +389,7 @@ describe("daemon", () => {
   });
 
   it("refuses an adapter acting with user authority", async () => {
-    await assert.rejects(adapter.request("escalation.resolve", { event: "x" }), /user authority/);
+    await assert.rejects(adapter.request("watch.wake", { watch: "x" }), /user authority/);
     await assert.rejects(adapter.request("watch.list", { session: "someone-else" }), /own watches/);
   });
 
@@ -555,7 +564,7 @@ describe("daemon restart", () => {
     await flush();
     assert.equal(adapter.delivered.length, 0, "reconciled, not resent");
     const pending = await adapter.request<PendingView>("watch.pending");
-    assert.equal(pending.events[0]?.state, "unacknowledged");
+    assert.equal(pending.events.length, 0);
   });
 });
 
@@ -682,7 +691,7 @@ describe("source status", () => {
     assert.equal(events[0]!.summary["detail"], "Ready");
   });
 
-  it("supersedes an unacknowledged status only after a newer status is confirmed", async () => {
+  it("supersedes a pending status only after a newer status is confirmed", async () => {
     h.source.statusOf = status;
     h.source.items = [state("waiting")];
     await addWatch();
@@ -690,14 +699,12 @@ describe("source status", () => {
     h.source.items = [state("ready"), h.source.comment("1", "Please review")];
     h.clock.advance(61_000);
     await cycle();
-    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "completed" });
     h.clock.advance(61_000);
     await cycle();
     h.clock.advance(31_000);
     await cycle();
     const old = (await statusEvents()).find((event) => event.summary.detail === "Ready");
     assert.ok(old);
-    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "completed" });
 
     h.source.items = [state("waiting"), h.source.comment("1", "Please review")];
     h.clock.advance(61_000);

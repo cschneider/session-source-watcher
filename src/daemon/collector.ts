@@ -94,7 +94,7 @@ export class Collector {
       for (const subscription of expired) {
         this.store.run("UPDATE subscriptions SET state = 'expired', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
         this.store.run(
-          "UPDATE events SET state = 'invalidated' WHERE subscription_id = ? AND state IN ('pending', 'deferred') AND packet_id IS NULL",
+          "UPDATE events SET state = 'invalidated' WHERE subscription_id = ? AND state = 'pending' AND packet_id IS NULL",
           subscription.id,
         );
         this.app.refreshCadence(subscription.group_id);
@@ -353,7 +353,7 @@ export class Collector {
               observation.kind === "transition" && observation.summary.what === "status") {
             this.store.run(
               `UPDATE events SET state = 'superseded'
-               WHERE subscription_id = ? AND state IN ('pending', 'deferred', 'queued', 'delivered', 'unacknowledged', 'escalated')
+               WHERE subscription_id = ? AND state IN ('pending', 'queued', 'delivered', 'unacknowledged')
                  AND observation_id IN (SELECT id FROM observations WHERE group_id = ? AND item_key = 'status'
                    AND kind = 'transition' AND json_extract(summary_json, '$.what') = 'status' AND revision < ?)`,
               row.id,

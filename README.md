@@ -37,7 +37,7 @@ flowchart LR
 
     U -->|asks for work| S
     U -->|view, change, remove| UI
-    A <-->|"adds and clears watches,<br/>acknowledgments"| W
+    A <-->|"adds and manages watches"| W
     UI --> W
     W -->|"polls or listens<br/>outside the model, no tokens"| R
     W -->|"on change: packet"| A
@@ -193,9 +193,8 @@ The steps behind the [overview diagram](#at-a-glance):
    changed, with exact event IDs. The message starts a turn in that exact
    conversation; if the agent is mid-turn, it arrives at the next turn
    boundary.
-5. **Assess and acknowledge.** The session interprets the message under its
-   existing permissions and acknowledges it. Unacknowledged work is kept, not
-   lost.
+5. **Confirm delivery.** The host or receiver confirms the handoff. The
+   watcher does not track the session's response to the update.
 6. **Clean up.** A watch ends by itself when its resource reaches a final
    state, such as merged, closed or finished, or when it expires. The agent
    also removes watches it no longer needs.
@@ -225,7 +224,7 @@ The steps behind the [overview diagram](#at-a-glance):
 ## Learn more
 
 - [Session interaction](docs/session-interaction.md): the conversation
-  contract, tools, change messages and acknowledgments.
+  contract, tools, change messages and delivery confirmation.
 - [Architecture](docs/architecture.md): components, data model, change
   detection, delivery guarantees and security.
 - [Harness integrations](docs/integrations/README.md): the pluggable adapter
@@ -264,7 +263,7 @@ the watcher daemon on demand; `ssw` manages it from a terminal:
 npx ssw doctor                     # credentials, socket, daemon and collectors
 npx ssw sessions                   # sessions the daemon knows
 npx ssw list --session <id>        # a session's watches, with origin and coverage
-npx ssw pending --session <id>     # pending, unconfirmed and escalated changes
+npx ssw pending --session <id>     # outstanding deliveries and delivery gaps
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
 npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
@@ -282,9 +281,10 @@ terminal; a watch you remove cannot be re-added by the agent.
 When a newer status is confirmed, an older pending status is superseded and
 shown under the watch's status history. History follows the existing retention
 policy: packetless events are removed after seven days from creation; closed
-packets and their terminal events are removed seven days after closure, once
-none of their events need further attention. Comments and reviews remain
-pending until assessed. A message already delivered cannot be recalled.
+packets with confirmed delivery are eligible for removal seven days after
+closure. Uncertain or failed delivery is shown separately from work awaiting
+delivery. The watcher does not track model follow-up or ask users to resolve
+notifications. A message already delivered cannot be recalled.
 
 ### Local sandboxing
 

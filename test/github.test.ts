@@ -616,7 +616,7 @@ describe("GitHub pull-request source", () => {
       assert.equal(client.delivered.length, 1);
       assert.equal(client.last().urgency, "immediate");
       assert.match(client.last().text, /new commit/);
-      await client.request("watch.ack", { packet: client.last().packet, outcome: "handled" });
+      await client.request("packet.progress", { packet: client.last().packet, epoch: client.epoch, status: "consumed" });
 
       routes.set(`${repo}/pulls/7`, {
         body: pr({ state: "closed", merged: true, merged_by: { login: "me" }, head: { sha: next, ref: "fix-cache" } }),

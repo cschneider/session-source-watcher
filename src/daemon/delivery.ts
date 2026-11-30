@@ -83,10 +83,6 @@ export class Delivery {
 
   private housekeeping(now: number): void {
     this.store.tx(() => {
-      this.store.run(
-        "UPDATE events SET state = 'pending', defer_until = NULL WHERE state = 'deferred' AND defer_until IS NOT NULL AND defer_until <= ?",
-        now,
-      );
       const stale = this.store.all<PacketRow>(
         "SELECT * FROM packets WHERE delivery = 'chat' AND state = 'unconfirmed' AND COALESCE(sent_at, created_at) <= ?",
         now - UNCONFIRMED_CLOSE_MS,
@@ -123,7 +119,7 @@ export class Delivery {
     if (open) {
       const last = this.reconciledAt.get(lane);
       const needsReconcile =
-        last === undefined || ((open.state === "unconfirmed" || (mode === "structured" && open.state === "admitted")) &&
+        last === undefined || ((open.state === "unconfirmed" || open.state === "admitted") &&
           now - last >= RECONCILE_EVERY_MS);
       if (needsReconcile && open.state !== "retry") {
         this.reconciledAt.set(lane, now);
@@ -329,14 +325,24 @@ export class Delivery {
     if (rerendered) await this.send(link, rerendered);
   }
 
-  /** Apply an admission, consumption or completion report. Monotonic and idempotent. */
+  /** Confirm chat delivery at the host's message event, not at turn completion. */
   progress(bindingId: string, epoch: number, packetId: string, status: ProgressStatus, receipt?: string): void {
     const now = this.clock.now();
     const changed = this.store.tx(() => {
       const binding = this.store.get<BindingRow>("SELECT * FROM bindings WHERE id = ?", bindingId);
       const packet = this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ? AND binding_id = ?", packetId, bindingId);
-      if (!binding || !packet || binding.connection_epoch !== epoch || packet.state === "closed" ||
+      if (!binding || !packet || binding.connection_epoch !== epoch ||
           (packet.delivery === "structured" && !this.supportsStructured(bindingId))) return false;
+      const confirmedChat = packet.delivery === "chat" && (status === "consumed" || status === "completed");
+      if (packet.state === "closed" && !(confirmedChat && ["unconfirmed", "undeliverable"].includes(packet.close_reason ?? ""))) return false;
+      if (confirmedChat) {
+        this.store.run(
+          "UPDATE packets SET state = 'closed', close_reason = 'delivered', closed_at = ?, consumed_at = COALESCE(consumed_at, ?) WHERE id = ?",
+          now, now, packetId,
+        );
+        this.store.run("UPDATE events SET state = 'acknowledged' WHERE packet_id = ? AND state IN ('queued', 'delivered', 'unacknowledged')", packetId);
+        return true;
+      }
       // An admission by an earlier connection is no evidence for this one: a
       // restarted harness may have lost its queue, so it can be downgraded.
       const rank = packet.state === "admitted" && packet.connection_epoch !== epoch ? 0 : (RANK[packet.state] ?? 0);
@@ -348,19 +354,8 @@ export class Delivery {
           this.store.run("UPDATE events SET state = 'delivered' WHERE packet_id = ? AND state = 'queued'", packetId);
           return true;
         case "consumed":
-          if (rank >= 2) return false;
-          this.store.run(
-            "UPDATE packets SET state = 'consumed', receipt = COALESCE(?, receipt), admitted_at = COALESCE(admitted_at, ?), consumed_at = ? WHERE id = ?",
-            receipt,
-            now,
-            now,
-            packetId,
-          );
-          this.store.run("UPDATE events SET state = 'delivered' WHERE packet_id = ? AND state = 'queued'", packetId);
-          return true;
         case "completed":
-          this.close(packetId, "completed", now);
-          return true;
+          return false;
         case "not-admitted":
           if (rank >= 1) return false;
           this.store.run("UPDATE events SET state = 'queued' WHERE packet_id = ? AND state = 'delivered'", packetId);
@@ -385,7 +380,10 @@ export class Delivery {
 
   private close(packetId: string, reason: string, now: number): void {
     this.store.run("UPDATE packets SET state = 'closed', close_reason = ?, closed_at = ? WHERE id = ? AND state <> 'closed'", reason, now, packetId);
-    this.store.run("UPDATE events SET state = 'unacknowledged' WHERE packet_id = ? AND state IN ('queued', 'delivered')", packetId);
+    this.store.run(
+      "UPDATE events SET state = ? WHERE packet_id = ? AND state IN ('queued', 'delivered')",
+      reason === "invalidated" ? "invalidated" : "unacknowledged", packetId,
+    );
   }
 }
 

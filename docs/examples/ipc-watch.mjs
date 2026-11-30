@@ -15,32 +15,20 @@ const { connection } = await connectDaemon({
   daemonCommand: [process.execPath, fileURLToPath(new URL("../../dist/cli/main.js", import.meta.url)), "daemon"],
 });
 const input = createInterface({ input: process.stdin, output: process.stdout });
-const admitted = new Set();
+const received = new Set();
 connection.onClose(() => input.close());
 input.on("SIGINT", () => connection.close());
 
-connection.onRequest = async (method, { packet, text }) => {
+connection.onRequest = (method, { packet, text }) => {
   if (method === "packet.reconcile") {
-    return { status: admitted.has(packet) ? "admitted" : "unknown" };
+    return { status: received.has(packet) ? "consumed" : "unknown" };
   }
   if (method !== "packet.deliver") throw new Error(`Unexpected daemon request: ${method}`);
-  if (admitted.has(packet)) return { status: "admitted" };
-  const events = Array.from(text.matchAll(/^\d+\. \[([0-9A-HJKMNP-TV-Z]{26})\] /gm), (match) => match[1]);
-  if (!events.length) return { status: "not-admitted", reason: "No event IDs in the packet" };
-  admitted.add(packet);
-  console.log(text);
-  void (async () => {
-    while ((await input.question("Type ack to assess these events: ")).trim() !== "ack") continue;
-    console.log(await connection.request("watch.ack", { packet, events, outcome: "handled" }));
-    admitted.delete(packet);
-  })().catch((error) => {
-    if (!connection.isClosed) {
-      console.error(error.message);
-      process.exitCode = 1;
-      connection.close();
-    }
-  });
-  return { status: "admitted" };
+  if (!received.has(packet)) {
+    console.log(text);
+    received.add(packet);
+  }
+  return { status: "consumed" };
 };
 
 try {

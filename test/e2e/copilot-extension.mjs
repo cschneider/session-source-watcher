@@ -53,6 +53,14 @@ process.on("message", async (command) => {
       result = await config.canvases.definitions[0].options.open({ instanceId: command.instanceId ?? "c1" });
     } else if (command.type === "canvasClose") {
       result = (await config.canvases.definitions[0].options.onClose?.({ instanceId: command.instanceId })) ?? {};
+    } else if (command.type === "deliverToSession") {
+      const message = sent.find(({ prompt }) => prompt?.includes(command.text));
+      if (message) {
+        for (const listener of listeners) listener({ type: "user.message", data: { clientTurnId: message.clientTurnId } });
+        result = message.clientTurnId;
+      } else {
+        result = null;
+      }
     }
     process.send({ type: "result", id: command.id, result });
   } catch (error) {
@@ -87,6 +95,8 @@ await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
 const apiBase = `http://127.0.0.1:${github.address().port}`;
 
 const state = join(dir, "state");
+mkdirSync(state, { mode: 0o700 });
+writeFileSync(join(state, "settings.json"), JSON.stringify({ batchSeconds: 5 }));
 const child = fork(join(ext, "extension.mjs"), [], {
   env: {
     ...process.env,
@@ -126,7 +136,8 @@ async function until(check, what) {
 let receiver;
 try {
   const info = await joinedPromise;
-  assert.ok(info.tools.includes("watch_add") && info.tools.includes("watch_ack"), "tools registered");
+  assert.ok(info.tools.includes("watch_add"), "watch tools registered");
+  assert.ok(!info.tools.includes("watch_ack"), "delivery does not depend on a model tool");
   assert.equal(info.canvases, 1, "canvas registered");
 
   const start = await call({ type: "sessionStart" });
@@ -240,6 +251,10 @@ try {
   }
   assert.match(pending.textResultForLlm, /reviewer/, "new issue comment reaches the pending queue");
   assert.match(pending.textResultForLlm, /issuecomment-21/, "the queued comment links to the evidence");
+  await until(() => call({ type: "deliverToSession", text: "issuecomment-21" }), "host receives the issue comment");
+  await until(async () => !(await call({ type: "tool", name: "watch_pending", args: {} })).textResultForLlm.includes("issuecomment-21"),
+    "host receipt clears the update without a model turn");
+  assert.doesNotMatch(html, /"Resolve", "resolve"|Needs action/, "the panel offers no notification follow-up actions");
   const forged = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",
     headers: { "x-token": token, "content-type": "application/json", origin: "http://evil.example" },
@@ -289,8 +304,6 @@ try {
   await until(() => first, "baseline over the local receiver route");
   assert.equal(first.events[0].kind, "initial");
   assert.equal(first.evidence[0].snapshot.mergeability.value, "blocked");
-  const modelAck = await call({ type: "tool", name: "watch_ack", args: { packet: first.packet, events: processed.get(first.packet), outcome: "handled" } });
-  assert.equal(modelAck.resultType, "failure", "model-facing acknowledgment cannot bypass the receiver");
   receiver.destroy();
   await until(async () => /Structured receiver is not connected/.test(
     (await call({ type: "tool", name: "watch_list", args: {} })).textResultForLlm,
@@ -301,7 +314,7 @@ try {
   await until(() => {
     const db = new DatabaseSync(join(state, "state.db"), { readOnly: true });
     try {
-      return db.prepare("SELECT close_reason FROM packets WHERE id = ?").get(first.packet)?.close_reason === "assessed";
+      return db.prepare("SELECT close_reason FROM packets WHERE id = ?").get(first.packet)?.close_reason === "delivered";
     } finally {
       db.close();
     }
