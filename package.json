@@ -1,6 +1,6 @@
 {
   "name": "session-source-watcher",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "private": true,
   "description": "Local-first source subscriptions and durable change delivery for AI sessions.",
   "license": "Apache-2.0",

@@ -230,18 +230,19 @@ async function load() {
       ? "done" : watch.health === "blocked" ? "blocked" : "watching";
     for (const watch of data.watches) {
       const events = byWatch.get(watch.label) ?? [];
+      const active = events.filter((ev) => ev.urgency !== "passive");
+      const gaps = watch.deliveryGaps ?? active.filter(deliveryGap).length;
       byWatch.delete(watch.label);
       const row = el("details", undefined, watch.state === "completed" ? "row done" : "row");
-      row.open = expanded.has(watch.label) ? expanded.get(watch.label) : events.some(deliveryGap);
+      row.open = expanded.has(watch.label) ? expanded.get(watch.label) : gaps > 0;
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
       head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url), watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
       if (watch.commitCount !== undefined) head.append(el("span", " · " + watch.commitCount + (watch.commitCount === 1 ? " commit" : " commits"), "meta"));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
-      const active = events.filter((ev) => ev.urgency !== "passive");
       if (watch.pending) head.append(el("span", " " + watch.pending + " awaiting delivery", "badge"));
-      if (active.some(deliveryGap)) head.append(el("span", " Delivery gap", "badge attn"));
+      if (gaps) head.append(el("span", gaps === 1 ? " Delivery gap" : " " + gaps + " delivery gaps", "badge attn"));
       const actions = el("span", undefined, "actions");
       if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
       if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
@@ -259,7 +260,9 @@ async function load() {
         row.append(el("div", "Structured baseline: " + watch.structuredBaseline + (watch.deliveryGap ? " · " + watch.deliveryGap : ""), "meta"));
       }
       for (const ev of active) row.append(changeRow(ev));
-      if (!active.length) row.append(el("div", "No outstanding deliveries.", "meta"));
+      const total = watch.pending + gaps;
+      if (active.length < total) row.append(el("div", "Showing " + active.length + " of " + total + " outstanding deliveries.", "meta"));
+      else if (!active.length) row.append(el("div", "No outstanding deliveries.", "meta"));
       const history = (data.pending.history ?? []).filter((ev) => ev.watch === watch.label);
       if (history.length) row.append(statusHistory(history, watch.label));
       const group = groupOf(watch);

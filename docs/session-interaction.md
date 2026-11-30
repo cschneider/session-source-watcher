@@ -181,7 +181,9 @@ delivery; a registered structured receiver confirms a durable handoff with
 the packet's exact event IDs. Neither the model nor the user acknowledges
 notifications. Follow-up happens in the session.
 
-The panel separates outstanding deliveries from delivery gaps. Completion of
+The panel separates outstanding deliveries from delivery gaps and counts them even
+when the list of individual updates is truncated. On reconnect, Copilot's saved
+session history can clear a gap without resending the update. Completion of
 the watch (such as a PR merging) does not depend on either.
 
 ## Own changes
