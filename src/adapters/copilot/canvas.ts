@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 export interface CanvasBackend {
   state(): Promise<unknown>;
-  action(action: "pause" | "resume" | "remove" | "restore" | "resolve" | "refresh", target: string): Promise<unknown>;
+  action(action: "pause" | "resume" | "remove" | "restore" | "resolve" | "refresh" | "wake", target: string): Promise<unknown>;
 }
 
 const PAGE = `<!doctype html>
@@ -64,6 +64,7 @@ const ACTION_ICONS = {
   resume: [["path", "M5 3.5l7 4.5-7 4.5z"]],
   remove: [["path", "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"]],
   refresh: [["path", "M13 8a5 5 0 1 1-1.46-3.54M13 2.5v3h-3"]],
+  wake: [["path", "M10.5 2.5a5 5 0 1 0 3 8.5 5 5 0 0 1-3-8.5z"]],
   chevron: [["path", "M5 6.5l3 3 3-3"]],
 };
 function svgIcon(action) {
@@ -244,6 +245,7 @@ async function load() {
       const active = events.filter((ev) => ev.urgency !== "passive");
       if (active.length) head.append(el("span", " " + active.length + " pending", active.some(needsYou) ? "badge attn" : "badge"));
       const actions = el("span", undefined, "actions");
+      if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
       if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
       if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
@@ -337,7 +339,7 @@ export class CanvasServer {
         const body = await readBody(req);
         const action = body["action"];
         const target = body["target"];
-        if (!["pause", "resume", "remove", "restore", "resolve", "refresh"].includes(String(action)) || typeof target !== "string") {
+        if (!["pause", "resume", "remove", "restore", "resolve", "refresh", "wake"].includes(String(action)) || typeof target !== "string") {
           return this.send(res, 400, { error: "bad request" });
         }
         return this.send(res, 200, await this.backend.action(action as "pause", target));

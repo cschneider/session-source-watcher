@@ -248,7 +248,7 @@ describe("GitHub pull-request source", () => {
     assert.ok(requests.some((path) => path.includes("/reviews")), "updated_at moved: reviews read");
   });
 
-  it("accelerates reviews and checks after a new head, extends the window, then returns to normal", async () => {
+  it("reads every PR unit on the collector's cadence and brings them forward on a new head", async () => {
     const now = Date.UTC(2027, 0, 4, 10);
     const nextSha = "b".repeat(40);
     const laterSha = "c".repeat(40);
@@ -267,24 +267,24 @@ describe("GitHub pull-request source", () => {
     assert.equal(first.units["checks"]?.outcome, "full", "the new head brings checks forward");
     assert.equal(first.units["comments.issue"]?.outcome, "full", "conversation comments are brought forward");
     assert.equal(first.units["comments.review"]?.outcome, "full", "inline comments are brought forward");
-    assert.equal(first.nextDueS?.["reviews"], 30);
-    assert.equal(first.nextDueS?.["checks"], 30);
-    assert.equal(first.nextDueS?.["statuses"], 30);
-    assert.equal(first.nextDueS?.["comments.issue"], 30);
-    assert.equal(first.nextDueS?.["comments.review"], 30);
+    assert.equal(first.nextDueS?.["reviews"], 120);
+    assert.equal(first.nextDueS?.["checks"], 120);
+    assert.equal(first.nextDueS?.["statuses"], 120);
+    assert.equal(first.nextDueS?.["comments.issue"], 120);
+    assert.equal(first.nextDueS?.["comments.review"], 120);
 
     const during = await s.read(input({ items: knownHead(nextSha), cache: first.cache, now: now + 30_000 }));
-    assert.equal(during.units["state"]?.outcome, "unchanged", "the window survives a conditional state read");
-    assert.equal(during.nextDueS?.["reviews"], 30);
-    assert.equal(during.nextDueS?.["checks"], 30);
+    assert.equal(during.units["state"]?.outcome, "unchanged");
+    assert.equal(during.nextDueS?.["reviews"], 120);
+    assert.equal(during.nextDueS?.["checks"], 120);
 
     setHead(laterSha);
     const extended = await s.read(input({ items: knownHead(nextSha), cache: during.cache, dueUnits: ["state"], now: now + 9 * 60_000 }));
-    assert.equal(extended.cache["head.activeUntil"], String(now + 19 * 60_000));
+    assert.equal(extended.cache["head.activeUntil"], undefined);
     const expired = await s.read(input({ items: knownHead(laterSha), cache: extended.cache, now: now + 19 * 60_000 }));
     assert.equal(expired.cache["head.activeUntil"], undefined);
-    assert.equal(expired.nextDueS?.["reviews"], 1200);
-    assert.equal(expired.nextDueS?.["comments.review"], 1200);
+    assert.equal(expired.nextDueS?.["reviews"], 120);
+    assert.equal(expired.nextDueS?.["comments.review"], 120);
     assert.equal(expired.nextDueS?.["checks"], 120);
   });
 
@@ -307,7 +307,7 @@ describe("GitHub pull-request source", () => {
       assert.ok(group().next_run_at <= active.clock.now() + 30_000, "status confirmation may run sooner");
       const due = active.daemon.store.get<{ next_due_at: number }>("SELECT next_due_at FROM checkpoints WHERE unit = 'reviews'")!;
       assert.equal(due.next_due_at, active.clock.now() + 30_000);
-      assert.ok(JSON.parse(group().cache_json)["head.activeUntil"]);
+      assert.equal(active.daemon.store.get<{ active_until: number }>("SELECT active_until FROM subscriptions")!.active_until, active.clock.now() + 600_000);
 
       client.close();
       await active.daemon.stop();
@@ -368,18 +368,18 @@ describe("GitHub pull-request source", () => {
     }
   });
 
-  it("does not accelerate a baseline and scales the active cadence with the shared budget", async () => {
+  it("uses the supplied cadence for all selected units", async () => {
     const baseline = await source().read(input());
     assert.equal(baseline.cache["head.activeUntil"], undefined);
-    assert.equal(baseline.nextDueS?.["reviews"], 1200);
+    assert.equal(baseline.nextDueS?.["reviews"], 120);
 
     const old = "b".repeat(40);
     const items = new Map<string, KnownItem>([["head", {
       key: "head", unit: "state", revision: 1, fingerprint: "f", projection: { sha: old }, missingCount: 0,
     }]]);
     const constrained = await source().read(input({ items, cadenceS: 480, categories: ["reviews", "checks"], dueUnits: ["state"] }));
-    assert.equal(constrained.nextDueS?.["reviews"], 120);
-    assert.equal(constrained.nextDueS?.["checks"], 120);
+    assert.equal(constrained.nextDueS?.["reviews"], 480);
+    assert.equal(constrained.nextDueS?.["checks"], 480);
     assert.equal(constrained.units["comments.issue"], undefined);
   });
 

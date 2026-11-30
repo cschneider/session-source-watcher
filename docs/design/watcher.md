@@ -384,12 +384,11 @@ Scheduling per unit, each with its own `next_due_at`:
 1. `state` every tick with `If-None-Match`. A `304` for an authenticated
    request does not count against the primary rate limit.
 2. `reviews`, `comments.issue` and `comments.review` when `state` reports a
-   changed `updated_at` (a hint only), and in any case at least every tenth
-   tick. Comments run a `full` read every hour to detect deletions.
+   changed `updated_at` (a hint only), and when due at the group cadence.
+   Comments run a `full` read every hour to detect deletions.
 3. `checks` and `statuses` for the current head SHA every tick while the
-   subscription wants `checks`, with ETags; at three times the cadence once
-   every check has completed, because re-runs and late checks can appear on
-   the same SHA. A new head SHA starts a new check set; items of the previous
+   subscription wants `checks`, with ETags. A new head SHA starts a new check
+   set; items of the previous
    SHA are kept and never reported as removed.
 
 Delta cursors: the watermark is the greatest `updated_at` of a completed
@@ -408,7 +407,7 @@ next tick reads every unit once with `final: true`. Subscriptions whose
 their final events have been delivered; those events stay queued for the
 session. When every member subscription is completed, removed or expired, the
 group becomes `completed` and collection stops. Otherwise it keeps reading
-`state` at ten times its cadence, so a reopened pull request is observed as a
+at the group's cadence, so a reopened pull request is observed as a
 `transition` and the group returns to `active`. A failed final sweep leaves
 an explicit gap on the final packet.
 
@@ -446,7 +445,7 @@ flowchart TB
     Q -->|no| T
     Q -->|yes| L[Take lease:<br/>owner, now + 2 x deadline]
     L --> B{Budget allows?}
-    B -->|no| S[Stretch cadence by urgency,<br/>record reduced freshness]
+    B -->|no| S[Stretch cadence,<br/>record reduced freshness]
     B -->|yes| R[Read with 30 s deadline]
     R --> C[One transaction:<br/>items, observations,<br/>checkpoints, events, next_run_at]
     C --> U[Release lease]
@@ -454,9 +453,12 @@ flowchart TB
     U --> T
 ```
 
-- **Due time.** `next_run_at = now + cadence x jitter`, jitter uniform in
-  0.9 to 1.1. A group's cadence is the fastest cadence of its active members,
-  bounded by the source minimum.
+- **Due time.** GitHub watches start active for 10 minutes, checking every
+  30 seconds, then sleep at their configured cadence (5 minutes by default).
+  An observed change in selected categories or a user's wake action starts a
+  fresh active window. A shared group checks at its fastest member's cadence;
+  one active window makes the group check at the active interval. Other source
+  cadences use jitter uniform in 0.9 to 1.1.
 - **Units.** A tick reads only the group's due units, by each checkpoint's
   `next_due_at`. Groups in state `completed` are never scheduled.
 - **Concurrency.** At most four reads per provider account in parallel, one
@@ -465,9 +467,8 @@ flowchart TB
   `Retry-After` and rate-limit reset headers override it. Authentication
   failures set health `blocked` and stop the group until the user acts.
 - **Budgets.** Rate-limit headers update `budgets`. Below 20 percent of the
-  limit, cadences of groups without immediate-urgency subscribers double;
-  below 5 percent, only groups with an open terminal transition or failing
-  checks keep their cadence.
+  limit, cadences double; below 5 percent, they quadruple. Final sweeps are
+  exempt. A failure's retry time is preserved when a watch wakes.
 - **Sleep and restart.** Leases expire, so a sleeping or crashed daemon cannot
   hold a group. On startup, overdue groups run once in jittered order rather
   than all at once.

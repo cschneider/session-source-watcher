@@ -317,8 +317,8 @@ export class App {
       const id = ulid(now);
       const hasRead = this.store.get<{ n: number }>("SELECT count(*) AS n FROM checkpoints WHERE group_id = ?", group.id)!.n > 0;
       this.store.run(
-        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?)`,
+        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?)`,
         id,
         binding.id,
         group.id,
@@ -329,9 +329,11 @@ export class App {
         params.baseline ?? "current",
         expiresAt,
         now,
+        adapter.type.startsWith("github.") ? now + this.settings.activeWindowSeconds * 1000 : null,
       );
       if (hasRead) this.completeBaseline(id);
       this.refreshCadence(group.id);
+      if (adapter.type.startsWith("github.")) this.scheduleWake(group.id, now);
       this.audit(actor, "watch.add", id, { source: key, changes, reason: params.reason });
       return { subscription: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", id)!, created: true };
     });
@@ -408,6 +410,31 @@ export class App {
       this.store.run("UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ? AND failures = 0", now, groupId);
       this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, groupId);
     }
+  }
+
+  private scheduleWake(groupId: string, now: number): void {
+    this.store.run("UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ? AND failures = 0", now, groupId);
+    this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, groupId);
+  }
+
+  wake(actor: Actor, params: WatchRef): WatchView {
+    const binding = this.resolveBinding(actor, params.session);
+    const view = this.store.tx(() => {
+      const subscription = this.findSubscription(binding, params.watch);
+      this.checkRevision(subscription, params.expectedRevision);
+      const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+      if (subscription.state !== "active" || !group.source_type.startsWith("github.")) {
+        throw refuse("Only active GitHub watches can be woken.");
+      }
+      const now = this.clock.now();
+      this.store.run("UPDATE subscriptions SET active_until = ?, revision = revision + 1 WHERE id = ?",
+        now + this.settings.activeWindowSeconds * 1000, subscription.id);
+      this.scheduleWake(group.id, now);
+      this.audit(actor, "watch.wake", subscription.id, {});
+      return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
+    });
+    this.emit("watches", binding.id);
+    return view;
   }
 
   update(actor: Actor, params: WatchUpdateParams): WatchView {
@@ -574,7 +601,16 @@ export class App {
     } catch {
       icon = [];
     }
-    const status = stored;
+    let status = stored;
+    if (stored && group.source_type === "github.issue") {
+      const adapter = this.sources.get(group.source_type);
+      if (adapter.status) {
+        const items = new Map(this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id)
+          .map((item) => [item.item_key, { projection: json<Record<string, unknown>>(item.projection_json, {}), summary: json<Record<string, string | number>>(item.summary_json, {}) }]));
+        const refreshed = safeStatus(adapter.status(items));
+        if (refreshed?.state === stored.state) status = { ...stored, icon: refreshed.icon };
+      }
+    }
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
@@ -588,6 +624,11 @@ export class App {
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
       checkedAt: iso(lastRead),
+      ...(subscription.state === "active" && group.source_type.startsWith("github.")
+        ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now()
+            ? { state: "active" as const, activeUntil: new Date(subscription.active_until).toISOString() }
+            : { state: "sleeping" as const } }
+        : {}),
       ...(subscription.state === "active" && group.state !== "completed" &&
         (subscription.expires_at === null || subscription.expires_at > this.clock.now())
         ? { nextCheck: group.lease_until !== null && group.lease_until > this.clock.now()
