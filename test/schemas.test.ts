@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { unsupportedKeywords, validateJson } from "../src/core/jsonSchema.js";
-import { METHODS, check } from "../src/plugin/protocol.js";
+import { METHODS, check, manifest } from "../src/plugin/protocol.js";
 import { generateSchemaFiles } from "../src/plugin/schemas.js";
 
 const root = process.cwd();
@@ -30,6 +30,13 @@ describe("published schemas", () => {
         if (method.result) assert.deepEqual(check(method.result, example.result, `${method.name}.result`), { ok: true, value: example.result });
       }
     }
+  });
+});
+
+describe("sample plugin manifest", () => {
+  it("satisfies the published manifest definition", () => {
+    const sample = JSON.parse(readFileSync(join(root, "examples/plugin-sample/plugin.json"), "utf8"));
+    assert.equal(check(manifest, sample, "plugin.json").ok, true);
   });
 });
 

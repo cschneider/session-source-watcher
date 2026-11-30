@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "sample.record extension, version 1",
+  "type": "object",
+  "required": ["type", "version", "priorityScore"],
+  "properties": {
+    "type": { "const": "sample.record" },
+    "version": { "const": 1 },
+    "priorityScore": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["coverage", "value"],
+          "properties": { "coverage": { "const": "complete" }, "value": { "type": ["integer", "null"], "minimum": 0, "maximum": 10 } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["coverage", "reason"],
+          "properties": { "coverage": { "enum": ["unknown", "unavailable"] }, "reason": { "type": "string", "minLength": 1, "maxLength": 100 } },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}
