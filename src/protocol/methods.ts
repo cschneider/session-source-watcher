@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { IconPart, SourceStatus } from "../core/source.js";
 import type { PullRequestEvidence } from "../core/evidence.js";
+import type { KindSnapshot } from "../core/evidenceKinds.js";
 import { z } from "zod";
 
 const id = z.string().min(1).max(200);
@@ -23,8 +24,18 @@ export const bindParams = z.object({
   nativeSessionId: id,
   label: z.string().max(200).optional(),
   tier,
-  capabilities: z.object({ structuredPackets: z.literal(1).optional() }).optional(),
+  capabilities: z.object({
+    structuredPackets: z.union([z.literal(1), z.literal(2)]).optional(),
+    /** Evidence kinds and versions a `structuredPackets: 2` receiver accepts, such as `{issue: [1]}`. */
+    accepts: z.record(z.string().min(1).max(50), z.array(z.number().int().positive()).max(10)).optional(),
+  }).optional(),
 });
+
+/** The structured capability of a binding: protocol version and, for version 2, the accepted kinds. */
+export interface StructuredSupport {
+  version: 1 | 2;
+  accepts: Record<string, number[]>;
+}
 
 export const lifecycleParams = z.object({
   state: z.enum(["connected", "busy", "idle", "disconnected", "archived", "resumed"]),
@@ -140,7 +151,47 @@ export interface ReconcileParams {
   sentAt?: number;
 }
 
-export type StructuredReconcile = ReconcileParams & { schemaVersion: 1; delivery: "structured" };
+/** An item change of a structured watch: immutable content captured when the observation was committed. */
+export interface StructuredItem {
+  op: "added" | "changed" | "removed";
+  key: string;
+  unit: string;
+  category: string;
+  version?: string;
+  itemRevision: number;
+  actor?: string;
+  occurredAt?: number;
+  summary: Record<string, string | number>;
+  projection: Record<string, unknown>;
+  projectionTruncated?: true;
+}
+
+/** Kind-based packets for receivers that negotiated `structuredPackets: 2`. */
+export interface StructuredDeliveryV2 {
+  schemaVersion: 2;
+  delivery: "structured";
+  packet: string;
+  epoch: number;
+  events: Array<{
+    id: string;
+    watch: string;
+    generation: number;
+    source: WatchView["source"];
+    category: string;
+    observedAt: number;
+  } & (
+    | { kind: "initial" | "snapshot" | "coverage-gap" | "terminal"; evidenceRevision: string }
+    | { kind: "item"; item: StructuredItem }
+  )>;
+  evidence: Array<{
+    revision: string;
+    snapshot: KindSnapshot;
+    /** Last complete read time per core field. */
+    lastCompleteAt: Record<string, number>;
+  }>;
+}
+
+export type StructuredReconcile = ReconcileParams & { schemaVersion: 1 | 2; delivery: "structured" };
 
 export interface ProgressReply {
   status: ProgressStatus;

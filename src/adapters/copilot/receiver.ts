@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { Connection, ERR, RemoteError } from "../../protocol/connection.js";
-import type { ProgressReply, StructuredDelivery, StructuredReconcile } from "../../protocol/methods.js";
+import type { ProgressReply, StructuredDelivery, StructuredDeliveryV2, StructuredReconcile, StructuredSupport } from "../../protocol/methods.js";
 
 const receipt = z.object({
   status: z.enum(["admitted", "not-admitted", "unknown"]),
@@ -16,6 +16,7 @@ export class LocalReceiver {
   private readonly token = randomBytes(32).toString("hex");
   private readonly peers = new Set<Connection>();
   private peer: Connection | undefined;
+  private requested: StructuredSupport | undefined;
   private stopped = false;
   private readonly server = createServer((socket) => {
     if (this.stopped || this.peers.size >= 4) return void socket.destroy();
@@ -27,19 +28,28 @@ export class LocalReceiver {
       this.peers.delete(connection);
       if (this.peer === connection) {
         this.peer = undefined;
+        this.requested = undefined;
         this.changed();
       }
     });
     connection.onRequest = (method, params) => {
       if (method !== "receiver.register" || this.peer) throw new RemoteError(ERR.refused, "Receiver registration unavailable");
-      const request = z.object({ schemaVersion: z.literal(1), token: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(params);
+      const request = z.union([
+        z.object({ schemaVersion: z.literal(1), token: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+        z.object({
+          schemaVersion: z.literal(2),
+          token: z.string().regex(/^[a-f0-9]{64}$/),
+          accepts: z.record(z.string().min(1).max(50), z.array(z.number().int().positive()).min(1).max(10)),
+        }).strict(),
+      ]).safeParse(params);
       if (!request.success || !timingSafeEqual(Buffer.from(request.data.token), Buffer.from(this.token))) {
         throw new RemoteError(ERR.unauthorized, "Receiver authentication failed");
       }
       clearTimeout(authDeadline);
       this.peer = connection;
+      this.requested = request.data.schemaVersion === 2 ? { version: 2, accepts: request.data.accepts } : { version: 1, accepts: {} };
       this.changed();
-      return { schemaVersion: 1 };
+      return { schemaVersion: request.data.schemaVersion };
     };
   });
 
@@ -49,6 +59,11 @@ export class LocalReceiver {
 
   get registered(): boolean {
     return this.peer !== undefined;
+  }
+
+  /** The packet version and kinds the registered receiver asked for. */
+  get support(): StructuredSupport | undefined {
+    return this.peer ? this.requested : undefined;
   }
 
   async listen(workspace: string): Promise<void> {
@@ -85,7 +100,7 @@ export class LocalReceiver {
 
   async forward(
     method: "packet.deliver" | "packet.reconcile",
-    params: StructuredDelivery | StructuredReconcile,
+    params: StructuredDelivery | StructuredDeliveryV2 | StructuredReconcile,
     confirmDelivery: (ids: string[]) => Promise<unknown>,
   ): Promise<ProgressReply> {
     const receiver = this.peer;

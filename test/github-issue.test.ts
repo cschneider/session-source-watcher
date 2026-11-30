@@ -8,6 +8,7 @@ import { GitHubApi } from "../src/sources/github/api.js";
 import { GitHubIssueSource, parseIssueUrl, type IssueLocator } from "../src/sources/github/issue.js";
 import type { PendingView, WatchView } from "../src/protocol/methods.js";
 import { FakeAdapter, startHarness } from "./helpers.js";
+import { validateSnapshot, type KindSnapshot } from "../src/core/evidenceKinds.js";
 
 type Route = { body?: unknown; status?: number; headers?: Record<string, string> };
 let server: Server;
@@ -532,6 +533,80 @@ describe("GitHub issue source", () => {
       client.close();
       await active.cleanup();
       if (active !== first) await first.cleanup();
+    }
+  });
+
+  it("produces issue v1 evidence with GitHub's mapping and a verified latest comment", async () => {
+    routes.set(root, () => ({ body: issue({ state: "closed", state_reason: "not_planned", labels: [{ name: "b" }, { name: "a" }],
+      assignees: [{ login: "zed" }, { login: "amy" }] }) }));
+    routes.set(`${root}/comments`, () => ({ body: [comment(1), comment(2, { updated_at: later, user: { login: "other" } })] }));
+    const adapter = source();
+    const first = await adapter.read(input({ structured: true, categories: ["state"] }));
+    const evidence = first.evidence as KindSnapshot;
+    assert.equal(validateSnapshot(evidence).ok, true);
+    assert.deepEqual(evidence["state"], { coverage: "complete", value: "closed" });
+    assert.deepEqual(evidence["resolution"], { coverage: "complete", value: "not_planned" });
+    assert.deepEqual(evidence["labels"], { coverage: "complete", value: ["a", "b"] });
+    assert.deepEqual(evidence["assignees"], { coverage: "complete", value: ["amy", "zed"] });
+    assert.deepEqual(evidence["dueDate"], { coverage: "unavailable", reason: "unsupported" });
+    assert.deepEqual(evidence["latestComment"], { coverage: "complete", value: { id: "2", author: "other", updated: Date.parse(later) } });
+
+    // A delta read builds on the verified value; without one the field is unknown, never old.
+    const delta = await adapter.read(input({
+      structured: true, categories: ["state", "comments"], cache: { ...first.cache, "issue.comments.from-start": "1" },
+      checkpoints: new Map([["comments", { unit: "comments", coverage: "complete", cursor: at, nextDueAt: 0 }]]),
+    }));
+    assert.equal(delta.units["comments"]?.outcome, "delta");
+    assert.deepEqual((delta.evidence as KindSnapshot)["latestComment"], evidence["latestComment"]);
+    routes.set(`${root}/comments`, () => ({ status: 500 }));
+    const failed = await adapter.read(input({ structured: true, categories: ["state"] }));
+    assert.deepEqual((failed.evidence as KindSnapshot)["latestComment"], { coverage: "unknown", reason: "comments-read-failed" });
+    routes.set(root, () => ({ status: 500 }));
+    const gap = (await adapter.read(input({ structured: true }))).evidence as KindSnapshot;
+    assert.deepEqual(gap["state"], { coverage: "unavailable", reason: "state-read-failed" });
+    assert.deepEqual(gap["priority"], { coverage: "unavailable", reason: "unsupported" });
+  });
+
+  it("reads the issue again, despite its ETag, for a structured watch that joins a chat watch", async () => {
+    routes.set(root, (_query, etag) => etag === '"state1"' ? { status: 304 } : { body: issue(), headers: { etag: '"state1"' } });
+    const issueSource = source();
+    issueSource.resolveAccount = async () => "me";
+    const h = await startHarness(undefined, [issueSource]);
+    const chat = await FakeAdapter.connect(h.paths, "s-chat");
+    const typed = await FakeAdapter.connect(h.paths, "s-typed", { issue: [1] });
+    try {
+      await chat.request("watch.add", { source: "https://github.com/example/project/issues/42" });
+      await h.daemon.collect();
+      await typed.request("watch.add", { source: "https://github.com/example/project/issues/42", delivery: "structured" });
+      h.clock.advance(181_000);
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(typed.v2[0]?.events[0]?.kind, "initial");
+    } finally {
+      chat.close();
+      typed.close();
+      await h.cleanup();
+    }
+  });
+
+  it("delivers GitHub issue evidence only to receivers accepting issue v1", async () => {
+    const issueSource = source();
+    issueSource.resolveAccount = async () => "me";
+    const h = await startHarness(undefined, [issueSource]);
+    const modern = await FakeAdapter.connect(h.paths, "s-1", { issue: [1] });
+    try {
+      const watch = await modern.request<WatchView>("watch.add", { source: "https://github.com/example/project/issues/42", delivery: "structured" });
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const packet = modern.v2[0]!;
+      assert.equal(packet.events[0]?.kind, "initial");
+      assert.equal(packet.events[0]?.watch, watch.id);
+      assert.equal(packet.evidence[0]?.snapshot.kind, "issue");
+    } finally {
+      modern.close();
+      await h.cleanup();
     }
   });
 

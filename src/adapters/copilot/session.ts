@@ -6,7 +6,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessError, connectDaemon } from "../../protocol/client.js";
 import { RemoteError, type Connection } from "../../protocol/connection.js";
-import type { DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredReconcile, WatchView } from "../../protocol/methods.js";
+import type {
+  DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredDeliveryV2, StructuredReconcile, WatchView,
+} from "../../protocol/methods.js";
 import { resolvePaths } from "../../protocol/paths.js";
 import { olderRelease, RELEASE } from "../../core/version.js";
 import { CanvasServer } from "./canvas.js";
@@ -27,6 +29,8 @@ let connecting: Promise<Connection> | undefined;
 let stopping = false;
 let receiverRevision = 0;
 let structured = false;
+/** The structured packet version negotiated with the daemon for the registered receiver. */
+let structuredVersion = 0;
 const receiver = new LocalReceiver(() => {
   receiverRevision++;
   structured = false;
@@ -170,12 +174,13 @@ async function connect(): Promise<Connection> {
         ({ connection, welcome } = await connectDaemon({ role: "adapter", client: "copilot", daemonCommand: daemonCommand() }));
       }
       const revision = receiverRevision;
-      const requested = receiver.registered;
+      const requestedSupport = receiver.support;
+      const requested = requestedSupport !== undefined;
       connection.onRequest = (method, params) => {
         if ((params as { delivery?: string } | null)?.delivery === "structured" &&
             (method === "packet.deliver" || method === "packet.reconcile")) {
-          const packet = params as StructuredDelivery | StructuredReconcile;
-          if (packet.schemaVersion !== 1 || packet.epoch !== epoch || connection !== agent || !structured) {
+          const packet = params as StructuredDelivery | StructuredDeliveryV2 | StructuredReconcile;
+          if (packet.schemaVersion !== structuredVersion || packet.epoch !== epoch || connection !== agent || !structured) {
             return { status: "unknown", reason: "Structured receiver or epoch unavailable" };
           }
           return receiver.forward(method, packet, (ids) => {
@@ -188,17 +193,20 @@ async function connect(): Promise<Connection> {
         throw new RemoteError(-32601, `Unknown method ${method}`);
       };
       try {
-        const bound = await connection.request<{ bindingId: string; epoch: number; capabilities?: { structuredPackets?: 1 } }>("session.bind", {
+        const bound = await connection.request<{ bindingId: string; epoch: number; capabilities?: { structuredPackets?: 1 | 2 } }>("session.bind", {
           harness: "copilot",
           hostId: hostId(),
           nativeSessionId: session!.sessionId,
           tier: "message",
-          ...(requested ? { capabilities: { structuredPackets: 1 } } : {}),
+          ...(requestedSupport
+            ? { capabilities: requestedSupport.version === 2 ? { structuredPackets: 2, accepts: requestedSupport.accepts } : { structuredPackets: 1 } }
+            : {}),
         });
         if (stopping || revision !== receiverRevision || connection.isClosed) throw new Error("Binding changed while connecting");
         bindingId = bound.bindingId;
         epoch = bound.epoch;
-        structured = requested && bound.capabilities?.structuredPackets === 1;
+        structured = requested && bound.capabilities?.structuredPackets === requestedSupport.version;
+        structuredVersion = structured ? requestedSupport!.version : 0;
         agent = connection;
         connection.onClose(() => {
           agent = undefined;

@@ -57,6 +57,7 @@ export interface SubscriptionRow {
   evidence_fingerprint: string | null;
   evidence_revision: number;
   evidence_clock_json: string | null;
+  structured_version: number | null;
 }
 
 export interface EventRow {

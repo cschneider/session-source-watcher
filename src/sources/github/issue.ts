@@ -4,6 +4,17 @@ import { stableStringify } from "../../core/diff.js";
 import type { Urgency } from "../../core/model.js";
 import type { HintGroup, HintResult, IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError, type GitHubResponse } from "./api.js";
+import { unavailableSnapshot, type FieldValue, type KindSnapshot } from "../../core/evidenceKinds.js";
+
+/** Issue evidence of a read that could not verify the issue; GitHub never has priority or due date. */
+function issueGap(observedAt: number, coverage: "unknown" | "unavailable", reason: string): KindSnapshot {
+  const snapshot = unavailableSnapshot("issue", 1, observedAt, reason);
+  for (const field of Object.keys(snapshot)) {
+    if (field === "priority" || field === "dueDate") snapshot[field] = { coverage: "unavailable", reason: "unsupported" };
+    else if (!["kind", "kindVersion", "observedAt"].includes(field)) snapshot[field] = { coverage, reason };
+  }
+  return snapshot;
+}
 
 export interface IssueLocator {
   host: string;
@@ -174,7 +185,50 @@ function commentItem(value: unknown): ObservedItem | undefined {
   return {
     key: `comment:${id(item["id"])}`, category: "comments", version: string(item["updated_at"]),
     projection: bounded(item["body"]), ...(actor ? { actor } : {}), occurredAt: timestamp(item["updated_at"]),
-    summary: { what: "comment", quote: item["body"].slice(0, LIMIT), url: string(item["html_url"]), ...(actor ? { actor } : {}) },
+    summary: {
+      what: "comment", quote: item["body"].slice(0, LIMIT), url: string(item["html_url"]), ...(actor ? { actor } : {}),
+      ...(login(item["user"]) ? { author: login(item["user"]) } : {}),
+    },
+  };
+}
+
+type LatestComment = { id: string; author: string | null; updated: number } | null;
+
+/** The most recently updated of the comments, or `base` when none is newer. */
+function latestOf(items: readonly ObservedItem[], base: LatestComment): LatestComment {
+  let latest = base;
+  for (const item of items) {
+    const updated = timestamp(item.version);
+    if (updated === undefined || !item.key.startsWith("comment:")) continue;
+    if (!latest || updated > latest.updated || (updated === latest.updated && item.key.slice(8) > latest.id)) {
+      latest = { id: item.key.slice("comment:".length), author: typeof item.summary["author"] === "string" ? item.summary["author"] : null, updated };
+    }
+  }
+  return latest;
+}
+
+const RESOLUTIONS: Record<string, "completed" | "not_planned" | "duplicate"> = { completed: "completed", not_planned: "not_planned", duplicate: "duplicate" };
+
+/** `issue` v1 evidence of a GitHub issue; GitHub has no priority or due date. */
+function issueEvidence(issue: Json, latestComment: FieldValue, observedAt: number): KindSnapshot {
+  const complete = (value: unknown) => ({ coverage: "complete" as const, value });
+  const unsupported = { coverage: "unavailable" as const, reason: "unsupported" };
+  const state = string(issue["state"]);
+  const reason = string(issue["state_reason"]);
+  return {
+    kind: "issue",
+    kindVersion: 1,
+    observedAt,
+    state: complete(state),
+    resolution: complete(state === "open" ? null : RESOLUTIONS[reason] ?? "other"),
+    statusName: complete(state),
+    title: complete(string(issue["title"]).slice(0, LIMIT)),
+    assignees: complete((issue["assignees"] as unknown[]).map(login).sort()),
+    labels: complete((issue["labels"] as unknown[]).map((label) => string(object(label)?.["name"])).sort()),
+    priority: unsupported,
+    dueDate: unsupported,
+    updated: complete(timestamp(issue["updated_at"])),
+    latestComment,
   };
 }
 
@@ -269,6 +323,8 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
   readonly categories = ["state", "comments", "activity"] as const;
   readonly units = UNITS;
   readonly defaults = { cadenceS: 120, minCadenceS: 30, until: ["closed"] } as const;
+  readonly evidenceKind = { kind: "issue", kindVersion: 1 };
+  readonly hosts = ["https://github.com"];
   readonly icon = ISSUE_ICONS.open;
   private readonly hintsOff = new Map<string, number>();
 
@@ -318,8 +374,10 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
     let updated = false;
     let initializing = false;
     let terminal: string | undefined;
+    let issueJson: Json | undefined;
     try {
-      const response = await this.api.get<unknown>(locator.host, base, { etag: input.cache["state"], signal, scope });
+      // A structured watch without a snapshot needs the issue itself, not "not modified".
+      const response = await this.api.get<unknown>(locator.host, base, { etag: input.snapshotRequired ? undefined : input.cache["state"], signal, scope });
       if (response.status === 304) result.units["state"] = { outcome: "unchanged" };
       else {
         const value = object(response.body);
@@ -327,8 +385,10 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
         const items = stateItems(value);
         if (!items) {
           result.units["state"] = { outcome: "partial", items: [] };
+          if (input.structured) result.evidence = issueGap(input.now, "unknown", "unexpected-response");
         } else {
           const item = items[0]!;
+          issueJson = value;
           result.units["state"] = { outcome: "full", items };
           updated = input.cache["state.updatedAt"] !== item.version;
           if (response.etag) result.cache["state"] = response.etag;
@@ -340,17 +400,22 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
       if (response.status === 304 && input.items.get("issue")?.projection["state"] === "closed") terminal = "closed";
     } catch (error) {
       recordError("state", error);
+      if (input.structured) result.evidence = issueGap(input.now, "unavailable", "state-read-failed");
       return result;
     }
     result.nextDueS!["state"] = input.cadenceS;
     for (const unit of ["comments", "activity"] as const) {
-      if (!input.categories.includes(unit) || !(updated || input.final || input.dueUnits.includes(unit))) continue;
+      // Structured evidence names the latest comment, so a refreshed issue reads its comments too.
+      const forEvidence = !!input.structured && unit === "comments" && issueJson !== undefined;
+      if (!(input.categories.includes(unit) || forEvidence) || !(updated || input.final || input.dueUnits.includes(unit) || forEvidence)) continue;
       try {
         const mode = `issue.${unit}.from-start`;
         const checkpoint = input.checkpoints.get(unit);
         const oversized = input.cache[`issue.${unit}.oversized`];
+        // A required snapshot without a verified latest comment lists the comments in full.
         const reconcile = !oversized && !input.cache[`issue.${unit}.scan.next`]
-          && checkpoint?.lastFullAt !== undefined && input.now - checkpoint.lastFullAt >= FULL_RECONCILE_MS;
+          && ((checkpoint?.lastFullAt !== undefined && input.now - checkpoint.lastFullAt >= FULL_RECONCILE_MS)
+            || (forEvidence && !!input.snapshotRequired && input.cache["evidence.latestComment"] === undefined));
         if (input.cache[mode] && !reconcile) {
           result.units[unit] = await this.recent(input, base, unit, signal, result.cache);
         } else {
@@ -383,8 +448,29 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
       unit.name === "state" || !input.categories.includes(unit.category) || complete(unit.name)))) {
       result.terminal = terminal;
     }
+    if (input.structured && issueJson) result.evidence = issueEvidence(issueJson, this.latestComment(result), input.now);
     if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
     return result;
+  }
+
+  /**
+   * The latest comment, verified by this read: a full comment read, or a delta read on top of a
+   * previously verified value (GitHub's `since` covers new and edited comments). Anything else is
+   * unknown rather than an old value.
+   */
+  private latestComment(result: ReadResult): FieldValue {
+    const comments = result.units["comments"];
+    const key = "evidence.latestComment";
+    const cached = result.cache[key];
+    let latest: LatestComment;
+    if (comments?.outcome === "full") latest = latestOf(comments.items, null);
+    else if (comments?.outcome === "delta" && cached !== undefined) latest = latestOf(comments.items, JSON.parse(cached) as LatestComment);
+    else {
+      delete result.cache[key];
+      return { coverage: "unknown", reason: comments?.outcome === "failed" ? "comments-read-failed" : comments ? "comments-incomplete" : "comments-not-read" };
+    }
+    result.cache[key] = JSON.stringify(latest);
+    return { coverage: "complete", value: latest };
   }
 
   private async list(input: ReadInput<IssueLocator>, path: string, unit: "comments" | "activity", signal: AbortSignal): Promise<{ result: UnitResult; overflow: boolean; resume?: string }> {

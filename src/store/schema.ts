@@ -229,4 +229,11 @@ ALTER TABLE collection_groups ADD COLUMN budget_key TEXT;
 ALTER TABLE items ADD COLUMN version TEXT;
 ALTER TABLE checkpoints ADD COLUMN projection_version INTEGER;
 `,
+  `
+-- Structured watches record the packet version they were enrolled with; observations keep the
+-- immutable item payload that kind-based packets deliver.
+ALTER TABLE subscriptions ADD COLUMN structured_version INTEGER;
+UPDATE subscriptions SET structured_version = 1 WHERE delivery = 'structured';
+ALTER TABLE observations ADD COLUMN item_json TEXT;
+`,
 ];

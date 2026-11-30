@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Clock } from "../core/clock.js";
 import { diffRead, fingerprint, type DiffObservation, type KnownItemState } from "../core/diff.js";
-import { PR_EVIDENCE_UNITS, unavailablePullRequestEvidence, type EvidenceTimes, type PullRequestEvidence } from "../core/evidence.js";
+import { PR_EVIDENCE_UNITS, unavailablePullRequestEvidence, type PullRequestEvidence } from "../core/evidence.js";
+import { coreFields, isKindSnapshot, settled, snapshotFingerprintInput, type KindSnapshot } from "../core/evidenceKinds.js";
 import { ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
 import { safeStatus, type Checkpoint, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
-import type { StructuredDelivery } from "../protocol/methods.js";
+import type { StructuredDelivery, StructuredItem } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import type { App } from "./app.js";
 import type { Logger } from "./log.js";
@@ -16,6 +17,9 @@ import type { CheckpointRow, GroupRow, ItemRow, SubscriptionRow } from "./rows.j
 /** A lease outlives the longest read deadline (120 s) with time to commit. */
 const LEASE_MS = 2 * 120_000;
 const MISSING_SOURCE_RETRY_MS = 3_600_000;
+/** Item events carry projections up to this size; larger ones are marked truncated. */
+export const MAX_ITEM_PROJECTION_BYTES = 64 * 1024;
+const ITEM_OPS: Record<string, StructuredItem["op"] | undefined> = { created: "added", updated: "changed", transition: "changed", removed: "removed" };
 const MAX_BACKOFF_MS = 30 * 60_000;
 const MAX_READS_PER_ACCOUNT = 4;
 const AUTH_RETRY_MS = 24 * 3_600_000;
@@ -162,9 +166,11 @@ export class Collector {
         { unit: row.unit, coverage: row.coverage as Checkpoint["coverage"], cursor: row.cursor ?? undefined, lastFullAt: row.last_full_at ?? undefined, nextDueAt: row.next_due_at },
       ]),
     );
+    // A structured watch without a snapshot needs every unit read, as on a final sweep.
+    const snapshotRequired = subscriptions.some((subscription) => subscription.delivery === "structured" && subscription.evidence_fingerprint === null);
     const dueUnits = adapter.units
       .map((unit) => unit.name)
-      .filter((unit) => unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+      .filter((unit) => snapshotRequired || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
     const items = this.loadItems(group.id);
     let cadenceS = this.cadence(group, subscriptions, now);
     if (!group.source_type.startsWith("github.") && group.terminal && group.state === "active") cadenceS *= 10;
@@ -182,6 +188,7 @@ export class Collector {
         cache: json<Record<string, string>>(group.cache_json, {}),
         final: group.state === "final-sweep",
         structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
+        snapshotRequired,
         cadenceS,
         now,
         startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
@@ -390,6 +397,20 @@ export class Collector {
           JSON.stringify(observation.summary),
           observation.previous ? JSON.stringify(observation.previous) : null,
         );
+        const item = itemPayload(observation, diff.items.find((write) => write.key === observation.itemKey)?.projection ?? known.get(observation.itemKey)?.projection);
+        if (item) {
+          this.store.run("UPDATE observations SET item_json = ? WHERE id = ?", JSON.stringify(item), observationId);
+          // Kind-based structured watches receive item changes as immutable item events.
+          for (const { row } of subscriptions) {
+            if (row.delivery !== "structured" || row.structured_version !== 2 || !json<string[]>(row.changes_json, []).includes(observation.category)) continue;
+            this.store.run(
+              `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
+               VALUES (?, ?, ?, ?, 'immediate', 'pending', ?)`,
+              ulid(now), row.id, row.generation, observationId, now,
+            );
+            affected.add(row.binding_id);
+          }
+        }
         for (const { row } of subscriptions) {
           if (row.delivery !== "chat") continue;
           const changes = json<string[]>(row.changes_json, []);
@@ -445,8 +466,10 @@ export class Collector {
 
       for (const { row } of subscriptions) {
         if (row.delivery === "structured") {
-          const evidence = result.evidence ?? unavailablePullRequestEvidence(now);
-          if (this.recordEvidence(current, row, evidence, now)) {
+          // Pull requests keep their fallback of unavailable evidence; other sources keep the
+          // previous revision when a read returned none, such as an unchanged result.
+          const evidence = result.evidence ?? (group.source_type === "github.pull_request" ? unavailablePullRequestEvidence(now) : undefined);
+          if (evidence && this.recordEvidence(current, row, evidence, now)) {
             affected.add(row.binding_id);
             this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?",
               now + this.app.settings.activeWindowSeconds * 1000, row.id);
@@ -516,21 +539,27 @@ export class Collector {
     return affected;
   }
 
-  private recordEvidence(group: GroupRow, watch: SubscriptionRow, snapshot: PullRequestEvidence, now: number): boolean {
-    const { observedAt, ...fields } = snapshot;
-    const hash = fingerprint(fields);
-    const previous = json<{ head?: string; times?: EvidenceTimes; state?: string; complete?: boolean }>(watch.evidence_clock_json, {});
-    const head = snapshot.headSha.coverage === "complete" ? snapshot.headSha.value : undefined;
-    const state = snapshot.state.coverage === "complete" ? snapshot.state.value : undefined;
+  private recordEvidence(group: GroupRow, watch: SubscriptionRow, snapshot: PullRequestEvidence | KindSnapshot, now: number): boolean {
+    const kindBased = isKindSnapshot(snapshot);
+    const fields: readonly string[] = kindBased ? coreFields(snapshot.kind, snapshot.kindVersion) : PR_EVIDENCE_UNITS;
+    const record = snapshot as unknown as Record<string, { coverage: string; value?: unknown }>;
+    const observedAt = snapshot.observedAt;
+    const hash = fingerprint(JSON.parse(snapshotFingerprintInput(snapshot)) as Record<string, unknown>);
+    const previous = json<{ head?: string; times?: Record<string, number>; state?: string; complete?: boolean }>(watch.evidence_clock_json, {});
+    const headField = record["headSha"];
+    const head = headField?.coverage === "complete" ? String(headField.value) : undefined;
+    const stateField = record["state"];
+    const state = stateField?.coverage === "complete" ? String(stateField.value) : undefined;
     const times = { ...previous.times };
-    if (!head || head !== previous.head) {
-      delete times.mergeability;
-      delete times.reviewDecision;
+    // Review and mergeability results belong to one head; a new head clears their read times.
+    if ((!kindBased || snapshot.kind === "change") && (!head || head !== previous.head)) {
+      delete times["mergeability"];
+      delete times["reviewDecision"];
     }
-    for (const field of PR_EVIDENCE_UNITS) {
-      if (snapshot[field].coverage === "complete") times[field] = observedAt;
+    for (const field of fields) {
+      if (record[field]?.coverage === "complete") times[field] = observedAt;
     }
-    const complete = PR_EVIDENCE_UNITS.every((field) => snapshot[field].coverage === "complete");
+    const complete = fields.every((field) => kindBased ? settled(record[field]) : record[field]?.coverage === "complete");
     this.store.run("UPDATE subscriptions SET evidence_clock_json = ? WHERE id = ?",
       JSON.stringify({ head, times, state: state ?? previous.state, complete }), watch.id);
     if (hash === watch.evidence_fingerprint) return false;
@@ -544,13 +573,13 @@ export class Collector {
     const observationId = ulid(now);
     const payload: Pick<StructuredDelivery, "events" | "evidence"> = {
       events: [{ id: eventId, watch: watch.id, generation: watch.generation, source, kind, category: "state", observedAt, evidenceRevision }],
-      evidence: [{ revision: evidenceRevision, snapshot, lastCompleteAt: times }],
+      evidence: [{ revision: evidenceRevision, snapshot: snapshot as PullRequestEvidence, lastCompleteAt: times }],
     };
     this.store.run(
       `INSERT INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, evidence_json)
        VALUES (?, ?, ?, ?, ?, 'state', ?, ?, ?)`,
       observationId, group.id, `evidence:${watch.id}`, revision, kind, observedAt,
-      JSON.stringify({ what: "pull request evidence", detail: kind, url: group.source_url, ...(intermediate ? { intermediate: 1 } : {}) }),
+      JSON.stringify({ what: kindBased ? `${snapshot.kind} evidence` : "pull request evidence", detail: kind, url: group.source_url, ...(intermediate ? { intermediate: 1 } : {}) }),
       JSON.stringify(payload),
     );
     this.store.run(
@@ -564,7 +593,6 @@ export class Collector {
     );
     return true;
   }
-
 
   private applyTerminal(group: GroupRow, result: ReadResult, subscriptions: SubscriptionRow[], affected: Set<string>): void {
     if (result.error && !Object.keys(result.units).length) return;
@@ -598,4 +626,25 @@ export class Collector {
 
 function jitter(ms: number): number {
   return Math.round(ms * (0.9 + Math.random() * 0.2));
+}
+
+/** The immutable payload of an item change; status changes are not items. */
+function itemPayload(observation: DiffObservation, projection: Record<string, unknown> | undefined): StructuredItem | undefined {
+  const op = ITEM_OPS[observation.kind];
+  if (!op || observation.itemKey === "status" || observation.unit === "status") return undefined;
+  const content = projection ?? {};
+  const truncated = Buffer.byteLength(JSON.stringify(content)) > MAX_ITEM_PROJECTION_BYTES;
+  return {
+    op,
+    key: observation.itemKey,
+    unit: observation.unit,
+    category: observation.category,
+    ...(observation.version !== undefined ? { version: observation.version } : {}),
+    itemRevision: observation.revision,
+    ...(observation.actor ? { actor: observation.actor } : {}),
+    ...(observation.occurredAt !== undefined ? { occurredAt: observation.occurredAt } : {}),
+    summary: observation.summary,
+    projection: truncated ? {} : content,
+    ...(truncated ? { projectionTruncated: true as const } : {}),
+  };
 }

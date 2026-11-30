@@ -37,7 +37,7 @@ export const TOOLS: readonly ToolSpec[] = [
         changes: changesArg,
         reason: { type: "string", description: "Why you are watching, shown to the user" },
         baseline: { type: "string", enum: ["current", "assess"], description: "assess: report collected existing content once; large GitHub issue histories may be omitted" },
-        delivery: { type: "string", enum: ["chat", "structured"], description: "Defaults to chat. Use structured only when explicitly requested and a local PR evidence receiver is registered." },
+        delivery: { type: "string", enum: ["chat", "structured"], description: "Defaults to chat. Use structured only when explicitly requested and a local evidence receiver is registered." },
         policy: {
           type: "object",
           properties: {

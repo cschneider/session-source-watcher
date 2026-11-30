@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Urgency } from "./model.js";
 import type { PullRequestEvidence } from "./evidence.js";
+import type { KindSnapshot } from "./evidenceKinds.js";
 
 export interface ReadUnit {
   name: string;
@@ -62,6 +63,12 @@ export interface ReadInput<L> {
   cadenceS: number;
   now: number;
   structured?: boolean;
+  /**
+   * A structured subscription has no snapshot yet, such as a new watch joining a source that is
+   * already read, or one resumed: every unit is due; return complete evidence and do not answer
+   * from a cache shortcut.
+   */
+  snapshotRequired?: boolean;
   /** Earliest active subscription's creation time. */
   startedAt?: number;
   signal: AbortSignal;
@@ -76,7 +83,8 @@ export type ReadErrorKind = "auth" | "not-found" | "rate-limit" | "network" | "s
 export interface ReadResult {
   units: Record<string, UnitResult>;
   cache: Record<string, string>;
-  evidence?: PullRequestEvidence;
+  /** Typed snapshot for structured watches; GitHub pull requests keep their own v1 form. */
+  evidence?: PullRequestEvidence | KindSnapshot;
   terminal?: string | undefined;
   /** Seconds until each read unit is due again. */
   nextDueS?: Record<string, number>;
@@ -113,6 +121,8 @@ export interface SourceAdapter<L = unknown> {
   budget?: { callsPerHour: number; callsPerRead?: number };
   /** Schemes and hosts this type claims, such as `https://github.com`. */
   hosts?: readonly string[];
+  /** The evidence kind and version the type produces for structured watches. */
+  evidenceKind?: { kind: string; kindVersion: number };
   /** Set for source types provided by an installed plugin; built-in matchers are tried first. */
   plugin?: string;
   /** Cheap check whether a URL belongs to this type, before a possibly remote `canonicalize`. */

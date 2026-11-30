@@ -11,6 +11,7 @@ import type {
   WatchAddParams,
   WatchRef,
   WatchUpdateParams,
+  StructuredSupport,
   WatchView,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
@@ -239,13 +240,14 @@ export class App {
     }
     const { adapter, key, locator, url } = resolved;
     const delivery = params.delivery ?? "chat";
+    const support = delivery === "structured" && actor.role === "agent" ? this.structuredSupport(binding.id) : undefined;
     if (delivery === "structured") {
-      if (actor.role !== "agent" || !this.structuredAvailable(binding.id)) {
+      if (actor.role !== "agent" || !support) {
         throw refuse("Structured delivery requires a bound adapter with a registered receiver.");
       }
-      if (adapter.type !== "github.pull_request" || params.baseline === "assess") {
-        throw refuse("Structured delivery supports GitHub pull request snapshots, not historical assessment.");
-      }
+      if (params.baseline === "assess") throw refuse("Structured delivery delivers snapshots, not historical assessment.");
+      const gap = structuredGap(adapter.type, adapter.evidenceKind, support);
+      if (gap) throw refuse(gap);
     }
     let ref: AccountRef;
     try {
@@ -344,8 +346,8 @@ export class App {
       const id = ulid(now);
       const hasRead = this.store.get<{ n: number }>("SELECT count(*) AS n FROM checkpoints WHERE group_id = ?", group.id)!.n > 0;
       this.store.run(
-        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?)`,
+        `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery, structured_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?, ?)`,
         id,
         binding.id,
         group.id,
@@ -358,10 +360,12 @@ export class App {
         now,
         adapter.type.startsWith("github.") ? now + this.settings.activeWindowSeconds * 1000 : null,
         delivery,
+        support?.version ?? null,
       );
       if (hasRead) this.completeBaseline(id);
       this.refreshCadence(group.id);
-      if (adapter.type.startsWith("github.")) this.scheduleWake(group.id, now);
+      // A structured watch needs its first snapshot now, also when it joins a source already read.
+      if (adapter.type.startsWith("github.") || delivery === "structured") this.scheduleWake(group.id, now);
       this.audit(actor, "watch.add", id, { source: key, changes, reason: params.reason });
       return { subscription: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", id)!, created: true };
     });
@@ -625,6 +629,7 @@ export class App {
   }
 
   structuredAvailable: (bindingId: string) => boolean = () => false;
+  structuredSupport: (bindingId: string) => StructuredSupport | undefined = () => undefined;
 
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
@@ -668,7 +673,20 @@ export class App {
       delivery: subscription.delivery,
       ...(subscription.delivery === "structured" ? {
         structuredBaseline: subscription.baselined_at === null ? "unverified" : "verified",
-        ...(!this.structuredAvailable(subscription.binding_id) ? { deliveryGap: "Structured receiver is not connected" } : {}),
+        ...(() => {
+          const support = this.structuredSupport(subscription.binding_id);
+          if (!support) return { deliveryGap: "Structured receiver is not connected" };
+          let kind: { kind: string; kindVersion: number } | undefined;
+          try {
+            kind = this.sources.get(group.source_type).evidenceKind;
+          } catch {
+            kind = undefined;
+          }
+          const gap = subscription.structured_version === 2 && support.version === 1
+            ? "Structured receiver negotiated only pull request packets"
+            : structuredGap(group.source_type, kind, support);
+          return gap ? { deliveryGap: gap } : {};
+        })(),
       } : {}),
       origin: subscription.origin as "user" | "agent",
       reason: subscription.reason,
@@ -857,6 +875,14 @@ export class App {
   }
 }
 
+
+/** Why a structured receiver cannot take a source type's evidence, or undefined if it can. */
+export function structuredGap(type: string, kind: { kind: string; kindVersion: number } | undefined, support: StructuredSupport): string | undefined {
+  if (support.version === 1) return type === "github.pull_request" ? undefined : "Structured packets version 1 support GitHub pull request snapshots only.";
+  if (!kind) return `Source type ${type} produces no structured evidence.`;
+  return (support.accepts[kind.kind] ?? []).includes(kind.kindVersion) ? undefined
+    : `The structured receiver does not accept ${kind.kind} evidence version ${kind.kindVersion}.`;
+}
 
 export function coverageText(checkpoints: CheckpointRow[]): string {
   if (!checkpoints.length) return "not read yet";
