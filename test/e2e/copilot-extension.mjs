@@ -159,6 +159,20 @@ try {
   assert.equal(sourceLabel("github.com/octo/app#8", "https://github.com/octo/app/issues/8"), "https://github.com/octo/app/issues/8", "issue labels visibly include the issue URL");
   assert.equal(sourceLabel("github.com/octo/app#7", "https://github.com/octo/app/pull/7"), "github.com/octo/app#7", "pull request labels stay compact");
   assert.equal(sourceLabel("example", "not a URL"), "example", "invalid URLs retain the source key");
+  const historySource = html.match(/function statusHistory\(history, label\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(historySource, "the page renders status history");
+  const createHistory = runInNewContext(`(function () {
+    const historyExpanded = new Map();
+    function el(tag, text) { return { tag, text, open: false, children: [], append(child) { this.children.push(child); } }; }
+    ${historySource}
+    return statusHistory;
+  })()`);
+  const history = [{ summary: { detail: "Ready" } }];
+  const firstHistory = createHistory(history, "watch-1");
+  firstHistory.open = true;
+  firstHistory.ontoggle();
+  assert.equal(createHistory(history, "watch-1").open, true, "history stays expanded after refresh");
+  assert.equal(createHistory(history, "watch-2").open, false, "history expansion is per watch");
   assert.match(html, /link\(sourceLabel\(watch\.source\.key, watch\.source\.url\), watch\.source\.url\)/, "active and completed watches use the source label");
   assert.match(html, /link\(sourceLabel\(r\.source, r\.url\), r\.url\)/, "removed watches use the source label");
   const token = new URL(canvas.url).searchParams.get("t");

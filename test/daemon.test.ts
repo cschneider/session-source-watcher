@@ -721,4 +721,35 @@ describe("source status", () => {
     assert.ok(restored.history.some((event) => event.id === old.id));
     assert.ok(restored.events.some((event) => event.summary.what === "comment"));
   });
+
+  it("does not restore an obsolete held status when another session confirmed a newer one", async () => {
+    h.source.statusOf = status;
+    h.source.items = [state("waiting")];
+    const watch = await addWatch();
+    const other = await FakeAdapter.connect(h.paths, "session-2");
+    try {
+      await other.request("watch.add", { source: "test://pr", reason: "waiting" });
+      await h.daemon.collect();
+      h.source.items = [state("ready"), h.source.comment("1", "Keep this comment")];
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      h.clock.advance(21_000);
+      await h.daemon.collect();
+      const old = (await statusEvents()).find((event) => event.summary.detail === "Ready");
+      assert.ok(old);
+      await adapter.request("watch.remove", { watch: watch.label });
+      h.source.items = [state("waiting"), h.source.comment("1", "Keep this comment")];
+      await other.request("watch.refresh", {});
+      await h.daemon.collect();
+      h.clock.advance(21_000);
+      await h.daemon.collect();
+      await adapter.request("watch.restore", { watch: watch.label });
+      const restored = await adapter.request<PendingView>("watch.pending");
+      assert.ok(restored.history.some((event) => event.id === old.id));
+      assert.ok(!restored.events.some((event) => event.id === old.id));
+      assert.ok(restored.events.some((event) => event.summary.what === "comment"), "other held events survive");
+    } finally {
+      other.close();
+    }
+  });
 });
