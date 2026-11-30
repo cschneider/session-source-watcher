@@ -118,6 +118,15 @@ beforeEach(() => {
 });
 
 describe("GitHub pull-request source", () => {
+  it("reports network permission denial without treating it as missing credentials", async () => {
+    const api = new GitHubApi({
+      token: async () => "test",
+      fetch: async () => { throw new Error("fetch failed", { cause: Object.assign(new Error("blocked"), { code: "EPERM" }) }); },
+    });
+    await assert.rejects(api.get("github.com", "/user", { signal: AbortSignal.timeout(1000) }),
+      /GitHub network access denied \(EPERM\).*sandbox permissions/);
+  });
+
   it("maps repositories and owners to gh accounts, longest match first", () => {
     const file = join(mkdtempSync(join(tmpdir(), "ssw-accounts-")), "github-accounts.json");
     writeFileSync(file, JSON.stringify({ accounts: { "github.com": "work", "github.com/Octo": "personal", "github.com/octo/Special": "bot", "ghe.example.com": "bad name;" } }));

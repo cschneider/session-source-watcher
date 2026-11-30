@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { connect } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Connection } from "../src/protocol/connection.js";
+import { accessError } from "../src/protocol/client.js";
+import { resolvePaths } from "../src/protocol/paths.js";
 import type { PendingView, ReconcileParams, WatchView } from "../src/protocol/methods.js";
 import type { ObservedItem, SourceStatus, StatusItem } from "../src/core/source.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
@@ -238,6 +240,42 @@ describe("daemon", () => {
     assert.equal(adapter.delivered[0]!.packet, adapter.delivered[1]!.packet);
   });
 
+  it("omits a superseded event when retrying a packet with other changes", async () => {
+    adapter.answer = () => ({ status: "not-admitted" });
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "obsolete"), h.source.comment("2", "keep")];
+    h.clock.advance(61_000);
+    await cycle();
+    const packet = adapter.last().packet;
+    const events = (await adapter.request<PendingView>("watch.pending")).events;
+    const obsolete = events.find((event) => event.summary.quote === "obsolete")!;
+    h.daemon.store.run("UPDATE events SET state = 'superseded' WHERE id = ?", obsolete.id);
+    h.clock.advance(31_000);
+    await h.daemon.deliver();
+    await flush();
+    assert.equal(adapter.last().packet, packet);
+    assert.doesNotMatch(adapter.last().text, /obsolete/);
+    assert.match(adapter.last().text, /keep/);
+  });
+
+  it("closes a retry packet when all its events were superseded", async () => {
+    adapter.answer = () => ({ status: "not-admitted" });
+    await addWatch();
+    await cycle();
+    h.source.items = [h.source.comment("1", "obsolete")];
+    h.clock.advance(61_000);
+    await cycle();
+    const packet = adapter.last().packet;
+    const event = (await adapter.request<PendingView>("watch.pending")).events[0]!;
+    h.daemon.store.run("UPDATE events SET state = 'superseded' WHERE id = ?", event.id);
+    h.clock.advance(31_000);
+    await h.daemon.deliver();
+    await flush();
+    assert.equal(adapter.delivered.length, 1);
+    assert.equal(h.daemon.store.get<{ state: string }>("SELECT state FROM packets WHERE id = ?", packet)?.state, "closed");
+  });
+
   it("refuses an agent re-adding a watch the user removed", async () => {
     const watch = await addWatch();
     const cli = await user(h.paths);
@@ -249,6 +287,16 @@ describe("daemon", () => {
     } finally {
       cli.close();
     }
+  });
+
+  describe("sandbox access diagnostics", () => {
+    it("reports denied state and runtime paths without suggesting a bypass", () => {
+      const paths = resolvePaths({ SSW_STATE_DIR: "/denied/state" });
+      const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+      assert.match(accessError(denied, paths)!.message, /\/denied\/state/);
+      assert.match(accessError(denied, paths)!.message, /cannot override/);
+      assert.equal(accessError(Object.assign(new Error("missing"), { code: "ENOENT" }), paths), undefined);
+    });
   });
 
   it("undoes a user's removal within a minute, with the watch's state and unsent changes", async () => {
@@ -632,5 +680,45 @@ describe("source status", () => {
     assert.equal(events.length, 1);
     assert.equal(events[0]!.urgency, "batched", "the session's turn wakes the session");
     assert.equal(events[0]!.summary["detail"], "Ready");
+  });
+
+  it("supersedes an unacknowledged status only after a newer status is confirmed", async () => {
+    h.source.statusOf = status;
+    h.source.items = [state("waiting")];
+    await addWatch();
+    await cycle();
+    h.source.items = [state("ready"), h.source.comment("1", "Please review")];
+    h.clock.advance(61_000);
+    await cycle();
+    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "completed" });
+    h.clock.advance(61_000);
+    await cycle();
+    h.clock.advance(31_000);
+    await cycle();
+    const old = (await statusEvents()).find((event) => event.summary.detail === "Ready");
+    assert.ok(old);
+    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "completed" });
+
+    h.source.items = [state("waiting"), h.source.comment("1", "Please review")];
+    h.clock.advance(61_000);
+    await cycle();
+    assert.ok((await statusEvents()).some((event) => event.id === old.id), "one read does not supersede");
+    h.clock.advance(61_000);
+    await cycle();
+    const pending = await adapter.request<PendingView>("watch.pending");
+    assert.ok(!pending.events.some((event) => event.id === old.id));
+    assert.ok(pending.history.some((event) => event.id === old.id && event.summary.detail === "Ready"));
+    assert.ok(pending.events.some((event) => event.summary.what === "comment"), "comments remain pending");
+    assert.equal(h.daemon.store.get<{ state: string }>("SELECT state FROM events WHERE id = ?", old.id)?.state, "superseded");
+    // Simulate an existing database created before status supersession was added.
+    h.daemon.store.run("UPDATE events SET state = 'unacknowledged' WHERE id = ?", old.id);
+    const { dir, clock, source } = h;
+    adapter.close();
+    await h.daemon.stop();
+    h = await startHarness({ dir, clock, source });
+    adapter = await FakeAdapter.connect(h.paths);
+    const restored = await adapter.request<PendingView>("watch.pending");
+    assert.ok(restored.history.some((event) => event.id === old.id));
+    assert.ok(restored.events.some((event) => event.summary.what === "comment"));
   });
 });

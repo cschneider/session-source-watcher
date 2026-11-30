@@ -266,10 +266,8 @@ export class Delivery {
         this.close(packet.id, "invalidated", now);
         return undefined;
       }
-      if (valid.length !== events.length) {
-        const rendered = this.render(packet.id, valid);
-        this.store.run("UPDATE packets SET title = ?, text = ? WHERE id = ?", rendered.title, rendered.text, packet.id);
-      }
+      const rendered = this.render(packet.id, valid);
+      this.store.run("UPDATE packets SET title = ?, text = ? WHERE id = ?", rendered.title, rendered.text, packet.id);
       return this.store.get<PacketRow>("SELECT * FROM packets WHERE id = ?", packet.id);
     });
     if (rerendered) await this.send(link, rerendered);

@@ -47,7 +47,11 @@ export function mappedAccount(host: string, scope: string | undefined, file = jo
   let map: Record<string, unknown>;
   try {
     map = (JSON.parse(readFileSync(file, "utf8")) as { accounts?: Record<string, unknown> }).accounts ?? {};
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM") {
+      throw new GitHubError("auth", `Cannot read GitHub account mapping ${file} (${code}); check filesystem and sandbox permissions.`);
+    }
     return undefined;
   }
   // host/owner/repo, then host/owner, then host.
@@ -69,9 +73,13 @@ export function ghCliToken(host: string, scope?: string): Promise<string> {
     execFile("gh", ["auth", "token", "--hostname", host, ...(user ? ["--user", user] : [])], { timeout: 10_000 }, (error, stdout) => {
       const token = stdout.trim();
       if (error || !token) {
+        if (error && (error.code === "EACCES" || error.code === "EPERM")) {
+          reject(new GitHubError("auth", `Cannot run the GitHub CLI (${error.code}); check executable and sandbox permissions.`));
+          return;
+        }
         reject(new GitHubError("auth", user
-          ? `No GitHub CLI credentials for ${user} on ${host}. Run "gh auth login --hostname ${host}" as ${user}.`
-          : `No GitHub CLI credentials for ${host}. Run "gh auth login --hostname ${host}".`));
+          ? `GitHub CLI credentials for ${user} on ${host} are unavailable. Check credential-store and sandbox access, or run "gh auth login --hostname ${host}" as ${user}.`
+          : `GitHub CLI credentials for ${host} are unavailable. Check credential-store and sandbox access, or run "gh auth login --hostname ${host}".`));
       } else resolve(token);
     });
   });
@@ -151,7 +159,12 @@ export class GitHubApi {
     try {
       response = await this.fetchImpl(url, { headers, signal: options.signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
     } catch (error) {
-      throw new GitHubError("network", error instanceof Error ? error.message : String(error));
+      const cause = error instanceof Error ? error.cause : undefined;
+      const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? (error as NodeJS.ErrnoException | undefined)?.code;
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new GitHubError("network", code === "EACCES" || code === "EPERM"
+        ? `GitHub network access denied (${code}): ${detail}. Check network and sandbox permissions for ${host}.`
+        : detail);
     }
     this.recordRateLimit(response.headers);
     if (response.status === 304) return { status: 304 };

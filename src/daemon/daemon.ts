@@ -122,6 +122,17 @@ export class Daemon {
     await this.server.listen(socket);
     // Restart: packets that were being sent may have reached the harness.
     this.store.run("UPDATE packets SET state = 'unconfirmed' WHERE state = 'sending'");
+    this.store.run(
+      `UPDATE events SET state = 'superseded'
+       WHERE state IN ('pending', 'deferred', 'queued', 'delivered', 'unacknowledged', 'escalated')
+         AND observation_id IN (
+           SELECT o.id FROM observations o
+           JOIN collection_groups g ON g.id = o.group_id
+           WHERE o.item_key = 'status' AND o.kind = 'transition'
+             AND json_extract(o.summary_json, '$.what') = 'status'
+             AND o.revision < json_extract(g.status_json, '$.revision')
+         )`,
+    );
     this.store.run("UPDATE collection_groups SET lease_owner = NULL, lease_until = NULL");
     this.store.run("UPDATE bindings SET status = 'disconnected', busy = 0 WHERE status = 'connected'");
     this.log.info(`daemon started pid ${process.pid}`);

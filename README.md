@@ -279,6 +279,26 @@ watcher then stays off for each user until they run `ssw enable`.
 Changes made with `ssw` act with your authority and ask for confirmation on a
 terminal; a watch you remove cannot be re-added by the agent.
 
+When a newer status is confirmed, an older pending status is superseded and
+shown under the watch's status history. History follows the existing retention
+policy: packetless events are removed after seven days from creation; closed
+packets and their terminal events are removed seven days after closure, once
+none of their events need further attention. Comments and reviews remain
+pending until assessed. A message already delivered cannot be recalled.
+
+### Local sandboxing
+
+The watcher respects Copilot's sandbox policy. If the extension or daemon is
+restricted, its state and runtime directories need read/write access, the
+canvas needs loopback access, and GitHub collection needs network and `gh`
+credential access. The state directory is listed under [Timing settings](#timing-settings);
+on Linux, the runtime socket may instead be under
+`$XDG_RUNTIME_DIR/session-source-watcher`. A denied operation is reported as
+an error; the watcher does not disable or bypass sandbox restrictions.
+Configure access in the Copilot app's repository sandbox settings or the
+CLI's sandbox settings. Enterprise policies may restrict changes. See
+[GitHub's sandbox settings guide](https://docs.github.com/copilot/how-tos/cloud-and-local-sandboxes/configuring-local-sandbox-settings).
+
 ## Development
 
 ```sh

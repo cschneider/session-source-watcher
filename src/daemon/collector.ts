@@ -345,6 +345,18 @@ export class Collector {
             policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind),
             group.source_type,
           );
+          if (observation.itemKey === "status" && observation.unit === "status" &&
+              observation.kind === "transition" && observation.summary.what === "status") {
+            this.store.run(
+              `UPDATE events SET state = 'superseded'
+               WHERE subscription_id = ? AND state IN ('pending', 'deferred', 'queued', 'delivered', 'unacknowledged', 'escalated')
+                 AND observation_id IN (SELECT id FROM observations WHERE group_id = ? AND item_key = 'status'
+                   AND kind = 'transition' AND json_extract(summary_json, '$.what') = 'status' AND revision < ?)`,
+              row.id,
+              group.id,
+              observation.revision,
+            );
+          }
           // A newer change supersedes passive events of the same item that were never sent.
           this.store.run(
             `UPDATE events SET state = 'superseded'
