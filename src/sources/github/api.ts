@@ -91,6 +91,19 @@ function scopeOf(path: string): string | undefined {
   return match ? `${match[1]}/${match[2]}` : undefined;
 }
 
+function graphqlRateLimited(payload: unknown): boolean {
+  return typeof payload === "object" && payload !== null && "errors" in payload && Array.isArray(payload.errors)
+    && payload.errors.some((error: unknown) => typeof error === "object" && error !== null && "type" in error && error.type === "RATE_LIMITED");
+}
+
+function rateLimitError(headers: Headers, status: number): GitHubError {
+  const retryAfter = Number(headers.get("retry-after"));
+  const reset = Number(headers.get("x-ratelimit-reset"));
+  const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter
+    : Number.isFinite(reset) && reset > 0 ? Math.max(1, reset - Date.now() / 1000) : 60;
+  return new GitHubError("rate-limit", `GitHub rate limit reached (${status})`, Math.ceil(wait));
+}
+
 export function apiBaseFor(host: string, overrides: Record<string, string> = {}): string {
   const env = process.env["SSW_GITHUB_API_BASE"];
   if (overrides[host]) return overrides[host]!;
@@ -169,8 +182,9 @@ export class GitHubApi {
     this.recordRateLimit(response.headers);
     if (response.status === 304) return { status: 304 };
     if (response.ok) {
-      const body = (await response.json()) as T;
-      const result: GitHubResponse<T> = { status: 200, body };
+      const payload: unknown = await response.json();
+      if (body && graphqlRateLimited(payload)) throw rateLimitError(response.headers, response.status);
+      const result: GitHubResponse<T> = { status: 200, body: payload as T };
       const etag = response.headers.get("etag");
       if (etag) result.etag = etag;
       const next = nextLink(response.headers.get("link"));
@@ -182,9 +196,7 @@ export class GitHubApi {
     const retryAfter = Number(response.headers.get("retry-after"));
     const remaining = response.headers.get("x-ratelimit-remaining");
     if (response.status === 429 || (response.status === 403 && (remaining === "0" || Number.isFinite(retryAfter) && retryAfter > 0))) {
-      const reset = Number(response.headers.get("x-ratelimit-reset"));
-      const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : Number.isFinite(reset) ? Math.max(1, reset - Date.now() / 1000) : 60;
-      throw new GitHubError("rate-limit", `GitHub rate limit reached (${response.status})`, Math.ceil(wait));
+      throw rateLimitError(response.headers, response.status);
     }
     if (response.status === 401) throw new GitHubError("auth", "GitHub rejected the credentials (401)");
     if (response.status === 403) throw new GitHubError("auth", "GitHub denied access (403)");

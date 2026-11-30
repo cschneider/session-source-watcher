@@ -275,6 +275,8 @@ reads match. Evidence never crosses account boundaries because two URLs match.
   records the reduced freshness instead of failing silently.
 - Errors use exponential backoff per collection group. Authentication failures
   stop the group, mark it as needing the user, and do not retry in a loop.
+  GitHub GraphQL rate-limit errors in successful HTTP responses apply provider
+  retry timing while preserving REST evidence and marking review coverage unavailable.
 - Optional push hints (provider webhooks, file system events) trigger an early
   read. A hint is never itself evidence; the read is.
 
@@ -443,6 +445,9 @@ stateDiagram-v2
 Health is separate from lifecycle: an active subscription is `fresh`, `stale`,
 `degraded` (partial coverage), or `blocked` (needs user, for example after an
 authentication failure).
+
+Renewing an expired structured watch schedules collection and emits fresh
+evidence even if the source values have not changed.
 
 Removal creates a tombstone with its actor. An agent cannot re-add a source the
 user removed from that session; it can ask the user, who can re-add it. Periodic
