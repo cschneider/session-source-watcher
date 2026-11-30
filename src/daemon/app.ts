@@ -483,6 +483,7 @@ export class App {
       }
       this.store.run(
         `UPDATE subscriptions SET changes_json = ?, policy_json = ?, reason = COALESCE(?, reason), expires_at = ?,
+           evidence_fingerprint = CASE WHEN state = 'expired' AND delivery = 'structured' THEN NULL ELSE evidence_fingerprint END,
            state = CASE WHEN state = 'expired' THEN 'active' ELSE state END, revision = revision + 1 WHERE id = ?`,
         JSON.stringify(changes),
         JSON.stringify(policy),
@@ -491,6 +492,7 @@ export class App {
         subscription.id,
       );
       this.refreshCadence(group.id);
+      if (subscription.state === "expired" && subscription.delivery === "structured") this.scheduleWake(group.id, this.clock.now());
       this.audit(actor, "watch.update", subscription.id, { changes, policy });
       return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
     });

@@ -163,6 +163,54 @@ describe("GitHub pull-request source", () => {
     assert.equal(result.error?.retryAfterS, 120);
   });
 
+  it("uses the provider reset for a rate limit reported in a successful GraphQL response", async () => {
+    routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "blocked", merged_at: null }) });
+    const reset = Math.floor(Date.now() / 1000) + 600;
+    routes.set("/graphql", {
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) },
+      body: { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] },
+    });
+    const result = await source().read(input({ structured: true, categories: ["state"] }));
+    assert.deepEqual(result.evidence?.state, { coverage: "complete", value: "open" });
+    assert.deepEqual(result.evidence?.reviewDecision, { coverage: "unavailable", reason: "review-decision-rate-limit" });
+    assert.equal(result.error?.kind, "rate-limit");
+    const remaining = reset - Math.floor(Date.now() / 1000);
+    assert.ok(result.error.retryAfterS! >= remaining && result.error.retryAfterS! <= 600);
+  });
+
+  it("delivers unchanged structured evidence after renewing an expired watch", async () => {
+    routes.set("/user", { body: { login: "me" } });
+    routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "blocked", merged_at: null }) });
+    routes.set("/graphql", { body: { data: { repository: { pullRequest: { headRefOid: sha, reviewDecision: "REVIEW_REQUIRED" } } } } });
+    const h = await startHarness(undefined, [source()]);
+    try {
+      const adapter = await FakeAdapter.connect(h.paths, "board", true);
+      const watch = await adapter.request<WatchView>("watch.add", {
+        source: "https://github.com/octo/app/pull/7", delivery: "structured", changes: ["state"],
+        policy: { expiresAt: new Date(h.clock.now() + 1_000).toISOString() },
+      });
+      await h.daemon.collect();
+      assert.equal(requests.filter((path) => path === "/graphql").length, 1);
+      h.clock.advance(1_001);
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      assert.equal(adapter.structured.length, 0);
+
+      const expiresAt = new Date(h.clock.now() + 180_000).toISOString();
+      const renewed = await adapter.request<WatchView>("watch.update", { watch: watch.id, policy: { expiresAt } });
+      assert.equal(renewed.state, "active");
+      await h.daemon.collect();
+      await h.daemon.deliver();
+      assert.equal(adapter.structured.length, 1);
+      const packet = adapter.structured[0]!;
+      assert.equal(packet.events[0]?.watch, watch.id);
+      assert.equal(packet.events[0]?.generation, 2);
+      assert.deepEqual(packet.evidence[0]?.snapshot.reviewDecision, { coverage: "complete", value: "REVIEW_REQUIRED" });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("reconciles an undelivered snapshot after undo and replaces an expired structured watch", async () => {
     routes.set("/user", { body: { login: "me" } });
     routes.set(`${repo}/pulls/7`, { body: pr({ mergeable_state: "blocked", merged_at: null }) });
