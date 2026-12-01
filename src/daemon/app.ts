@@ -19,7 +19,7 @@ import { readableUrl, safeIcon, safeStatus, type IconPart, type SourceStatus } f
 import { accountRef, RESOLVE_DEADLINE_MS, withDeadline, type SourceRegistry } from "./registry.js";
 import type { AccountRef } from "../core/source.js";
 import type { Settings } from "./settings.js";
-import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, PacketRow, SubscriptionRow } from "./rows.js";
+import type { BindingRow, CheckpointRow, EventRow, GroupRow, ItemRow, ObservationRow, PacketRow, SubscriptionRow } from "./rows.js";
 
 export type Actor = { role: "user" } | { role: "agent"; bindingId: string };
 
@@ -678,6 +678,15 @@ export class App {
 
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+    const changes = json<string[]>(subscription.changes_json, []);
+    const latest = changes.length ? this.store.get<Pick<ObservationRow, "observed_at" | "kind" | "category" | "summary_json">>(
+      `SELECT observed_at, kind, category, summary_json FROM observations
+       WHERE group_id = ? AND category IN (${changes.map(() => "?").join(",")})
+         AND kind IN ('created', 'updated', 'removed', 'transition')
+       ORDER BY observed_at DESC, occurred_at DESC, id DESC LIMIT 1`,
+      group.id, ...changes,
+    ) : undefined;
+    const latestSummary = latest ? json<Record<string, string | number>>(latest.summary_json, {}) : undefined;
     const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
     const counts = this.store.get<{ pending: number; deliveryGaps: number }>(
       `SELECT count(*) FILTER (WHERE state IN ('pending', 'queued', 'delivered')) AS pending,
@@ -719,7 +728,7 @@ export class App {
       label: watchLabel(subscription.id),
       source: { type: group.source_type, key: group.source_key, url: group.source_url },
       ...(signIn ? { signIn: { plugin: signIn.plugin, account: group.account, hint: signIn.hint, ...(signIn.message ? { message: signIn.message } : {}) } } : {}),
-      changes: json<string[]>(subscription.changes_json, []),
+      changes,
       delivery: subscription.delivery,
       ...(subscription.delivery === "structured" ? {
         structuredBaseline: subscription.baselined_at === null ? "unverified" : "verified",
@@ -746,6 +755,13 @@ export class App {
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
       checkedAt: iso(lastRead),
+      ...(latest && latestSummary ? { latestUpdate: {
+        observedAt: new Date(latest.observed_at).toISOString(),
+        kind: latest.kind,
+        category: latest.category,
+        summary: latestSummary,
+        url: typeof latestSummary["url"] === "string" && latestSummary["url"] ? latestSummary["url"] : group.source_url,
+      } } : {}),
       ...(subscription.state === "active" && this.usesActivePolling(group.source_type)
         ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now()
             ? { state: "active" as const, activeUntil: new Date(subscription.active_until).toISOString() }

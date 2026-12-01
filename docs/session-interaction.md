@@ -12,6 +12,14 @@ implements it.
 
 The Copilot Watches panel shows the last observed PR commit count when GitHub
 supplies it. It is the total for the PR, not the number of pending changes.
+Each watch also shows its latest observed update, an evidence link (or the source
+link when the update supplies none), and the observation's age, even after delivery.
+The latest update follows the watch's selected categories and remains visible when
+paused or finished. Before a change is observed, the panel says so; the initial
+baseline is not an update. This is observation order, not a claim about the order
+of provider timestamps; updates from the same read use provider timestamps when
+available. The latest observation per source and category is retained beyond
+ordinary delivery-history cleanup so the display does not vanish after a week.
 
 ## Roles
 

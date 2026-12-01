@@ -215,6 +215,14 @@ export interface WatchView {
   expiresAt: string | null;
   until: string[];
   checkedAt: string | null;
+  /** Latest observed change in the watch's selected categories, independent of delivery state. */
+  latestUpdate?: {
+    observedAt: string;
+    kind: string;
+    category: string;
+    summary: Record<string, string | number>;
+    url: string;
+  };
   polling?: { state: "active" | "sleeping"; activeUntil?: string } | undefined;
   /** The collector's schedule; notifications can bring the read forward. */
   nextCheck?: { state: "scheduled"; at: string } | { state: "checking" } | undefined;

@@ -27,6 +27,9 @@ plugins. You can opt out in that message. Links found in fetched content and
 later mentions do not automatically start watches, and user-removed watches stay
 removed.
 
+Each source in the Watches panel shows its latest observed update with a link and
+its age. Delivered updates stay visible; unchanged polls do not replace them.
+
 ## At a glance
 
 ```mermaid

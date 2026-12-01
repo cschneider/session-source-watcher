@@ -23,6 +23,7 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-blocked{color:#9a6700;opacity:1}
 @media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
+.latest{display:flex;gap:.3em;white-space:nowrap}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
 .ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
 @media(hover:none){.ibtn.pause{opacity:.6}}
@@ -193,6 +194,20 @@ function ago(iso) {
   if (s < 86400) return Math.round(s / 3600) + " h ago";
   return Math.round(s / 86400) + " d ago";
 }
+function latestUpdateRow(watch) {
+  const row = el("div", undefined, "meta summary latest");
+  const update = watch.latestUpdate;
+  if (!update) {
+    row.textContent = "No updates observed yet.";
+    return row;
+  }
+  const s = update.summary;
+  const kind = ["removed", "updated"].includes(update.kind) ? update.kind + " " : "";
+  const text = kind + [s.what || update.category, s.detail, s.actor ? "@" + s.actor : "", s.quote].filter(Boolean).join(" · ");
+  row.append(el("span", "Latest:"), link(text, update.url), el("span", "· " + ago(update.observedAt)));
+  row.title = text + " · observed " + update.observedAt;
+  return row;
+}
 function removedRow(r) {
   const row = el("div", undefined, "removed");
   row.append(link(sourceLabel(r.source, r.url), r.url));
@@ -259,6 +274,7 @@ async function load() {
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      head.append(latestUpdateRow(watch));
       if (watch.nextCheck?.state === "checking") {
         head.append(el("div", "Checking…", "meta summary"));
       }

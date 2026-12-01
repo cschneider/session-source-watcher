@@ -29,9 +29,15 @@ export function runRetention(store: Store, now: number): void {
       "DELETE FROM events WHERE packet_id IS NULL AND state IN ('suppressed', 'superseded', 'invalidated', 'acknowledged') AND created_at < ?",
       now - 7 * DAY,
     );
-    // 2. Observations no event references.
+    // Keep the latest update per source/category for the watch list, even after delivery expires.
     store.run(
-      "DELETE FROM observations WHERE observed_at < ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.observation_id = observations.id)",
+      `DELETE FROM observations WHERE observed_at < ?
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.observation_id = observations.id)
+         AND id IS NOT (SELECT latest.id FROM observations latest
+           WHERE latest.group_id = observations.group_id AND latest.category = observations.category
+             AND latest.kind IN ('created', 'updated', 'removed', 'transition')
+             AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = latest.group_id AND s.state <> 'removed')
+           ORDER BY latest.observed_at DESC, latest.occurred_at DESC, latest.id DESC LIMIT 1)`,
       now - 7 * DAY,
     );
     // 3. Expected writes and audit entries.

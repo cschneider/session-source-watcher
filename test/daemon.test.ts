@@ -37,6 +37,82 @@ afterEach(async () => {
 });
 
 describe("daemon", () => {
+  it("keeps the latest source update visible after receipt and unchanged polls", async () => {
+    h.source.items = [h.source.comment("1", "baseline")];
+    const watch = await addWatch();
+    const view = async () => (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal((await view()).latestUpdate, undefined);
+    await cycle();
+    assert.equal((await view()).latestUpdate, undefined, "a baseline is not a new update");
+
+    h.source.items.push(h.source.comment("2", "latest reply"));
+    h.clock.advance(61_000);
+    await cycle();
+    const latest = (await view()).latestUpdate!;
+    assert.equal(latest.url, "https://test.example/c/2");
+    assert.equal(latest.summary.quote, "latest reply");
+    assert.equal(latest.observedAt, new Date(h.clock.now()).toISOString());
+    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "consumed" });
+    assert.equal((await adapter.request<PendingView>("watch.pending")).events.length, 0);
+    assert.deepEqual((await view()).latestUpdate, latest, "receipt does not clear the latest update");
+
+    h.clock.advance(61_000);
+    await cycle();
+    assert.deepEqual((await view()).latestUpdate, latest, "unchanged polls do not alter the update or its time");
+    await adapter.request("watch.pause", { watch: watch.id });
+    assert.deepEqual((await view()).latestUpdate, latest, "paused watches retain their latest update");
+  });
+
+  it("selects the latest update by source and category with evidence and source links", async () => {
+    const watch = await addWatch("test://pr", { changes: ["comments"] });
+    const other = await addWatch("test://other", { changes: ["comments"] });
+    await adapter.request("watch.pause", { watch: other.id });
+    await cycle();
+    h.source.items = [
+      h.source.comment("new", "newest in the read", { occurredAt: h.clock.now() }),
+      h.source.comment("old", "older in the same read", { occurredAt: h.clock.now() - 1_000 }),
+    ];
+    h.clock.advance(61_000);
+    await cycle();
+    const view = async (id: string) => (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches.find((entry) => entry.id === id)!;
+    assert.equal((await view(watch.id)).latestUpdate?.url, "https://test.example/c/new");
+    assert.equal((await view(other.id)).latestUpdate, undefined, "another source's updates do not leak");
+
+    h.source.items.push({
+      key: "state", category: "state", projection: { state: "closed" },
+      summary: { what: "state", detail: "Closed" },
+    });
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal((await view(watch.id)).latestUpdate?.url, "https://test.example/c/new", "an unselected state change does not replace the comment");
+    const updated = await adapter.request<WatchView>("watch.update", { watch: watch.id, changes: ["state"] });
+    assert.equal(updated.latestUpdate?.summary.detail, "Closed");
+    assert.equal(updated.latestUpdate?.url, "https://test.example/pr", "updates without evidence URLs link to the source");
+    await adapter.request("watch.update", { watch: watch.id, changes: [] });
+    assert.equal((await view(watch.id)).latestUpdate, undefined);
+  });
+
+  it("retains the latest update while pruning older delivered history", async () => {
+    const watch = await addWatch();
+    await cycle();
+    for (const id of ["1", "2"]) {
+      h.source.items.push(h.source.comment(id, `reply ${id}`));
+      h.clock.advance(61_000);
+      await cycle();
+      await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "consumed" });
+    }
+    h.clock.advance(8 * 86_400_000);
+    runRetention(h.daemon.store, h.clock.now());
+    assert.equal(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM events")!.n, 0);
+    assert.equal(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM observations")!.n, 1);
+    const listed = await adapter.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(listed.watches[0]!.latestUpdate?.url, "https://test.example/c/2");
+    await adapter.request("watch.remove", { watch: watch.id });
+    h.clock.advance(61_000);
+    runRetention(h.daemon.store, h.clock.now());
+    assert.equal(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM observations")!.n, 0);
+  });
+
   it("rejects a client without the secret", async () => {
     const connection = await new Promise<Connection>((resolve) => {
       const socket = connect(h.paths.socket, () => resolve(new Connection(socket)));
