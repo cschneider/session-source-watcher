@@ -220,7 +220,7 @@ export interface WatchView {
     observedAt: string;
     kind: string;
     category: string;
-    summary: Record<string, string | number>;
+    summary: Partial<Record<"what" | "detail" | "quote" | "actor", string>>;
     url: string;
   };
   polling?: { state: "active" | "sleeping"; activeUntil?: string } | undefined;
