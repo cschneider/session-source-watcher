@@ -23,7 +23,9 @@ interprets changes under its existing permissions.
 
 - A general workflow engine, rule language or autonomous remediation system.
 - Implicit subscriptions: every subscription is a deliberate registration by
-  the agent or the user. Mentioning or reading a resource never subscribes.
+  the agent or the user. The agent registers watchable links directly supplied
+  in the first user message unless the user opts out. Reading a resource or
+  merely mentioning it later never subscribes.
 - A hosted service or a distributed broker.
 - Exactly-once execution across the service and a conversation runtime.
 

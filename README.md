@@ -21,6 +21,12 @@ picks the work back up with its full history and context. The session decides
 what to do, with the same permissions it already has. You can see, change,
 pause and remove every watch at any time.
 
+When your first message contains watchable links, the agent immediately adds
+each linked resource to the session's watch list, including sources from installed
+plugins. You can opt out in that message. Links found in fetched content and
+later mentions do not automatically start watches, and user-removed watches stay
+removed.
+
 ## At a glance
 
 ```mermaid
