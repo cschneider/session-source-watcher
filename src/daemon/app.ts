@@ -735,7 +735,7 @@ export class App {
         const items = new Map(this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'issue' AND removed = 0", group.id)
           .map((item) => [item.item_key, { projection: json<Record<string, unknown>>(item.projection_json, {}), summary: json<Record<string, string | number>>(item.summary_json, {}) }]));
         const refreshed = safeStatus(adapter.status(items));
-        if (refreshed?.state === stored.state) status = { ...stored, icon: refreshed.icon };
+        if (refreshed?.state === stored.state) status = refreshed;
       }
     }
     const signIn = this.accountGap(group.source_type, group.account);

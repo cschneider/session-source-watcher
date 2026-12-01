@@ -79,13 +79,16 @@ const UNITS: readonly ReadUnit[] = [
   { name: "comments", category: "comments", model: "snapshot" },
   { name: "activity", category: "activity", model: "snapshot" },
 ];
-const ISSUE_ICONS: Record<"open" | "closed" | "notPlanned", IconPart[]> = {
+const ISSUE_ICONS: Record<"open" | "closed" | "completed" | "notPlanned", IconPart[]> = {
   open: [
     { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
     { shape: "line", attrs: { x1: 8, y1: 4.5, x2: 8, y2: 8.5 } },
     { shape: "line", attrs: { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 } },
   ],
   closed: [
+    { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+  ],
+  completed: [
     { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
     { shape: "path", attrs: { d: "M5 8l2 2 4-4" } },
   ],
@@ -342,10 +345,14 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
     if (!issue || (issue["state"] !== "open" && issue["state"] !== "closed")) return undefined;
     const closed = issue["state"] === "closed";
     const reason = string(issue["reason"]);
-    return { state: closed ? "closed" : "open", label: closed ? "Closed" : "Open",
-      summary: closed && reason ? `closed (${reason})` : closed ? "closed" : "open",
-      turn: closed ? "none" : "others", tone: closed ? "closed" : "active",
-      icon: closed ? (reason === "not_planned" ? ISSUE_ICONS.notPlanned : ISSUE_ICONS.closed) : ISSUE_ICONS.open };
+    const presentation = !closed ? { label: "Open", tone: "active", icon: ISSUE_ICONS.open } as const
+      : reason === "completed" ? { label: "Done", tone: "done", icon: ISSUE_ICONS.completed } as const
+      : reason === "not_planned" ? { label: "Not planned", tone: "closed", icon: ISSUE_ICONS.notPlanned } as const
+      : { label: "Closed", tone: "closed", icon: ISSUE_ICONS.closed } as const;
+    return { state: closed ? "closed" : "open",
+      ...(!closed ? { summary: "open" } : reason !== "completed" && reason !== "not_planned" && reason
+        ? { summary: `closed (${reason})` } : {}),
+      turn: closed ? "none" : "others", ...presentation };
   }
 
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {

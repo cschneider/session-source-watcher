@@ -42,6 +42,7 @@ package publication is disabled.
 | `npm run typecheck` | Source and tests, without output | Seconds |
 | `npm test` | `test/*.test.ts`: core logic, the GitHub source against a fake HTTP API, the daemon over its real socket with a fake clock, source and adapter (`test/helpers.ts`), source plugins with the sample and a scripted fixture plugin (`test/fixtures/plugins/`), the schema drift check, and the Copilot adapter's tracker and write extraction | Seconds |
 | `npm run test:e2e` | The packaged extension and bundled daemon against a stub SDK and a fake GitHub API (`test/e2e/`) | Seconds |
+| `npm run test:browser` | The real Watches panel with synthetic watch data in headless Chromium; checks controls, links, light/dark styling and narrow layout | Seconds |
 | `npm run test:live` | The packaged extension in real Copilot sessions (`test/live/`, see below) | About 20 minutes and AI credits |
 
 `npm test` compiles into `.test-build/` and runs Node's test runner. To run
@@ -52,12 +53,19 @@ npx tsc -p tsconfig.test.json
 node --disable-warning=ExperimentalWarning --test --test-name-pattern="PacketTracker" ".test-build/test/**/*.test.js"
 ```
 
+Install the browser once with `npx playwright install --only-shell chromium`
+before running `npm run test:browser` locally. No Copilot session or GitHub
+credentials are needed.
+
 The `Build and test` workflow (`.github/workflows/ci.yml`) runs `npm ci`,
 `typecheck`, `test`, `test:e2e` and `build` on macOS, the main platform, and
 on Linux, with Node.js 22.13, the oldest supported version. It runs for every
 pull request and every push to `main` and reports the `Build and test / macOS`
 and `Build and test / Linux` checks on the pull request. Both are required
-before a pull request can merge into `main`. CI needs no secrets and never runs
+before a pull request can merge into `main`. The Linux check also runs the
+Watches panel browser test and links its light and dark screenshots in the run
+summary. Set `WATCHES_SCREENSHOT_DIR` to save those screenshots locally.
+CI needs no secrets and never runs
 `test:live`. Run the same commands locally before pushing, and run
 `npm run test:live` when a change depends on Copilot runtime behavior, such
 as message delivery, hooks or session events.

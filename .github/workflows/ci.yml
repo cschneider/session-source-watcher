@@ -44,3 +44,24 @@ jobs:
         run: npm run test:e2e
       - name: Compile the ssw command line
         run: npm run build
+      - name: Install headless Chromium and system dependencies
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Watches panel browser test
+        if: runner.os == 'Linux'
+        run: node test/e2e/watches-browser.mjs
+        env:
+          WATCHES_SCREENSHOT_DIR: ${{ runner.temp }}/watches-screenshots
+      - name: Upload Watches panel screenshots
+        id: watches-screenshots
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: watches-panel-screenshots
+          path: ${{ runner.temp }}/watches-screenshots/*.png
+          retention-days: 7
+      - name: Link screenshots in the run summary
+        if: ${{ !cancelled() && steps.watches-screenshots.outputs.artifact-url != '' }}
+        env:
+          SCREENSHOTS_URL: ${{ steps.watches-screenshots.outputs.artifact-url }}
+        run: printf '[Download Watches panel screenshots (light and dark)](%s)\n' "$SCREENSHOTS_URL" >> "$GITHUB_STEP_SUMMARY"

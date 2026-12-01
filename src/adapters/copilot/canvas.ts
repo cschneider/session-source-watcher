@@ -22,8 +22,8 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 @media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
 h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-blocked{color:#9a6700;opacity:1}
 @media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
-.label{font-size:12px;font-weight:600;margin-left:4px}.summary{margin:2px 0 0 24px}
-.latest{display:flex;gap:.3em;white-space:nowrap}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{margin:2px 0 0 24px}
+.latest{display:flex;gap:.3em;white-space:nowrap;overflow:hidden}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
 .ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
 @media(hover:none){.ibtn.pause{opacity:.6}}
@@ -157,7 +157,8 @@ function icon(parts, status, type) {
     for (const name of ICON_ATTRS[shape]) if (attrs && attrs[name] !== undefined) node.setAttribute(name, String(attrs[name]));
     svg.append(node);
   }
-  const wrap = el("span", undefined, status ? "tone-" + status.tone : "");
+  const tone = type === "github.issue" && status?.tone === "done" ? "active" : status?.tone;
+  const wrap = el("span", undefined, tone ? "tone-" + tone : "");
   wrap.title = type.replace(".", " ").replace("_", " ") + (status ? " · " + status.label : "");
   wrap.append(svg);
   return wrap;

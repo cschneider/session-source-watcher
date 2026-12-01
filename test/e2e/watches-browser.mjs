@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { CanvasServer } from "../../dist/adapters/copilot/canvas.js";
+import { GitHubIssueSource } from "../../dist/sources/github/issue.js";
+
+const repo = "https://github.com/example/project";
+const head = "b".repeat(40);
+const compare = `${repo}/compare/${"a".repeat(40)}...${head}`;
+const observedAt = new Date().toISOString();
+function watch(id, type, path, extra) {
+  const url = `${repo}/${path}`;
+  return {
+    id, label: id, source: { type, key: new URL(url).host + new URL(url).pathname, url },
+    state: "active", health: "healthy", pending: 0, changes: ["state"], coverage: "complete", origin: "agent",
+    ...extra,
+  };
+}
+const branch = watch("branch", "github.branch", "tree/release/Next", {
+  polling: { state: "sleeping" },
+  status: { label: "Branch present", tone: "active", summary: head },
+  latestUpdate: { kind: "transition", category: "commits", url: compare, observedAt, summary: { what: "branch updated", detail: head } },
+});
+const completed = new GitHubIssueSource().status(new Map([["issue", {
+  projection: { state: "closed", reason: "completed" }, summary: {},
+}]]));
+const watches = [
+  branch,
+  watch("issue", "github.issue", "issues/42", {
+    health: "blocked", deliveryGaps: 1,
+    latestUpdate: { kind: "updated", url: "javascript:void(0)", observedAt, summary: { what: "<b>Literal fixture text</b>" } },
+  }),
+  watch("completed-issue", "github.issue", "issues/43", { state: "completed", status: completed, icon: completed.icon }),
+  watch("pr", "github.pull_request", "pull/17", { state: "completed", status: { label: "Merged", tone: "done" } }),
+];
+const removed = new Map();
+const calls = [];
+let stateReads = 0;
+const server = new CanvasServer({
+  async state() {
+    stateReads++;
+    return {
+      watches,
+      removed: [...removed.values()].map(({ id, source }) => ({ watch: id, source: source.key, url: source.url, removedBy: "user", undoable: true })),
+      pending: { events: [{ watch: "issue", state: "unconfirmed", urgency: "immediate", summary: { what: "Issue reply" } }] },
+    };
+  },
+  async action(action, id) {
+    calls.push([action, id]);
+    if (action === "refresh") return {};
+    if (action === "restore") {
+      assert.ok(removed.has(id));
+      watches.push(removed.get(id));
+      removed.delete(id);
+      return {};
+    }
+    const index = watches.findIndex((entry) => entry.id === id);
+    assert.notEqual(index, -1);
+    const entry = watches[index];
+    if (action === "remove") {
+      watches.splice(index, 1);
+      removed.set(id, entry);
+    } else if (action === "wake") entry.polling.state = "active";
+    else if (action === "pause") entry.state = "paused";
+    else if (action === "resume") entry.state = "active";
+    else assert.fail(`Unexpected action: ${action}`);
+    return {};
+  },
+});
+
+let browser;
+try {
+  const url = await server.start();
+  browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 440, height: 750 }, colorScheme: "light" });
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(url);
+  for (const group of [/^Monitoring blocked/, /^Watching/, /^Done/]) await page.getByRole("heading", { name: group }).waitFor();
+  await page.getByText("Delivery gap", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: /branch updated/ }).getAttribute("href"), compare);
+  await page.getByText("<b>Literal fixture text</b>", { exact: false }).waitFor();
+  assert.equal(await page.locator('a[href^="javascript:"]').count(), 0);
+  const completedRow = page.locator("details.row").filter({ hasText: "issues/43" });
+  await completedRow.getByText("Done", { exact: true }).waitFor();
+  const completedIcon = completedRow.locator('[title="github issue · Done"] svg');
+  assert.equal(await completedIcon.locator("path").getAttribute("d"), "M5 8l2 2 4-4");
+  assert.equal(await completedIcon.evaluate((svg) => getComputedStyle(svg).stroke), "rgb(26, 127, 55)");
+
+  const branchRow = page.locator("details.row").filter({ hasText: "release/Next" });
+  const undo = page.getByRole("status").getByRole("button", { name: "Undo", exact: true });
+  const wake = branchRow.getByRole("button", { name: "Wake for faster checks" });
+  await wake.click();
+  await wake.waitFor({ state: "detached" });
+  await branchRow.getByRole("button", { name: "Pause watching" }).click();
+  await branchRow.getByRole("button", { name: "Resume watching" }).click();
+  await branchRow.getByRole("button", { name: "Pause watching" }).waitFor();
+  await branchRow.getByRole("button", { name: "Remove this watch" }).click();
+  await branchRow.waitFor({ state: "detached" });
+  await undo.click();
+  await branchRow.waitFor();
+  await page.getByRole("button", { name: "Remove all" }).click();
+  await page.getByRole("heading", { name: /^Done/ }).waitFor({ state: "detached" });
+  await undo.click();
+  await page.getByRole("heading", { name: /^Done/ }).waitFor();
+  const readsBefore = stateReads;
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state" && response.ok());
+  await page.getByRole("button", { name: "Read all watches now" }).click();
+  await refreshed;
+  assert.ok(stateReads > readsBefore);
+  assert.deepEqual(calls, [
+    ["wake", "branch"], ["pause", "branch"], ["resume", "branch"], ["remove", "branch"], ["restore", "branch"],
+    ["remove", "completed-issue"], ["remove", "pr"], ["restore", "completed-issue"], ["restore", "pr"], ["refresh", ""],
+  ]);
+  assert.deepEqual(errors, []);
+
+  const screenshotDir = process.env.WATCHES_SCREENSHOT_DIR;
+  if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  for (const [width, scheme, background] of [[440, "light", "rgb(255, 255, 255)"], [320, "dark", "rgb(13, 17, 23)"]]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width, height: 750 });
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `${scheme}-${width}px.png`), fullPage: true });
+    const layout = await page.evaluate(() => ({
+      width: document.documentElement.scrollWidth,
+      background: getComputedStyle(document.body).backgroundColor,
+    }));
+    assert.equal(layout.background, background);
+    assert.equal(layout.width, width, `${width}px panel must not scroll horizontally`);
+  }
+  console.log("Watches panel browser test passed.");
+} finally {
+  await browser?.close();
+  server.stop();
+}
