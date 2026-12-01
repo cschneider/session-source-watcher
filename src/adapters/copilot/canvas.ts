@@ -194,11 +194,11 @@ function ago(iso) {
   if (s < 86400) return Math.round(s / 3600) + " h ago";
   return Math.round(s / 86400) + " d ago";
 }
-function latestUpdateRow(watch) {
+function latestUpdateRow(watch, mayBeOmitted) {
   const row = el("div", undefined, "meta summary latest");
   const update = watch.latestUpdate;
   if (!update) {
-    row.textContent = "No updates observed yet.";
+    row.textContent = mayBeOmitted ? "No update shown." : "No updates observed yet.";
     return row;
   }
   const s = update.summary;
@@ -244,6 +244,7 @@ async function load() {
     document.getElementById("error").textContent = "";
     const w = document.getElementById("watches"); w.replaceChildren();
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
+    if (data.latestUpdatesOmitted) w.append(el("div", "Some latest updates are omitted because this watch list is large.", "meta"));
     const byWatch = new Map();
     for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
     const groups = { blocked: [], watching: [], done: [] };
@@ -274,7 +275,7 @@ async function load() {
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
-      head.append(latestUpdateRow(watch));
+      head.append(latestUpdateRow(watch, data.latestUpdatesOmitted));
       if (watch.nextCheck?.state === "checking") {
         head.append(el("div", "Checking…", "meta summary"));
       }

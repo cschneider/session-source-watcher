@@ -184,7 +184,7 @@ try {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /function link\(text, href\)/, "the page links sources");
-  const latestSource = html.match(/function latestUpdateRow\(watch\) \{[\s\S]*?\n\}/)?.[0];
+  const latestSource = html.match(/function latestUpdateRow\(watch, mayBeOmitted\) \{[\s\S]*?\n\}/)?.[0];
   const linkSource = html.match(/function link\(text, href\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(latestSource, "the page renders the latest update");
   const renderLatest = runInNewContext(`(function () {
@@ -212,7 +212,7 @@ try {
   assert.equal(renderLatest({}).textContent, "No updates observed yet.", "an unread or baseline-only watch has an explicit empty state");
   assert.equal(renderLatest({ latestUpdate: { ...latestFixture, url: "javascript:alert(1)" } }).children[1].tag, "span", "unsafe evidence links stay inert");
   assert.match(renderLatest({ latestUpdate: { ...latestFixture, kind: "removed" } }).children[1].textContent, /^removed comment/);
-  assert.match(html, /head\.append\(latestUpdateRow\(watch\)\)/, "the update is visible in the collapsed watch header");
+  assert.match(html, /head\.append\(latestUpdateRow\(watch, data\.latestUpdatesOmitted\)\)/, "the update is visible in the collapsed watch header");
   const labelSource = html.match(/function sourceLabel\(key, url, type\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(labelSource, "the page formats source labels");
   const sourceLabel = runInNewContext(`(${labelSource})`, { URL });

@@ -82,6 +82,7 @@ describe("daemon", () => {
       key: "state", category: "state", projection: { state: "closed" },
       summary: { what: "state", detail: "Closed" },
     });
+
     h.clock.advance(61_000);
     await cycle();
     assert.equal((await view(watch.id)).latestUpdate?.url, "https://test.example/c/new", "an unselected state change does not replace the comment");
@@ -90,6 +91,21 @@ describe("daemon", () => {
     assert.equal(updated.latestUpdate?.url, "https://test.example/pr", "updates without evidence URLs link to the source");
     await adapter.request("watch.update", { watch: watch.id, changes: [] });
     assert.equal((await view(watch.id)).latestUpdate, undefined);
+  });
+
+  it("returns a bounded linked preview of a delivered long comment", async () => {
+    await addWatch();
+    await cycle();
+    const url = "https://test.example/c/1";
+    h.source.items.push(h.source.comment("1", "body", {
+      summary: { what: "comment", quote: "a".repeat(238) + "\u{1F642}".repeat(1000), url, extra: "unused" },
+    }));
+    h.clock.advance(61_000);
+    await cycle();
+    await adapter.request("packet.progress", { packet: adapter.last().packet, epoch: adapter.epoch, status: "consumed" });
+    const { watches } = await adapter.request<{ watches: WatchView[] }>("watch.list");
+    assert.deepEqual(watches[0]?.latestUpdate?.summary, { what: "comment", quote: "a".repeat(238) + "…" });
+    assert.equal(watches[0]?.latestUpdate?.url, url, "the evidence link is not truncated with the excerpt");
   });
 
   it("retains the latest update while pruning older delivered history", async () => {

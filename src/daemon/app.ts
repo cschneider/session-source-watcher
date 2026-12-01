@@ -3,7 +3,7 @@ import type { Clock } from "../core/clock.js";
 import { shortId, ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
 import type { ItemWrite } from "../core/diff.js";
-import { ERR, RemoteError } from "../protocol/connection.js";
+import { ERR, MAX_FRAME_BYTES, RemoteError } from "../protocol/connection.js";
 import type {
   AckParams,
   BindParams,
@@ -29,6 +29,25 @@ export const AGENT_MAX_EXPIRY_MS = 30 * 24 * 3_600_000;
 /** How long a removal can be undone. */
 export const RESTORE_WINDOW_MS = 60_000;
 const REFRESH_INTERVAL_MS = 10_000;
+const UPDATE_FIELDS = { what: 80, detail: 160, quote: 240, actor: 80 } as const;
+const MAX_UPDATE_URL_LENGTH = 2_000;
+
+function updatePreview(summary: Record<string, string | number>): NonNullable<WatchView["latestUpdate"]>["summary"] {
+  const preview: NonNullable<WatchView["latestUpdate"]>["summary"] = {};
+  for (const key of ["what", "detail", "quote", "actor"] as const) {
+    const value = summary[key];
+    if (typeof value !== "string" || !value) continue;
+    const limit = UPDATE_FIELDS[key];
+    preview[key] = value.length <= limit ? value : value.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+  }
+  return preview;
+}
+
+function updateUrl(value: string | number | undefined, source: string): string {
+  if (typeof value !== "string" || value.length > MAX_UPDATE_URL_LENGTH) return source;
+  const url = URL.parse(value);
+  return url && (url.protocol === "https:" || url.protocol === "http:") ? value : source;
+}
 
 export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
@@ -759,8 +778,8 @@ export class App {
         observedAt: new Date(latest.observed_at).toISOString(),
         kind: latest.kind,
         category: latest.category,
-        summary: latestSummary,
-        url: typeof latestSummary["url"] === "string" && latestSummary["url"] ? latestSummary["url"] : group.source_url,
+        summary: updatePreview(latestSummary),
+        url: updateUrl(latestSummary["url"], group.source_url),
       } } : {}),
       ...(subscription.state === "active" && this.usesActivePolling(group.source_type)
         ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now()
@@ -786,7 +805,7 @@ export class App {
   list(
     actor: Actor,
     session?: string,
-  ): { watches: WatchView[]; removed: Array<{ source: string; url: string; removedBy: string; removedAt: string | null; watch?: string; undoable: boolean }> } {
+  ): { watches: WatchView[]; removed: Array<{ source: string; url: string; removedBy: string; removedAt: string | null; watch?: string; undoable: boolean }>; latestUpdatesOmitted?: number } {
     const binding = this.resolveBinding(actor, session);
     const actorName = actor.role === "user" ? "user" : `agent:${actor.bindingId}`;
     const watches = this.store
@@ -810,7 +829,20 @@ export class App {
         // Only the kind of actor asking may undo its own removal.
         undoable: !!row.watch && row.removed_at >= this.clock.now() - RESTORE_WINDOW_MS && row.removal_actor === actorName,
       }));
-    return { watches, removed };
+    const result = { watches, removed };
+    // Reserve room for the JSON-RPC envelope. If previews would overflow the frame, keep the watches.
+    const budget = MAX_FRAME_BYTES - 1024;
+    let remaining = budget - Buffer.byteLength(JSON.stringify(result));
+    if (remaining >= 0) return result;
+    let latestUpdatesOmitted = 0;
+    for (let i = watches.length - 1; i >= 0 && remaining < 0; i--) {
+      const watch = watches[i]!;
+      if (!watch.latestUpdate) continue;
+      remaining += Buffer.byteLength(`,"latestUpdate":${JSON.stringify(watch.latestUpdate)}`);
+      delete watch.latestUpdate;
+      latestUpdatesOmitted++;
+    }
+    return latestUpdatesOmitted ? { ...result, latestUpdatesOmitted } : result;
   }
 
   pending(actor: Actor, session?: string): PendingView {
