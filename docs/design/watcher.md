@@ -43,7 +43,7 @@ src/
 ├── store/             SQLite schema, migrations and transactions
 ├── protocol/          paths, handshake, JSON-RPC connection, method schemas, client
 ├── daemon/            application layer, collector, delivery, IPC server, retention
-├── sources/github/    GitHub API client, pull-request and issue sources
+├── sources/github/    GitHub API client, pull-request, issue and branch sources
 ├── plugin/            source plugin protocol, installation, process host, adapter, conformance
 ├── cli/               `ssw` command, including `ssw plugin`
 └── adapters/copilot/  Copilot extension: tools, tracker, write extraction, canvas

@@ -193,7 +193,7 @@ async function doctor(): Promise<void> {
     const required = host !== "github.com" || !!login;
     if (ok) check("GitHub CLI credentials", true, `gh auth token works for ${who}`);
     else if (required) healthy &&= check("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host}"`);
-    else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests and issues)`);
+    else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests, issues and branches)`);
   }
   healthy &&= await pluginDoctor(check);
   if (status) {

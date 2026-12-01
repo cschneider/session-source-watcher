@@ -1,6 +1,6 @@
 # Session interaction
 
-**Status:** Implemented for GitHub pull requests, GitHub issues, sources of
+**Status:** Implemented for GitHub pull requests, issues and branches, sources of
 installed [plugins](plugin-api.md) and GitHub Copilot. Delivery tiers other
 than the message tier are designed but not yet built for chat. Structured
 delivery is negotiated independently of the chat tier; see the
@@ -60,8 +60,9 @@ automatically.
 
 Watches clean up after themselves:
 
-- Each source type has a default completion condition (`until`), so a merged
+- A source can have a default completion condition (`until`), so a merged
   pull request or a finished build ends its watch without a model turn.
+  Branch watches have no terminal state.
 - Agent-created watches always have an expiry.
 - The agent removes watches it no longer needs, for example when the user
   abandons a change.

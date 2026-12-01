@@ -6,14 +6,14 @@
 //
 //   npm install --no-save @github/copilot-sdk
 //   npm run test:live            # all scenarios
-//   npm run test:live -- idle    # selected scenarios, in order
+//   npm run test:live -- branch  # selected scenarios, in order
 //
 // COPILOT_CLI_PATH selects the CLI binary (default: `copilot` on PATH).
 // SSW_LIVE_KEEP=1 keeps the scratch directory for inspection.
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,8 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const built = join(root, "dist/copilot-plugin/com.github.copilot/extensions/session-source-watcher");
 const PR = "https://github.com/octo/app/pull/7";
-const ALL = ["idle", "ownChanges", "autopilot", "restart"];
+const BRANCH = "https://github.com/octo/app/tree/release/Next";
+const ALL = ["idle", "ownChanges", "autopilot", "restart", "branch"];
 const selected = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 
 let sdk;
@@ -44,14 +45,17 @@ const project = join(dir, "project");
 const extDir = join(project, ".github/extensions/session-source-watcher");
 const bin = join(dir, "bin");
 const state = join(dir, "state");
+const copilotHome = join(dir, "copilot-home");
 const traceFile = join(dir, "trace.jsonl");
 mkdirSync(extDir, { recursive: true });
 mkdirSync(bin);
+mkdirSync(copilotHome, { mode: 0o700 });
 for (const file of ["extension.mjs", "ssw.mjs"]) copyFileSync(join(built, file), join(extDir, file));
 execFileSync("git", ["init", "-q"], { cwd: project });
 
 // --- Fake GitHub API -----------------------------------------------------
 const sha = "a".repeat(40);
+let branchHead = sha;
 const pr = { updatedAt: Date.parse("2027-01-04T09:00:00Z"), reviews: [], comments: [] };
 let nextId = 1000;
 const user = (login) => ({ login, type: "User" });
@@ -86,6 +90,10 @@ const github = createServer((req, res) => {
   }
   const path = url.pathname;
   if (path === "/user") return send({ login: "live-user" });
+  if (path === "/repos/octo/app/git/matching-refs/heads/release/Next") {
+    return send([{ ref: "refs/heads/release/Next", object: { type: "commit", sha: branchHead } }]);
+  }
+  if (/^\/repos\/octo\/app\/compare\/[abc]{40}\.\.\.[abc]{40}$/.test(path)) return send({ status: "ahead" });
   if (path === "/repos/octo/app/pulls/7") {
     return send({ state: "open", merged: false, draft: false, title: "Fix parsing", updated_at: iso(pr.updatedAt), html_url: PR, head: { sha, ref: "fix" }, base: { ref: "main" } });
   }
@@ -113,12 +121,15 @@ chmodSync(join(bin, "gh"), 0o755);
 
 Object.assign(process.env, {
   PATH: `${bin}:${process.env.PATH}`,
+  COPILOT_HOME: copilotHome,
   SSW_STATE_DIR: state,
   SSW_GITHUB_TOKEN: "live-token",
   SSW_GITHUB_API_BASE: apiBase,
   SSW_DEBUG_LOG: traceFile,
   SSW_DAEMON_COMMAND: JSON.stringify([process.execPath, "--disable-warning=ExperimentalWarning", join(extDir, "ssw.mjs"), "daemon"]),
 });
+const extensionEnv = { ...process.env };
+for (const name of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) delete extensionEnv[name];
 
 // --- Copilot session -----------------------------------------------------
 const cliPath = process.env.COPILOT_CLI_PATH ?? execFileSync("which", ["copilot"], { encoding: "utf8" }).trim();
@@ -141,7 +152,7 @@ async function startClient() {
         launch: {
           executable: "/bin/sh",
           args: ["-c", `exec "$1" "$2" "$3" 2>>"${join(dir, "extension.stderr")}"`, "sh", process.execPath, join(root, "test/live/launcher.mjs"), request.modulePath],
-          env: { ...process.env },
+          env: extensionEnv,
         },
       }),
     },
@@ -180,8 +191,7 @@ function query(sql, ...params) {
 }
 const packetsSince = (ms) => query("SELECT * FROM packets WHERE created_at > ? ORDER BY created_at", ms);
 function sessionEvents() {
-  const home = process.env.COPILOT_HOME ?? join(homedir(), ".copilot");
-  const file = join(home, "session-state", session.sessionId, "events.jsonl");
+  const file = join(copilotHome, "session-state", session.sessionId, "events.jsonl");
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
@@ -213,6 +223,7 @@ async function setup() {
   session = await client.createSession(sessionConfig);
   observe();
   await ready();
+  if (selected.every((name) => name === "branch")) return;
   await turn(`Watch ${PR} with watch_add (reason "live verification", policy cadenceS 30). Reply only "ok".`);
   await waitFor("baseline", () => query("SELECT 1 FROM checkpoints WHERE unit = 'comments.issue' AND complete_through IS NOT NULL")[0], 120_000);
 }
@@ -292,6 +303,51 @@ const scenarios = {
     const next = await closedPacket(after, 3 * 60_000);
     const seen = deliveries(next.id);
     record("clientTurnId after a restart", seen.length === 1, `clientTurnId matches=${seen[0]?.data?.clientTurnId === next.id}, close=${next.close_reason}`);
+  },
+
+  async branch() {
+    const watch = () => query(
+      `SELECT s.id FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
+       JOIN checkpoints c ON c.group_id = g.id AND c.unit = 'head'
+       JOIN items i ON i.group_id = g.id AND i.item_key = 'branch'
+       WHERE s.state = 'active' AND g.source_type = 'github.branch' AND c.complete_through IS NOT NULL AND i.version = ?`,
+      branchHead,
+    )[0];
+    const branchEvents = (watchId) => query("SELECT * FROM events WHERE subscription_id = ? ORDER BY created_at", watchId);
+    await turn(`Use watch_add to watch ${BRANCH} (reason "isolated smoke test"). Do not use any other tool or visit the URL. Reply only "ok".`);
+    const baseline = await waitFor("branch baseline", watch, 120_000);
+    record("silent branch baseline", branchEvents(baseline.id).length === 0, `SHA=${branchHead}`);
+
+    async function moveHead(next, expectedEvents) {
+      const before = branchHead;
+      branchHead = next;
+      const packet = await waitFor("confirmed branch notification", () => {
+        const events = branchEvents(baseline.id);
+        const event = events.at(-1);
+        if (!event?.packet_id || events.length !== expectedEvents) return undefined;
+        return query("SELECT * FROM packets WHERE id = ? AND state = 'closed'", event.packet_id)[0];
+      }, 120_000);
+      const delivered = deliveries(packet.id);
+      const compare = `https://github.com/octo/app/compare/${before}...${next}`;
+      const text = delivered[0]?.data?.transformedContent ?? delivered[0]?.data?.content;
+      record("branch notification delivered exactly once",
+        packet.close_reason === "delivered" && delivered.length === 1 && typeof text === "string" &&
+        text.includes(`${before} -> ${next}`) && text.includes(compare),
+        `SHA=${before} -> ${next}, packet=${packet.id}, deliveries=${delivered.length}, close=${packet.close_reason}`);
+      return packet.id;
+    }
+
+    const deliveredBefore = await moveHead("b".repeat(40), 1);
+    const sessionId = session.sessionId;
+    await client.forceStop();
+    await startClient();
+    session = await client.resumeSession(sessionId, sessionConfig);
+    observe();
+    await ready();
+    record("same active branch watch after reconnect", watch()?.id === baseline.id, `watch=${baseline.id}, SHA=${branchHead}`);
+    await moveHead("c".repeat(40), 2);
+    record("reconnect did not replay the first notification", deliveries(deliveredBefore).length === 1,
+      `packet=${deliveredBefore}, deliveries=${deliveries(deliveredBefore).length}`);
   },
 };
 
