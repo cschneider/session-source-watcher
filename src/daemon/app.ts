@@ -706,6 +706,15 @@ export class App {
       group.id, ...changes,
     ) : undefined;
     const latestSummary = latest ? json<Record<string, string | number>>(latest.summary_json, {}) : undefined;
+    const threadRoot = this.sources.has(group.source_type) && this.sources.get(group.source_type).evidenceKind?.kind === "thread"
+      ? this.store.get<Pick<ItemRow, "summary_json">>(
+        `SELECT summary_json FROM items WHERE group_id = ? AND removed = 0
+         AND json_extract(summary_json, '$.url') = ?
+         AND json_type(summary_json, '$.quote') = 'text' AND json_extract(summary_json, '$.quote') <> ''
+         ORDER BY item_key LIMIT 1`,
+        group.id, group.source_url,
+      ) : undefined;
+    const rootPreview = threadRoot ? updatePreview(json<Record<string, string | number>>(threadRoot.summary_json, {})) : undefined;
     const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
     const counts = this.store.get<{ pending: number; deliveryGaps: number }>(
       `SELECT count(*) FILTER (WHERE state IN ('pending', 'queued', 'delivered')) AS pending,
@@ -774,6 +783,10 @@ export class App {
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
       checkedAt: iso(lastRead),
+      ...(rootPreview?.quote ? { threadContext: {
+        quote: rootPreview.quote,
+        ...(rootPreview.actor ? { actor: rootPreview.actor } : {}),
+      } } : {}),
       ...(latest && latestSummary ? { latestUpdate: {
         observedAt: new Date(latest.observed_at).toISOString(),
         kind: latest.kind,
@@ -805,7 +818,7 @@ export class App {
   list(
     actor: Actor,
     session?: string,
-  ): { watches: WatchView[]; removed: Array<{ source: string; url: string; removedBy: string; removedAt: string | null; watch?: string; undoable: boolean }>; latestUpdatesOmitted?: number } {
+  ): { watches: WatchView[]; removed: Array<{ source: string; url: string; removedBy: string; removedAt: string | null; watch?: string; undoable: boolean }>; latestUpdatesOmitted?: number; threadContextsOmitted?: number } {
     const binding = this.resolveBinding(actor, session);
     const actorName = actor.role === "user" ? "user" : `agent:${actor.bindingId}`;
     const watches = this.store
@@ -835,14 +848,21 @@ export class App {
     let remaining = budget - Buffer.byteLength(JSON.stringify(result));
     if (remaining >= 0) return result;
     let latestUpdatesOmitted = 0;
+    let threadContextsOmitted = 0;
     for (let i = watches.length - 1; i >= 0 && remaining < 0; i--) {
       const watch = watches[i]!;
-      if (!watch.latestUpdate) continue;
-      remaining += Buffer.byteLength(`,"latestUpdate":${JSON.stringify(watch.latestUpdate)}`);
-      delete watch.latestUpdate;
-      latestUpdatesOmitted++;
+      if (watch.latestUpdate) {
+        remaining += Buffer.byteLength(`,"latestUpdate":${JSON.stringify(watch.latestUpdate)}`);
+        delete watch.latestUpdate;
+        latestUpdatesOmitted++;
+      }
+      if (remaining < 0 && watch.threadContext) {
+        remaining += Buffer.byteLength(`,"threadContext":${JSON.stringify(watch.threadContext)}`);
+        delete watch.threadContext;
+        threadContextsOmitted++;
+      }
     }
-    return latestUpdatesOmitted ? { ...result, latestUpdatesOmitted } : result;
+    return { ...result, ...(latestUpdatesOmitted ? { latestUpdatesOmitted } : {}), ...(threadContextsOmitted ? { threadContextsOmitted } : {}) };
   }
 
   pending(actor: Actor, session?: string): PendingView {

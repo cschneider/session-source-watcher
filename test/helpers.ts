@@ -30,6 +30,7 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
   /** Status for tests; undefined disables the status feature. */
   statusOf: ((items: ReadonlyMap<string, StatusItem>) => SourceStatus | undefined) | undefined;
   partial = false;
+  evidenceKind?: { kind: string; kindVersion: number };
 
   get status() {
     return this.statusOf;
