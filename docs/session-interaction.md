@@ -30,6 +30,8 @@ stored message whose permalink matches the canonical source URL, so it is
 available after the baseline read and stays separate from the latest reply.
 It follows observed edits and disappears when the opening message is confirmed
 removed. A missing opening message is not replaced with a reply.
+The opening-message preview and any provider-supplied conversation name in the
+status summary are visible without expanding the watch row.
 
 ## Roles
 

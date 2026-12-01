@@ -30,10 +30,18 @@ const watches = [
   branch,
   {
     ...watch("thread", "chat-thread", "unused", {
+      status: { label: "Thread", tone: "active", summary: "#sample-channel" },
       threadContext: { actor: "Reader", quote: "<b>Opening question</b> " + "context ".repeat(30) },
       latestUpdate: { kind: "created", category: "messages", url: "https://chat.example/thread/42/reply/7", observedAt, summary: { what: "Message", quote: "Newest answer" } },
     }),
     source: { type: "chat-thread", key: "thread:42", url: "https://chat.example/thread/42" },
+  },
+  {
+    ...watch("dm", "chat-thread", "unused", {
+      status: { label: "Thread", tone: "active", summary: "DM with Sample Reader" },
+      threadContext: { actor: "Me", quote: "A private question about the project" },
+    }),
+    source: { type: "chat-thread", key: "thread:43", url: "https://chat.example/thread/43" },
   },
   watch("issue", "github.issue", "issues/42", {
     health: "blocked", deliveryGaps: 1,
@@ -95,6 +103,10 @@ try {
   assert.equal(await threadRow.getAttribute("open"), null, "thread context is visible without expanding");
   const context = threadRow.locator(".thread-context");
   await context.waitFor();
+  await threadRow.locator("summary").getByText("#sample-channel", { exact: true }).waitFor();
+  const dmRow = page.locator("details.row").filter({ hasText: "chat.example/thread/43" });
+  assert.equal(await dmRow.getAttribute("open"), null);
+  await dmRow.locator("summary").getByText("DM with Sample Reader", { exact: true }).waitFor();
   assert.equal(await context.getByRole("link").getAttribute("href"), "https://chat.example/thread/42");
   assert.match(await context.textContent(), /@Reader.*<b>Opening question<\/b>/);
   assert.equal(await context.locator("b").count(), 0, "source markup remains literal text");
@@ -144,6 +156,10 @@ try {
     }));
     assert.equal(layout.background, background);
     assert.equal(layout.width, width, `${width}px panel must not scroll horizontally`);
+    assert.equal(await threadRow.getAttribute("open"), null);
+    await threadRow.locator("summary").getByText("#sample-channel", { exact: true }).waitFor();
+    assert.equal(await dmRow.getAttribute("open"), null);
+    await dmRow.locator("summary").getByText("DM with Sample Reader", { exact: true }).waitFor();
     const contextHeight = await context.evaluate((node) => node.getBoundingClientRect().height);
     assert.ok(contextHeight <= 36, "the opening message stays within two lines");
   }
