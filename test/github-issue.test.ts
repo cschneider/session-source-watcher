@@ -79,13 +79,16 @@ describe("GitHub issue source", () => {
     const adapter = source();
     const open = await adapter.read(input());
     const openStatus = adapter.status(new Map([["issue", items(open, "state")[0]!]]));
-    routes.set(root, () => ({ body: issue({ state: "closed" }) }));
+    routes.set(root, () => ({ body: issue({ state: "closed", state_reason: "completed" }) }));
     const closed = await adapter.read(input());
     const closedStatus = adapter.status(new Map([["issue", items(closed, "state")[0]!]]));
     routes.set(root, () => ({ body: issue({ state: "closed", state_reason: "not_planned" }) }));
     const notPlanned = await adapter.read(input());
     const notPlannedStatus = adapter.status(new Map([["issue", items(notPlanned, "state")[0]!]]));
     assert.deepEqual(openStatus?.icon, adapter.icon);
+    assert.equal(closedStatus?.label, "Done");
+    assert.equal(closedStatus?.tone, "done");
+    assert.equal(notPlannedStatus?.label, "Not planned");
     assert.notDeepEqual(openStatus?.icon, closedStatus?.icon);
     assert.notDeepEqual(notPlannedStatus?.icon, closedStatus?.icon);
   });
@@ -131,7 +134,7 @@ describe("GitHub issue source", () => {
     assert.equal(summaries.get("issue:assignees")?.["detail"], "@helper");
     assert.equal(summaries.get("issue:milestone")?.["detail"], "Later");
     assert.equal(diff.observations.find((observation) => observation.itemKey === "issue:labels")?.previous?.["detail"], "none");
-    assert.equal(adapter.status(new Map([["issue", item]]))?.label, "Closed");
+    assert.equal(adapter.status(new Map([["issue", item]]))?.label, "Not planned");
   });
 
   it("detects long body edits after the displayed prefix", async () => {
@@ -513,6 +516,9 @@ describe("GitHub issue source", () => {
       const saved = active.daemon.store.get<{ status_json: string }>("SELECT status_json FROM collection_groups WHERE source_type = 'github.issue'")!;
       const oldStatus = JSON.parse(saved.status_json);
       oldStatus.icon = [{ shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } }];
+      oldStatus.label = "Closed";
+      oldStatus.tone = "closed";
+      oldStatus.summary = "closed (completed)";
       active.daemon.store.run("UPDATE collection_groups SET status_json = ? WHERE source_type = 'github.issue'", JSON.stringify(oldStatus));
       const originalStatus = issueSource.status.bind(issueSource);
       const viewedKeys: string[][] = [];
@@ -522,6 +528,9 @@ describe("GitHub issue source", () => {
       };
       const afterUpgrade = await client.request<{ watches: WatchView[] }>("watch.list");
       assert.notDeepEqual(afterUpgrade.watches[0]?.icon, oldStatus.icon, "completed issues use their current state icon without polling");
+      assert.equal(afterUpgrade.watches[0]?.status?.label, "Done");
+      assert.equal(afterUpgrade.watches[0]?.status?.tone, "done");
+      assert.equal(afterUpgrade.watches[0]?.status?.summary, undefined);
       assert.equal(afterUpgrade.watches[0]?.status?.state, oldStatus.state);
       assert.deepEqual(viewedKeys, [["issue"]], "refreshing the icon does not load issue history");
       assert.equal(checkpoint()?.coverage, "complete");
