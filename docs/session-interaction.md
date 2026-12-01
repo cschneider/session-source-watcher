@@ -24,6 +24,13 @@ The panel shows a short preview, not the full source body. If the watch list
 approaches the transport size limit, it keeps the watches visible and reports
 that some previews were omitted.
 
+Thread watches also show a two-line preview of the opening message, with its
+author when available and a link to the thread. This context comes from the
+stored message whose permalink matches the canonical source URL, so it is
+available after the baseline read and stays separate from the latest reply.
+It follows observed edits and disappears when the opening message is confirmed
+removed. A missing opening message is not replaced with a reply.
+
 ## Roles
 
 | Actor | Can do | Cannot do |

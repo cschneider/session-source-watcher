@@ -28,6 +28,13 @@ const completed = new GitHubIssueSource().status(new Map([["issue", {
 }]]));
 const watches = [
   branch,
+  {
+    ...watch("thread", "chat-thread", "unused", {
+      threadContext: { actor: "Reader", quote: "<b>Opening question</b> " + "context ".repeat(30) },
+      latestUpdate: { kind: "created", category: "messages", url: "https://chat.example/thread/42/reply/7", observedAt, summary: { what: "Message", quote: "Newest answer" } },
+    }),
+    source: { type: "chat-thread", key: "thread:42", url: "https://chat.example/thread/42" },
+  },
   watch("issue", "github.issue", "issues/42", {
     health: "blocked", deliveryGaps: 1,
     latestUpdate: { kind: "updated", url: "javascript:void(0)", observedAt, summary: { what: "<b>Literal fixture text</b>" } },
@@ -84,6 +91,14 @@ try {
   assert.equal(await page.getByRole("link", { name: /branch updated/ }).getAttribute("href"), compare);
   await page.getByText("<b>Literal fixture text</b>", { exact: false }).waitFor();
   assert.equal(await page.locator('a[href^="javascript:"]').count(), 0);
+  const threadRow = page.locator("details.row").filter({ hasText: "chat.example/thread/42" });
+  assert.equal(await threadRow.getAttribute("open"), null, "thread context is visible without expanding");
+  const context = threadRow.locator(".thread-context");
+  await context.waitFor();
+  assert.equal(await context.getByRole("link").getAttribute("href"), "https://chat.example/thread/42");
+  assert.match(await context.textContent(), /@Reader.*<b>Opening question<\/b>/);
+  assert.equal(await context.locator("b").count(), 0, "source markup remains literal text");
+  assert.equal(await threadRow.getByRole("link", { name: /Newest answer/ }).getAttribute("href"), "https://chat.example/thread/42/reply/7");
   const completedRow = page.locator("details.row").filter({ hasText: "issues/43" });
   await completedRow.getByText("Done", { exact: true }).waitFor();
   const completedIcon = completedRow.locator('[title="github issue · Done"] svg');
@@ -129,6 +144,8 @@ try {
     }));
     assert.equal(layout.background, background);
     assert.equal(layout.width, width, `${width}px panel must not scroll horizontally`);
+    const contextHeight = await context.evaluate((node) => node.getBoundingClientRect().height);
+    assert.ok(contextHeight <= 36, "the opening message stays within two lines");
   }
   console.log("Watches panel browser test passed.");
 } finally {

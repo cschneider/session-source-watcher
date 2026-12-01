@@ -215,6 +215,8 @@ export interface WatchView {
   expiresAt: string | null;
   until: string[];
   checkedAt: string | null;
+  /** Opening message of a thread, identified by its canonical source URL, not its latest reply. */
+  threadContext?: { quote: string; actor?: string };
   /** Latest observed change in the watch's selected categories, independent of delivery state. */
   latestUpdate?: {
     observedAt: string;

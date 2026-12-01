@@ -24,6 +24,7 @@ h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8
 @media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
 .label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{margin:2px 0 0 24px}
 .latest{display:flex;gap:.3em;white-space:nowrap;overflow:hidden}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.thread-context{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
 .ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
 @media(hover:none){.ibtn.pause{opacity:.6}}
@@ -246,6 +247,7 @@ async function load() {
     const w = document.getElementById("watches"); w.replaceChildren();
     if (!data.watches.length) w.append(el("div", "No watches.", "meta"));
     if (data.latestUpdatesOmitted) w.append(el("div", "Some latest updates are omitted because this watch list is large.", "meta"));
+    if (data.threadContextsOmitted) w.append(el("div", "Some thread previews are omitted because this watch list is large.", "meta"));
     const byWatch = new Map();
     for (const ev of data.pending.events) byWatch.set(ev.watch, [...(byWatch.get(ev.watch) ?? []), ev]);
     const groups = { blocked: [], watching: [], done: [] };
@@ -276,6 +278,13 @@ async function load() {
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      if (watch.threadContext) {
+        const context = el("div", undefined, "meta summary thread-context");
+        const text = [watch.threadContext.actor ? "@" + watch.threadContext.actor : "", watch.threadContext.quote].filter(Boolean).join(" · ");
+        context.append(el("span", "Thread: "), link(text, watch.source.url));
+        context.title = text;
+        head.append(context);
+      }
       head.append(latestUpdateRow(watch, data.latestUpdatesOmitted));
       if (watch.nextCheck?.state === "checking") {
         head.append(el("div", "Checking…", "meta summary"));

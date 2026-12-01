@@ -37,6 +37,62 @@ afterEach(async () => {
 });
 
 describe("daemon", () => {
+  it("shows a thread's opening message from the baseline independently of newer replies", async () => {
+    h.source.evidenceKind = { kind: "thread", kindVersion: 1 };
+    const root = h.source.comment("root", "Opening question", {
+      summary: { what: "Message", quote: "Opening question", actor: "Reader", url: "https://test.example/pr" },
+    });
+    h.source.items = [root, h.source.comment("reply", "A later answer")];
+    const watch = await addWatch();
+    const other = await addWatch("test://other");
+    await adapter.request("watch.pause", { watch: other.id });
+    const view = async (id = watch.id) =>
+      (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches.find((entry) => entry.id === id)!;
+    assert.equal((await view()).threadContext, undefined);
+    await cycle();
+    assert.deepEqual((await view()).threadContext, { quote: "Opening question", actor: "Reader" });
+    assert.equal((await view()).latestUpdate, undefined, "the baseline context is not a new update");
+    assert.equal((await view(other.id)).threadContext, undefined, "context belongs to its source");
+
+    h.source.items.push(h.source.comment("new", "Newest reply"));
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal((await view()).latestUpdate?.summary.quote, "Newest reply");
+    assert.equal((await view()).threadContext?.quote, "Opening question");
+    root.version = "edited";
+    root.projection = { body: "edited" };
+    root.summary["quote"] = "a".repeat(238) + "\u{1F642}".repeat(10);
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal((await view()).threadContext?.quote, "a".repeat(238) + "…");
+    await adapter.request("watch.pause", { watch: watch.id });
+    assert.ok((await view()).threadContext, "paused watches retain their source context");
+    await adapter.request("watch.resume", { watch: watch.id });
+    h.source.items = h.source.items.filter((item) => item.key !== root.key);
+    for (let i = 0; i < 2; i++) {
+      h.clock.advance(61_000);
+      await cycle();
+    }
+    assert.equal((await view()).threadContext, undefined, "a removed root is not replaced with a reply");
+  });
+
+  it("does not mistake an unrelated source or reply-only thread for a thread root", async () => {
+    h.source.items = [h.source.comment("root", "Not a thread", {
+      summary: { quote: "Not a thread", url: "https://test.example/pr" },
+    })];
+    await addWatch();
+    await cycle();
+    const view = async () => (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    assert.equal((await view()).threadContext, undefined);
+    h.source.evidenceKind = { kind: "thread", kindVersion: 1 };
+    h.source.items = [h.source.comment("reply", "Only a reply")];
+    for (let i = 0; i < 2; i++) {
+      h.clock.advance(61_000);
+      await cycle();
+    }
+    assert.equal((await view()).threadContext, undefined);
+  });
+
   it("keeps the latest source update visible after receipt and unchanged polls", async () => {
     h.source.items = [h.source.comment("1", "baseline")];
     const watch = await addWatch();
