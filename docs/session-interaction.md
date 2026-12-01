@@ -20,6 +20,9 @@ baseline is not an update. This is observation order, not a claim about the orde
 of provider timestamps; updates from the same read use provider timestamps when
 available. The latest observation per source and category is retained beyond
 ordinary delivery-history cleanup so the display does not vanish after a week.
+The panel shows a short preview, not the full source body. If the watch list
+approaches the transport size limit, it keeps the watches visible and reports
+that some previews were omitted.
 
 ## Roles
 
