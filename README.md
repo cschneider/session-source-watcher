@@ -21,6 +21,9 @@ picks the work back up with its full history and context. The session decides
 what to do, with the same permissions it already has. You can see, change,
 pause and remove every watch at any time.
 
+Each source in the Watches panel shows its latest observed update with a link and
+its age. Delivered updates stay visible; unchanged polls do not replace them.
+
 ## At a glance
 
 ```mermaid

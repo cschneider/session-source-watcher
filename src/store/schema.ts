@@ -247,4 +247,7 @@ CREATE TABLE plugin_accounts (
   PRIMARY KEY (plugin, account)
 );
 `,
+  `
+CREATE INDEX observations_by_latest ON observations (group_id, category, observed_at DESC, occurred_at DESC, id DESC);
+`,
 ];

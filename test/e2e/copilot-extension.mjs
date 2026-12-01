@@ -184,6 +184,35 @@ try {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /function link\(text, href\)/, "the page links sources");
+  const latestSource = html.match(/function latestUpdateRow\(watch\) \{[\s\S]*?\n\}/)?.[0];
+  const linkSource = html.match(/function link\(text, href\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(latestSource, "the page renders the latest update");
+  const renderLatest = runInNewContext(`(function () {
+    function el(tag, text, cls) {
+      return { tag, textContent: text, className: cls, children: [],
+        append(...children) { this.children.push(...children); } };
+    }
+    const document = { createElement: tag => el(tag) };
+    const ago = () => "2 min ago";
+    ${linkSource}
+    ${latestSource}
+    return latestUpdateRow;
+  })()`, { URL });
+  const latestFixture = {
+    observedAt: "2027-01-04T09:01:00Z", kind: "created", category: "comments",
+    summary: { what: "comment", quote: "<b>latest reply</b>", actor: "reviewer" },
+    url: "https://github.com/octo/app/issues/8#issuecomment-21",
+  };
+  const latestRow = renderLatest({ latestUpdate: latestFixture });
+  assert.equal(latestRow.children[1].href, latestFixture.url, "latest update links to its evidence");
+  assert.equal(latestRow.children[1].textContent, "comment · @reviewer · <b>latest reply</b>", "source content is text, never HTML");
+  assert.equal(latestRow.children[1].target, "_blank");
+  assert.match(latestRow.children[2].textContent, /2 min ago/);
+  assert.match(latestRow.title, /2027-01-04T09:01:00Z/);
+  assert.equal(renderLatest({}).textContent, "No updates observed yet.", "an unread or baseline-only watch has an explicit empty state");
+  assert.equal(renderLatest({ latestUpdate: { ...latestFixture, url: "javascript:alert(1)" } }).children[1].tag, "span", "unsafe evidence links stay inert");
+  assert.match(renderLatest({ latestUpdate: { ...latestFixture, kind: "removed" } }).children[1].textContent, /^removed comment/);
+  assert.match(html, /head\.append\(latestUpdateRow\(watch\)\)/, "the update is visible in the collapsed watch header");
   const labelSource = html.match(/function sourceLabel\(key, url, type\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(labelSource, "the page formats source labels");
   const sourceLabel = runInNewContext(`(${labelSource})`, { URL });
@@ -258,6 +287,11 @@ try {
   await until(() => call({ type: "deliverToSession", text: "issuecomment-21" }), "host receives the issue comment");
   await until(async () => !(await call({ type: "tool", name: "watch_pending", args: {} })).textResultForLlm.includes("issuecomment-21"),
     "host receipt clears the update without a model turn");
+  const deliveredState = await (await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } })).json();
+  const deliveredIssue = deliveredState.watches.find(watch => watch.source.type === "github.issue");
+  assert.equal(deliveredIssue.latestUpdate.url, "https://github.com/octo/app/issues/8#issuecomment-21", "the panel keeps the evidence link after delivery");
+  assert.equal(deliveredIssue.latestUpdate.summary.quote, "Here is the requested detail.");
+  assert.ok(Number.isFinite(Date.parse(deliveredIssue.latestUpdate.observedAt)));
   assert.doesNotMatch(html, /"Resolve", "resolve"|Needs action/, "the panel offers no notification follow-up actions");
   const forged = await fetch(new URL("/api/action", canvas.url), {
     method: "POST",

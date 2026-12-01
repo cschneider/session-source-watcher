@@ -214,7 +214,10 @@ Retention runs hourly and deletes in dependency order:
    or `unacknowledged` keep their packet until a user resolves them or they
    are 30 days old. Events in `pending` or `deferred` state have no packet and
    are kept until delivered.
-2. Observations older than seven days that no event references.
+2. Observations older than seven days that no event references, except the latest
+   update per collection group and category, which supplies the watch list's
+   persistent latest-update summary and link while a watch for that source
+   remains. Baselines and structured snapshots are not source updates.
 3. Expired rows of `expected_writes`; audit entries older than 30 days.
 
 Dedupe does not depend on observation retention, because `items` holds the
