@@ -37,15 +37,23 @@ starts waiting on something outside the conversation, and says so in its reply:
 
 | The agent... | ...watches | Until |
 | --- | --- | --- |
+| Receives watchable links in the session's first user message | Each linked resource, including supported plugin sources | The source's default completion condition |
 | Opens or updates a pull request | Reviews, comments, checks, state | Merged or closed |
 | Triggers a build or deployment | Stage results, final status | Finished |
 | Asks a question in a chat thread or issue | New replies | Answered, or the user moves on |
 | Files an issue or request | Comments, state | Closed |
 | Starts a long local job | Log lines, completion | Process exits |
 
-The agent does not add watches for resources it merely reads or mentions, and
-does not watch things the user did not delegate. The user can tell it to watch
-more, less or nothing at all, and that instruction wins.
+The first-message rule applies to links directly supplied by the user, not links
+discovered in fetched content or watcher updates. The agent adds these watches
+immediately, without waiting to modify the resource or ask a question. Unsupported
+links are not watchable.
+
+Apart from these first-message links, the agent does not add watches for resources
+it merely reads or mentions, and does not watch things the user did not delegate.
+The user can tell it to watch more, less or nothing at all, and that instruction
+wins, including in the first message. User-removed watches are never re-added
+automatically.
 
 Watches clean up after themselves:
 
