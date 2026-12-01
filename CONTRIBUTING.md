@@ -113,6 +113,12 @@ The harness drives the session through the SDK, serves a scripted GitHub API
 and puts a fake `gh` on the path, so nothing reaches GitHub. It sets
 `SSW_DEBUG_LOG` to trace the extension's hooks, sends and reports, then
 asserts against that trace, the daemon store and the session's event log.
+Run only the branch delivery and reconnect scenario with `npm run test:live -- branch`.
+It verifies a silent baseline, exact old/new head SHAs and comparison URLs in
+delivered messages, and persistence without replay after reconnecting.
+The live harness uses a temporary `COPILOT_HOME` and watcher state directory;
+provide Copilot authentication to the subprocess through its supported
+environment credentials if needed. It does not test the Desktop UI.
 `COPILOT_CLI_PATH` selects the CLI binary; `SSW_LIVE_KEEP=1` keeps the
 scratch directory. GitHub MCP tool payloads, Protected Mode and the Copilot
 app stay manual checks.
