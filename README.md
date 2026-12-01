@@ -78,7 +78,7 @@ model tokens.
 The model wakes up only when the watcher sends it a message worth reading, and
 that message is already reduced to the changes that matter.
 
-**Status:** The daemon, GitHub pull-request and issue watching, the `ssw`
+**Status:** The daemon, GitHub pull-request, issue and branch watching, the `ssw`
 command line and the GitHub Copilot extension are implemented. Other sources,
 the MCP server and further harness adapters are designed but not built yet.
 
@@ -116,14 +116,25 @@ And the decision to fix the code came from your request, not from the watcher.
 | Pull request | reviews, comments, checks, state | Following a change through review and merge |
 | Build or deployment run | stage results, final status | Waiting for a long pipeline without polling |
 | GitHub issue | comments, issue changes, activity | Waiting for a reporter's answer |
+| GitHub branch | head changes, non-fast-forward updates, deletion and recreation | Waiting for upstream changes without a PR |
 | Chat thread | new replies | A question asked to a colleague |
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
 
-GitHub pull requests and issues are built in. Other resources come from
+GitHub pull requests, issues and branches are built in. Other resources come from
 [source plugins](#source-plugins).
 
-New GitHub issue and pull-request watches check every 30 seconds for 10 minutes.
+To watch a branch, use its repository and exact, case-sensitive branch name in
+`ssw add https://github.com/owner/repo/tree/release/next` or pass that URL to
+`watch_add`. The first successful read establishes the baseline without a
+notification. Later head changes are reported immediately with the previous and
+current commit IDs and a comparison or commit link. If GitHub cannot compare the
+commits, the notification reports the head change without claiming it was a
+force-push. Polling observes head states, not every push between reads.
+Deletion does not end the watch: it can also report recreation. Branch watches
+use chat delivery and the usual pause, resume, removal and expiry controls.
+
+New GitHub watches check every 30 seconds for 10 minutes.
 Any observed change in a watch's selected categories restarts its active window.
 After 10 minutes without a change it sleeps and checks every 5 minutes. Click
 the moon icon in the Watches panel to wake it for another 10 minutes. Notification
@@ -280,7 +291,7 @@ The steps behind the [overview diagram](#at-a-glance):
 
 Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in
 (`gh auth login`, plus `gh auth login --hostname <host>` for GitHub Enterprise
-Server), whose credentials the watcher uses to read pull requests and issues.
+Server), whose credentials the watcher uses to read pull requests, issues and branches.
 
 Download `extension.mjs` and `ssw.mjs` from the
 [latest release](https://github.com/cschneider/session-source-watcher/releases/latest),
