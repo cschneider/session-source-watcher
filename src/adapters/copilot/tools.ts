@@ -31,7 +31,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "watch_add",
     method: "watch.add",
     description:
-      "Watch an external resource. Call it immediately for each watchable link directly supplied in the session's first user message, or right after you open or update a pull request, start a build, or ask someone a question, unless the user said not to. Never re-add a watch the user removed. The watcher polls it outside the model, at no token cost, and sends this session a message when something meaningful changes.",
+      "Watch an external resource. Call it immediately for each watchable link directly supplied in the session's first user message, or right after you open or update a pull request, start a build, or ask someone a question, unless the user said not to. Never re-add a watch the user removed. The watcher polls it outside the model, at no token cost, and sends this session a message when something meaningful changes. Once watching, rely on updates rather than sleep-and-check loops, repeated provider reads or forced refreshes. Continue independent work, or end the turn with the task pending and resume on an update. Direct reads remain appropriate for initial context, investigating updates, reported watcher gaps, explicit current-check requests and verification immediately before an authorized action. Bounded manual waits are a fallback only when watching is unavailable or confirmed not functioning.",
     parameters: {
       type: "object",
       properties: {

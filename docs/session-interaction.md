@@ -67,6 +67,19 @@ The user can tell it to watch more, less or nothing at all, and that instruction
 wins, including in the first message. User-removed watches are never re-added
 automatically.
 
+After enrollment, the agent relies on watcher updates rather than repeated
+provider reads, sleep-and-check loops or forced refreshes just to wait. It
+continues independent work, or ends the turn stating what remains pending
+and resumes when an update arrives. Ending the turn does not complete the
+delegated follow-through.
+
+Direct reads can establish initial context, investigate an update, diagnose
+a reported monitoring or delivery gap, satisfy an explicit current-check
+request, or verify current state immediately before an authorized action.
+Bounded manual waits are a fallback only when watching is unavailable or
+confirmed not functioning. An absent or delayed update alone is not proof
+that watching failed.
+
 Watches clean up after themselves:
 
 - A source can have a default completion condition (`until`), so a merged
