@@ -22,10 +22,11 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 @media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
 h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-blocked{color:#9a6700;opacity:1}
 @media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
-.label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{margin:2px 0 0 24px}
+.label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{clear:right;margin:2px 0 0 24px}
 .latest{display:flex;gap:.3em;white-space:nowrap;overflow:hidden}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
 .thread-context{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
+.checking{display:inline-block;margin-left:2px;padding:1px 4px;opacity:.6}.checking .icon{margin:0}
 .ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
 @media(hover:none){.ibtn.pause{opacity:.6}}
 .ibtn.remove{opacity:0}.row:hover .ibtn.remove,.row:focus-within .ibtn.remove{opacity:.6}.ibtn.remove:hover,.ibtn.remove:focus-visible{opacity:1}
@@ -34,7 +35,7 @@ button.link{border:none;background:none;color:#0969da;padding:0 0 0 8px;margin:0
 #toast{position:fixed;left:12px;right:12px;bottom:12px;padding:8px 12px;border-radius:6px;background:#1f2328;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.2)}
 #toast button.link{color:#4493f8}#toast[hidden]{display:none}
 @media(prefers-color-scheme:dark){button.link{color:#4493f8}#toast{background:#e6edf3;color:#1f2328}#toast button.link{color:#0969da}}
-h1 .ibtn{float:right;font-weight:400}.ibtn.busy .icon{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+h1 .ibtn{float:right;font-weight:400}.ibtn.busy .icon,.checking .icon{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 h2 .ibtn{font-size:11px;text-transform:none;letter-spacing:0;margin-left:6px;opacity:.7}
 .err{color:#cf222e}</style></head>
 <body><h1>Watches<span id="refresh"></span></h1><div id="error" class="err"></div><div id="watches"></div><div id="toast" role="status" hidden></div>
@@ -272,7 +273,15 @@ async function load() {
       // A plugin account that needs sign-in: nothing is read until the user signs in.
       if (watch.signIn) head.append(el("span", " Sign-in required", "badge attn"));
       const actions = el("span", undefined, "actions");
-      if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
+      if (watch.nextCheck?.state === "checking") {
+        const checking = el("span", undefined, "checking");
+        checking.title = "Checking for updates";
+        checking.setAttribute("role", "status"); checking.setAttribute("aria-label", checking.title);
+        checking.append(svgIcon("refresh"));
+        actions.append(checking);
+      }
+      if (watch.state === "active" && watch.health === "blocked" && watch.source.type.startsWith("github.")) actions.append(iconButton("wake", watch.id, "Retry with current credentials"));
+      else if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
       if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
       if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
@@ -286,9 +295,6 @@ async function load() {
         head.append(context);
       }
       head.append(latestUpdateRow(watch, data.latestUpdatesOmitted));
-      if (watch.nextCheck?.state === "checking") {
-        head.append(el("div", "Checking…", "meta summary"));
-      }
       row.append(head);
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));

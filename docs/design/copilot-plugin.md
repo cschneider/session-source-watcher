@@ -278,8 +278,13 @@ only the kind of actor that removed a watch can restore it. Below the groups,
 and whether the agent may add it again, with Undo while possible); a chevron
 unfolds the rest.
 A refresh button at the top reads every watch of the session now, all of its
-parts including checks (`watch.refresh`, at most every ten seconds; sources backing off after a rate
-limit or an authentication failure keep their retry time).
+parts including checks (`watch.refresh`, at most every ten seconds).
+Blocked GitHub watches show **Retry with current credentials** instead of a
+sleeping indicator. This button and the user's refresh permit a throttled
+authentication retry; the watch stays blocked until a read succeeds.
+Rate-limit backoff is preserved.
+While a watch is being checked, a spinning status icon appears alongside its
+row buttons, with the accessible label **Checking for updates**.
 Passive changes are not listed; the status summary covers them. The suggestion is made once
 per extension process and not after the user opened or closed the panel.
 

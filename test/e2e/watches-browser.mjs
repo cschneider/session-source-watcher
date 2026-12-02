@@ -20,6 +20,7 @@ function watch(id, type, path, extra) {
 }
 const branch = watch("branch", "github.branch", "tree/release/Next", {
   polling: { state: "sleeping" },
+  nextCheck: { state: "checking" },
   status: { label: "Branch present", tone: "active", summary: head },
   latestUpdate: { kind: "transition", category: "commits", url: compare, observedAt, summary: { what: "branch updated", detail: head } },
 });
@@ -77,7 +78,11 @@ const server = new CanvasServer({
     if (action === "remove") {
       watches.splice(index, 1);
       removed.set(id, entry);
-    } else if (action === "wake") entry.polling.state = "active";
+    } else if (action === "wake") {
+      entry.polling = { state: "active" };
+      entry.health = "healthy";
+      entry.nextCheck = { state: "scheduled" };
+    }
     else if (action === "pause") entry.state = "paused";
     else if (action === "resume") entry.state = "active";
     else assert.fail(`Unexpected action: ${action}`);
@@ -118,6 +123,44 @@ try {
   assert.equal(await completedIcon.evaluate((svg) => getComputedStyle(svg).stroke), "rgb(26, 127, 55)");
 
   const branchRow = page.locator("details.row").filter({ hasText: "release/Next" });
+  for (const [width, scheme] of [[240, "light"], [240, "dark"], [320, "light"], [440, "light"], [900, "light"]]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width, height: 750 });
+    branch.polling.state = "sleeping";
+    branch.nextCheck = { state: "checking" };
+    await page.reload();
+    const spinner = branchRow.getByRole("status", { name: "Checking for updates" });
+    await spinner.waitFor();
+    assert.equal(await branchRow.locator(".actions .checking").count(), 1);
+    assert.equal(await spinner.locator("svg").evaluate((svg) => getComputedStyle(svg).animationName), "spin");
+    assert.equal(await spinner.locator("button").count(), 0, "checking is status, not an action");
+    assert.doesNotMatch(await branchRow.textContent(), /Checking/);
+    const control = branchRow.getByRole("button", { name: "Wake for faster checks" });
+    await control.waitFor();
+    const hit = await control.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return { clickable: button.contains(target), target: target?.outerHTML, height: button.closest("summary").getBoundingClientRect().height };
+    });
+    assert.ok(hit.clickable, `${width}px wake hit target: ${JSON.stringify(hit)}`);
+    if (width === 240) assert.ok(hit.height > 60, "the narrow row wraps");
+    const count = calls.length;
+    await control.click();
+    await control.waitFor({ state: "detached" });
+    await spinner.waitFor({ state: "detached" });
+    assert.deepEqual(calls.slice(count), [["wake", "branch"]]);
+    assert.equal(await branchRow.getAttribute("open"), null, "wake must not expand the row");
+  }
+  calls.length = 0;
+  branch.polling.state = "sleeping";
+  await page.reload();
+  const blockedRow = page.locator("details.row").filter({ hasText: "issues/42" });
+  const retry = blockedRow.getByRole("button", { name: "Retry with current credentials" });
+  await page.setViewportSize({ width: 240, height: 750 });
+  await retry.click();
+  await retry.waitFor({ state: "detached" });
+  await page.getByRole("heading", { name: /^Monitoring blocked/ }).waitFor({ state: "detached" });
+  assert.equal(await blockedRow.getAttribute("open"), "", "retry preserves row expansion");
   const undo = page.getByRole("status").getByRole("button", { name: "Undo", exact: true });
   const wake = branchRow.getByRole("button", { name: "Wake for faster checks" });
   await wake.click();
@@ -139,6 +182,7 @@ try {
   await refreshed;
   assert.ok(stateReads > readsBefore);
   assert.deepEqual(calls, [
+    ["wake", "issue"],
     ["wake", "branch"], ["pause", "branch"], ["resume", "branch"], ["remove", "branch"], ["restore", "branch"],
     ["remove", "completed-issue"], ["remove", "pr"], ["restore", "completed-issue"], ["restore", "pr"], ["refresh", ""],
   ]);
