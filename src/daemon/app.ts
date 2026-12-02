@@ -77,6 +77,7 @@ export type ChangeListener = (kind: "watches" | "events" | "binding", bindingId?
 export class App {
   private readonly listeners: ChangeListener[] = [];
   private readonly lastRefresh = new Map<string, number>();
+  private readonly lastAuthRetry = new Map<string, number>();
 
   constructor(
     readonly store: Store,
@@ -474,6 +475,20 @@ export class App {
     this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, groupId);
   }
 
+  private retryGitHubAuth(groupId: string, now: number): number {
+    if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
+    const scheduled = this.store.run(
+      `UPDATE collection_groups SET next_run_at = ?
+       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%' AND last_error LIKE 'auth:%'`,
+      now, groupId,
+    );
+    if (scheduled) {
+      this.lastAuthRetry.set(groupId, now);
+      this.store.run("UPDATE checkpoints SET next_due_at = ? WHERE group_id = ?", now, groupId);
+    }
+    return scheduled;
+  }
+
   wake(actor: Actor, params: WatchRef): WatchView {
     const binding = this.resolveBinding(actor, params.session);
     const view = this.store.tx(() => {
@@ -487,6 +502,7 @@ export class App {
       this.store.run("UPDATE subscriptions SET active_until = ?, revision = revision + 1 WHERE id = ?",
         now + this.settings.activeWindowSeconds * 1000, subscription.id);
       this.scheduleWake(group.id, now);
+      this.retryGitHubAuth(group.id, now);
       this.audit(actor, "watch.wake", subscription.id, {});
       return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
     });
@@ -794,7 +810,7 @@ export class App {
         summary: updatePreview(latestSummary),
         url: updateUrl(latestSummary["url"], group.source_url),
       } } : {}),
-      ...(subscription.state === "active" && this.usesActivePolling(group.source_type)
+      ...(subscription.state === "active" && group.health !== "blocked" && this.usesActivePolling(group.source_type)
         ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now()
             ? { state: "active" as const, activeUntil: new Date(subscription.active_until).toISOString() }
             : { state: "sleeping" as const } }
@@ -943,15 +959,16 @@ export class App {
 
   /**
    * Read every active watch of a session now, as the panel's refresh button asks. Sources backing
-   * off after a rate limit or an authentication failure keep their retry time; a refresh within
-   * ten seconds of the previous one does nothing.
+   * off after a rate limit keep their retry time. Only a user can retry GitHub authentication
+   * failures; a refresh within ten seconds of the previous one does nothing.
    */
   refresh(actor: Actor, session: string | undefined): { refreshed: number } {
     const binding = this.resolveBinding(actor, session);
     const now = this.clock.now();
-    if ((this.lastRefresh.get(binding.id) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0 };
-    this.lastRefresh.set(binding.id, now);
-    const refreshed = this.store.run(
+    const refreshKey = `${actor.role}:${binding.id}`;
+    if ((this.lastRefresh.get(refreshKey) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0 };
+    this.lastRefresh.set(refreshKey, now);
+    let refreshed = this.store.run(
       `UPDATE collection_groups SET next_run_at = ?
        WHERE state = 'active'
          AND id IN (SELECT group_id FROM subscriptions WHERE binding_id = ? AND state = 'active')
@@ -959,6 +976,15 @@ export class App {
       now,
       binding.id,
     );
+    if (actor.role === "user") {
+      const groups = this.store.all<{ id: string }>(
+        `SELECT DISTINCT g.id FROM collection_groups g JOIN subscriptions s ON s.group_id = g.id
+         WHERE s.binding_id = ? AND s.state = 'active' AND g.state <> 'completed'
+           AND g.source_type LIKE 'github.%' AND g.last_error LIKE 'auth:%'`,
+        binding.id,
+      );
+      for (const group of groups) refreshed += this.retryGitHubAuth(group.id, now);
+    }
     // Every unit, not only the state: checks and comments may not be due yet.
     this.store.run(
       `UPDATE checkpoints SET next_due_at = ?

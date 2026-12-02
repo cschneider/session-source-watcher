@@ -165,6 +165,77 @@ it("preserves wakes and new subscriptions made while a read is in flight without
   }
 });
 
+for (const action of ["wake", "refresh"] as const) {
+  it(`lets a user ${action} retry GitHub auth failures without clearing blocked health prematurely`, async () => {
+    const source = new FakeSource();
+    Object.defineProperty(source, "type", { value: "github.pull_request" });
+    const dir = mkdtempSync(join(tmpdir(), "ssw-auth-retry-"));
+    const h = await startHarness({ dir, clock: new FakeClock(), source });
+    const a = await FakeAdapter.connect(h.paths, "one");
+    const b = await FakeAdapter.connect(h.paths, "two");
+    const c = await FakeAdapter.connect(h.paths, "three");
+    const ui = await user(h.paths);
+    try {
+      const watch = await a.request<WatchView>("watch.add", { source: "test://pr" });
+      const shared = await b.request<WatchView>("watch.add", { source: "test://pr" });
+      await c.request("watch.add", { source: "test://unrelated" });
+      await h.daemon.collect();
+      h.clock.advance(600_000);
+      source.fail = { kind: "auth", message: "GitHub denied access (403)" };
+      await h.daemon.collect();
+      const failedReads = source.reads;
+      const group = () => h.daemon.store.get<{ next_run_at: number }>(
+        "SELECT next_run_at FROM collection_groups WHERE source_key = 'test/pr'",
+      )!;
+      const retryAt = group().next_run_at;
+      const list = async () => (await a.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+      assert.equal((await list()).health, "blocked");
+      assert.equal((await list()).polling, undefined, "blocked is not active or sleeping polling");
+      h.clock.advance(1_000);
+      assert.deepEqual(await a.request("watch.refresh", {}), { refreshed: 0 }, "agent cannot bypass auth backoff");
+      await h.daemon.collect();
+      assert.equal(source.reads, failedReads);
+
+      const retry = (binding: string, id: string) => ui.request(`watch.${action}`,
+        action === "wake" ? { session: binding, watch: id } : { session: binding });
+      await retry(a.bindingId, watch.id);
+      assert.equal(group().next_run_at, h.clock.now());
+      assert.equal((await list()).health, "blocked", "scheduling is not proof of restored access");
+      await h.daemon.collect();
+      assert.equal(source.reads, failedReads + 1, "only the selected session's group is retried");
+      assert.equal((await list()).health, "blocked", "another denial restores auth backoff");
+      const failedRetryAt = group().next_run_at;
+      await retry(b.bindingId, shared.id);
+      assert.equal(group().next_run_at, failedRetryAt, "shared group retries are throttled across sessions");
+      assert.equal(h.daemon.store.get<{ next_run_at: number }>(
+        "SELECT next_run_at FROM collection_groups WHERE source_key = 'test/unrelated'",
+      )!.next_run_at, retryAt, "unrelated groups keep their backoff");
+
+      h.clock.advance(10_000);
+      source.fail = undefined;
+      source.items = [source.comment("1", "Access recovered")];
+      await retry(a.bindingId, watch.id);
+      await h.daemon.collect();
+      assert.equal(source.reads, failedReads + 2);
+      assert.equal((await list()).health, "fresh");
+      assert.equal((await list()).polling?.state, "active");
+      assert.ok(source.lastInput?.dueUnits.includes("comments"), "all evidence units are retried");
+      assert.match((await list()).latestUpdate?.summary.quote ?? "", /Access recovered/);
+
+      h.clock.advance(30_000);
+      source.fail = { kind: "rate-limit", message: "Try later", retryAfterS: 3600 };
+      await h.daemon.collect();
+      const limitedAt = group().next_run_at;
+      await retry(a.bindingId, watch.id);
+      assert.equal(group().next_run_at, limitedAt, "rate-limit backoff cannot be bypassed");
+    } finally {
+      a.close(); b.close(); c.close(); ui.close();
+      await h.cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 it("uses the configured batch wait for both batched and low-priority changes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ssw-settings-"));
   const clock = new FakeClock();

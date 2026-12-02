@@ -533,10 +533,14 @@ flowchart TB
   deadline.
 - **Backoff.** On failure, `cadence x 2^failures`, capped at 30 minutes.
   `Retry-After` and rate-limit reset headers override it. Authentication
-  failures set health `blocked` and stop the group until the user acts.
+  failures set health `blocked` and schedule a retry after 24 hours.
+  A user's Wake or Refresh can retry a GitHub authentication failure with
+  current credentials, at most once per group every ten seconds. Health
+  remains `blocked` until a read succeeds; agent requests cannot bypass
+  authentication backoff.
 - **Budgets.** Rate-limit headers update `budgets`. Below 20 percent of the
   limit, cadences double; below 5 percent, they quadruple. Final sweeps are
-  exempt. A failure's retry time is preserved when a watch wakes.
+  exempt. Rate-limit retry times are preserved when a watch wakes.
 - **Call accounting.** A source type with a call budget reserves each read's
   `callAllowance` against its group's budget key before the read is sent; a
   read that cannot reserve any calls waits until the hourly window resets

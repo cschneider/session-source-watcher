@@ -49,10 +49,10 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `watch.add` | Bound adapter or CLI/UI | `{...scope, source, changes?, policy?, reason?, baseline?, delivery?}` | Watch view plus `created` |
 | `watch.update` | Bound adapter or CLI/UI | `{...ref, changes?, policy?, reason?}` | Updated watch view |
 | `watch.pause`, `watch.resume` | Bound adapter or CLI/UI | `ref` | Watch view |
-| `watch.wake` | CLI/UI | `ref`; restarts the polling window for an active watch whose source supports active polling | Watch view |
+| `watch.wake` | CLI/UI | `ref`; restarts the polling window for an active watch whose source supports active polling; permits a throttled retry of GitHub auth failures with current credentials | Watch view |
 | `watch.remove` | Bound adapter or CLI/UI | `ref` | `{removed}` |
 | `watch.restore` | Original remover | `ref`; undo a recent removal | Watch view |
-| `watch.refresh` | Bound adapter or CLI/UI | `scope`; brings eligible collectors forward, throttled per binding (10 s) and respecting auth/rate-limit backoff | `{refreshed}`; number scheduled, not a read result |
+| `watch.refresh` | Bound adapter or CLI/UI | `scope`; brings eligible collectors forward, throttled per binding and authority (10 s). CLI/UI can retry GitHub auth failures; adapters preserve auth backoff. Rate-limit backoff is always preserved | `{refreshed}`; number scheduled, not a read result |
 | `watch.list` | Bound adapter or CLI/UI | `scope` | `{watches, removed}`; see `WatchView` in `methods.ts`; at most 20 tombstones shown |
 | `watch.pending` | Bound adapter or CLI/UI | `scope` | `{events, packets, history}`; see `PendingView` in `methods.ts` |
 | `watch.ack` | Bound structured adapter | `{packet, events, outcome: "handled"}`; all packet event IDs required | `{assessed, packetClosed}` (legacy wire field names) |
