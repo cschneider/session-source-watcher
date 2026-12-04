@@ -210,14 +210,24 @@ try {
   const panel = async (session, action = "", body) => {
     const response = await call(`/watches/${session}${action ? `/${action}` : ""}`, action ? "POST" : "GET", body);
     assert.equal(response.status, 200);
-    return (await response.json()).watches;
+    return response.json();
   };
-  assert.deepEqual(await panel(other.id), []);
-  const [watch] = await panel(id);
+  assert.deepEqual((await panel(other.id)).watches, []);
+  const state = await panel(id);
+  const [watch] = state.watches;
   assert.equal(watch.id, watches.watches[0].id, "same binding across worktree move and clients");
-  const [paused] = await panel(id, "pause", { watch: watch.id, expectedRevision: watch.revision });
+  assert.equal(watch.source.url, source);
+  assert.equal(state.pending.events.find((event) => event.watch === watch.label).state, "undeliverable", "panel shows the cancelled delivery in watch details");
+  const refreshed = await call(`/watches/${id}/refresh`, "POST");
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).refreshed, 1, "Refresh schedules a source read");
+  const paused = await panel(id, "pause", { watch: watch.id, expectedRevision: watch.revision });
   assert.equal(paused.state, "paused");
-  assert.deepEqual(await panel(id, "remove", { watch: paused.id, expectedRevision: paused.revision }), []);
+  await panel(id, "remove", { watch: paused.id, expectedRevision: paused.revision });
+  assert.deepEqual((await panel(id)).watches, []);
+  const restored = await panel(id, "restore", { watch: paused.id });
+  assert.equal(restored.state, "paused");
+  await panel(id, "remove", { watch: restored.id, expectedRevision: restored.revision });
   await rm(resultFile, { force: true });
   await api(`/api/session/${id}/command`, "POST", { name: "watcher-test", text: JSON.stringify({ name: "watch_add", args: { source } }) });
   assert.match(JSON.parse(await readFile(resultFile, "utf8")).error, /removed/i);
@@ -230,7 +240,11 @@ try {
   await stop();
   github.closeAllConnections();
   github.close();
-  const stopper = spawn(process.execPath, [join(build, "plugin/ssw.mjs"), "stop"], { env, stdio: "ignore" });
-  await once(stopper, "exit");
+  const lock = join(daemonState, "daemon.lock");
+  const pid = Number(await readFile(lock, "utf8").catch(() => ""));
+  if (Number.isSafeInteger(pid) && pid > 0) {
+    process.kill(pid, "SIGTERM");
+    await until(async () => !(await readFile(lock, "utf8").catch(() => "")), "test daemon shutdown");
+  }
   await rm(root, { recursive: true, force: true });
 }

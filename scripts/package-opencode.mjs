@@ -4,6 +4,8 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { parseManifest } from "@openchamber/sdk/schemas";
 
 const { version, license } = JSON.parse(await readFile("package.json", "utf8"));
+const [view] = (await build({ entryPoints: ["src/adapters/watch-panel.ts"], format: "esm", write: false })).outputFiles;
+const { WATCH_SCRIPT, watchPage } = await import(`data:text/javascript;base64,${Buffer.from(view.contents).toString("base64")}`);
 const root = "dist/openchamber-extension";
 await mkdir(`${root}/plugin`, { recursive: true });
 await mkdir(`${root}/panel`, { recursive: true });
@@ -16,8 +18,9 @@ await Promise.all([
   build({ ...common, entryPoints: ["src/adapters/opencode/plugin.ts"], outfile: `${root}/plugin/index.js` }),
   build({ ...common, entryPoints: ["src/cli/main.ts"], outfile: `${root}/plugin/ssw.mjs` }),
   build({ ...common, entryPoints: ["src/adapters/openchamber/service.ts"], outfile: `${root}/service/main.mjs` }),
-  build({ bundle: true, format: "iife", platform: "browser", legalComments: "eof", entryPoints: ["src/adapters/openchamber/panel.ts"], outfile: `${root}/panel/main.js` }),
-  copyFile("src/adapters/openchamber/index.html", `${root}/panel/index.html`),
+  build({ bundle: true, format: "iife", platform: "browser", legalComments: "eof", entryPoints: ["src/adapters/openchamber/panel.ts"], outfile: `${root}/panel/bridge.js` }),
+  writeFile(`${root}/panel/index.html`, watchPage('<script src="bridge.js"></script><script src="main.js"></script>')),
+  writeFile(`${root}/panel/main.js`, WATCH_SCRIPT),
   copyFile("node_modules/@openchamber/sdk/LICENSE", `${root}/LICENSE-openchamber-sdk`),
   copyFile("LICENSE", `${root}/LICENSE`),
 ]);

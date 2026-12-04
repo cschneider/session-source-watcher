@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { z } from "zod";
 import { connectDaemon } from "../../protocol/client.js";
 import { ERR, RemoteError } from "../../protocol/connection.js";
-import { watchRef, type WatchView } from "../../protocol/methods.js";
+import { watchRef, type PendingView, type WatchView } from "../../protocol/methods.js";
 
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 const upstream = process.env.OPENCHAMBER_OPENCODE_URL;
@@ -12,25 +12,22 @@ const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 if (!token || !upstream || !Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("OpenChamber service configuration is unavailable");
 const credential = Buffer.from(`Bearer ${token}`);
 const input = watchRef.pick({ watch: true, expectedRevision: true }).required().strict();
-const mutations = { pause: "watch.pause", resume: "watch.resume", remove: "watch.remove" } as const;
+const restoreInput = input.pick({ watch: true });
+const mutations = { pause: "watch.pause", resume: "watch.resume", remove: "watch.remove", wake: "watch.wake", restore: "watch.restore" } as const;
+type WatchList = {
+  watches: WatchView[];
+  removed: { watch?: string; source: string; url: string; undoable: boolean }[];
+  latestUpdatesOmitted?: number;
+  threadContextsOmitted?: number;
+};
 
-async function body(request: IncomingMessage) {
+async function body(request: IncomingMessage, restore: boolean) {
   let text = "";
   for await (const chunk of request) {
     text += chunk;
     if (text.length > 4096) throw new Error("Watch request is too large");
   }
-  return input.parse(JSON.parse(text));
-}
-
-function display(watch: WatchView) {
-  return {
-    id: watch.id, url: watch.source.url, label: watch.label, state: watch.state, health: watch.health,
-    revision: watch.revision, status: watch.status?.summary ?? watch.coverage, pending: watch.pending,
-    gap: watch.deliveryGap ?? (watch.deliveryGaps ? `${watch.deliveryGaps} unconfirmed updates` : undefined),
-    preview: watch.latestUpdate?.summary.quote ?? watch.latestUpdate?.summary.what,
-    signIn: watch.signIn?.hint,
-  };
+  return (restore ? restoreInput : input).parse(JSON.parse(text));
 }
 
 createServer({ requestTimeout: 10_000 }, async (request, response) => {
@@ -39,11 +36,11 @@ createServer({ requestTimeout: 10_000 }, async (request, response) => {
   if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) return json(401, { error: "Unauthorized" });
   const url = new URL(request.url ?? "/", "http://localhost");
   if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
-  const route = /^\/watches\/(ses[\w-]{1,160})(?:\/(pause|resume|remove))?$/.exec(url.pathname);
+  const route = /^\/watches\/(ses[\w-]{1,160})(?:\/(pause|resume|remove|wake|restore|refresh))?$/.exec(url.pathname);
   if (!route || (route[2] ? request.method !== "POST" : request.method !== "GET")) return json(404, { error: "Unknown Watches action" });
   const [, session, action] = route;
   try {
-    const ref = action ? await body(request) : undefined;
+    const ref = action && Object.hasOwn(mutations, action) ? await body(request, action === "restore") : undefined;
     // The panel names the current session; verify it on the OpenCode server
     // the host selected before resolving the same ID in the watcher daemon.
     const target = await fetch(new URL(`/api/session/${session}`, upstream), {
@@ -56,13 +53,23 @@ createServer({ requestTimeout: 10_000 }, async (request, response) => {
       const bindings = (await connection.request<Array<{ id: string; harness: string; session: string }>>("sessions.list", {}, 5000))
         .filter((entry) => entry.harness === "opencode" && entry.session === session);
       if (bindings.length > 1) return json(409, { error: "More than one OpenCode installation has this session ID" });
-      if (!bindings[0]) return action ? json(404, { error: "This session has no watcher binding" }) : json(200, { watches: [] });
-      const scope = { session: bindings[0].id };
-      if (action) {
-        await connection.request(mutations[action as keyof typeof mutations], { ...ref, ...scope }, 5000);
+      if (!bindings[0]) {
+        if (action === "refresh") return json(200, { refreshed: 0 });
+        if (action) return json(404, { error: "This session has no watcher binding" });
+        return json(200, { watches: [], removed: [], pending: { events: [], history: [] } });
       }
-      const result = await connection.request<{ watches: WatchView[] }>("watch.list", scope, 5000);
-      return json(200, { watches: result.watches.map(display) });
+      const scope = { session: bindings[0].id };
+      if (action === "refresh") {
+        return json(200, await connection.request("watch.refresh", scope, 5000));
+      }
+      if (action && ref) {
+        return json(200, await connection.request(mutations[action as keyof typeof mutations], { ...ref, ...scope }, 5000));
+      }
+      const [list, pending] = await Promise.all([
+        connection.request<WatchList>("watch.list", scope, 5000),
+        connection.request<PendingView>("watch.pending", scope, 5000),
+      ]);
+      return json(200, { ...list, pending });
     } finally {
       connection.close();
     }
