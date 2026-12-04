@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { CanvasServer } from "../../dist/adapters/copilot/canvas.js";
 import { GitHubIssueSource } from "../../dist/sources/github/issue.js";
+import { openChamberHost } from "./openchamber-host.mjs";
+
+const openChamber = process.argv.includes("--openchamber");
 
 const repo = "https://github.com/example/project";
 const head = "b".repeat(40);
@@ -14,7 +17,7 @@ function watch(id, type, path, extra) {
   const url = `${repo}/${path}`;
   return {
     id, label: id, source: { type, key: new URL(url).host + new URL(url).pathname, url },
-    state: "active", health: "healthy", pending: 0, changes: ["state"], coverage: "complete", origin: "agent",
+    state: "active", health: "healthy", pending: 0, changes: ["state"], coverage: "complete", origin: "agent", revision: 1,
     ...extra,
   };
 }
@@ -98,31 +101,36 @@ try {
   page.setDefaultTimeout(10_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(url);
-  for (const group of [/^Monitoring blocked/, /^Watching/, /^Done/]) await page.getByRole("heading", { name: group }).waitFor();
-  await page.getByText("Delivery gap", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: /branch updated/ }).getAttribute("href"), compare);
-  await page.getByText("<b>Literal fixture text</b>", { exact: false }).waitFor();
-  assert.equal(await page.locator('a[href^="javascript:"]').count(), 0);
-  const threadRow = page.locator("details.row").filter({ hasText: "chat.example/thread/42" });
+  await page.goto(openChamber ? await openChamberHost(page, url) : url);
+  const view = openChamber ? page.frameLocator("iframe") : page;
+  for (const group of [/^Monitoring blocked/, /^Watching/, /^Done/]) await view.getByRole("heading", { name: group }).waitFor();
+  await view.getByText("Delivery gap", { exact: true }).waitFor();
+  assert.equal(await view.getByRole("link", { name: /branch updated/ }).getAttribute("href"), compare);
+  if (openChamber) {
+    await view.getByRole("link", { name: /branch updated/ }).click();
+    await page.waitForFunction((expected) => window.lastOpened === expected, compare);
+  }
+  await view.getByText("<b>Literal fixture text</b>", { exact: false }).waitFor();
+  assert.equal(await view.locator('a[href^="javascript:"]').count(), 0);
+  const threadRow = view.locator("details.row").filter({ hasText: "chat.example/thread/42" });
   assert.equal(await threadRow.getAttribute("open"), null, "thread context is visible without expanding");
   const context = threadRow.locator(".thread-context");
   await context.waitFor();
   await threadRow.locator("summary").getByText("#sample-channel", { exact: true }).waitFor();
-  const dmRow = page.locator("details.row").filter({ hasText: "chat.example/thread/43" });
+  const dmRow = view.locator("details.row").filter({ hasText: "chat.example/thread/43" });
   assert.equal(await dmRow.getAttribute("open"), null);
   await dmRow.locator("summary").getByText("DM with Sample Reader", { exact: true }).waitFor();
   assert.equal(await context.getByRole("link").getAttribute("href"), "https://chat.example/thread/42");
   assert.match(await context.textContent(), /@Reader.*<b>Opening question<\/b>/);
   assert.equal(await context.locator("b").count(), 0, "source markup remains literal text");
   assert.equal(await threadRow.getByRole("link", { name: /Newest answer/ }).getAttribute("href"), "https://chat.example/thread/42/reply/7");
-  const completedRow = page.locator("details.row").filter({ hasText: "issues/43" });
+  const completedRow = view.locator("details.row").filter({ hasText: "issues/43" });
   await completedRow.getByText("Done", { exact: true }).waitFor();
   const completedIcon = completedRow.locator('[title="github issue · Done"] svg');
   assert.equal(await completedIcon.locator("path").getAttribute("d"), "M5 8l2 2 4-4");
   assert.equal(await completedIcon.evaluate((svg) => getComputedStyle(svg).stroke), "rgb(26, 127, 55)");
 
-  const branchRow = page.locator("details.row").filter({ hasText: "release/Next" });
+  const branchRow = view.locator("details.row").filter({ hasText: "release/Next" });
   for (const [width, scheme] of [[240, "light"], [240, "dark"], [320, "light"], [440, "light"], [900, "light"]]) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width, height: 750 });
@@ -154,14 +162,14 @@ try {
   calls.length = 0;
   branch.polling.state = "sleeping";
   await page.reload();
-  const blockedRow = page.locator("details.row").filter({ hasText: "issues/42" });
+  const blockedRow = view.locator("details.row").filter({ hasText: "issues/42" });
   const retry = blockedRow.getByRole("button", { name: "Retry with current credentials" });
   await page.setViewportSize({ width: 240, height: 750 });
   await retry.click();
   await retry.waitFor({ state: "detached" });
-  await page.getByRole("heading", { name: /^Monitoring blocked/ }).waitFor({ state: "detached" });
+  await view.getByRole("heading", { name: /^Monitoring blocked/ }).waitFor({ state: "detached" });
   assert.equal(await blockedRow.getAttribute("open"), "", "retry preserves row expansion");
-  const undo = page.getByRole("status").getByRole("button", { name: "Undo", exact: true });
+  const undo = view.getByRole("status").getByRole("button", { name: "Undo", exact: true });
   const wake = branchRow.getByRole("button", { name: "Wake for faster checks" });
   await wake.click();
   await wake.waitFor({ state: "detached" });
@@ -172,13 +180,13 @@ try {
   await branchRow.waitFor({ state: "detached" });
   await undo.click();
   await branchRow.waitFor();
-  await page.getByRole("button", { name: "Remove all" }).click();
-  await page.getByRole("heading", { name: /^Done/ }).waitFor({ state: "detached" });
+  await view.getByRole("button", { name: "Remove all" }).click();
+  await view.getByRole("heading", { name: /^Done/ }).waitFor({ state: "detached" });
   await undo.click();
-  await page.getByRole("heading", { name: /^Done/ }).waitFor();
+  await view.getByRole("heading", { name: /^Done/ }).waitFor();
   const readsBefore = stateReads;
   const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state" && response.ok());
-  await page.getByRole("button", { name: "Read all watches now" }).click();
+  await view.getByRole("button", { name: "Read all watches now" }).click();
   await refreshed;
   assert.ok(stateReads > readsBefore);
   assert.deepEqual(calls, [
@@ -193,13 +201,14 @@ try {
   for (const [width, scheme, background] of [[440, "light", "rgb(255, 255, 255)"], [320, "dark", "rgb(13, 17, 23)"]]) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width, height: 750 });
-    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `${scheme}-${width}px.png`), fullPage: true });
-    const layout = await page.evaluate(() => ({
+    if (openChamber) await view.locator(`html[style*="color-scheme: ${scheme}"]`).waitFor();
+    const layout = await view.locator("html").evaluate(() => ({
       width: document.documentElement.scrollWidth,
       background: getComputedStyle(document.body).backgroundColor,
     }));
     assert.equal(layout.background, background);
     assert.equal(layout.width, width, `${width}px panel must not scroll horizontally`);
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `${openChamber ? "openchamber-" : ""}${scheme}-${width}px.png`), animations: "disabled" });
     assert.equal(await threadRow.getAttribute("open"), null);
     await threadRow.locator("summary").getByText("#sample-channel", { exact: true }).waitFor();
     assert.equal(await dmRow.getAttribute("open"), null);
@@ -207,7 +216,12 @@ try {
     const contextHeight = await context.evaluate((node) => node.getBoundingClientRect().height);
     assert.ok(contextHeight <= 36, "the opening message stays within two lines");
   }
-  console.log("Watches panel browser test passed.");
+  if (openChamber) {
+    await page.evaluate(() => window.switchSession("ses_other"));
+    await view.getByText("No watches.", { exact: true }).waitFor();
+    assert.equal(await branchRow.count(), 0);
+  }
+  console.log(`${openChamber ? "OpenChamber" : "Copilot"} Watches panel browser test passed.`);
 } finally {
   await browser?.close();
   server.stop();

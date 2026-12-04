@@ -46,13 +46,13 @@ Ask the agent to watch a pull request, issue, branch, or URL supported by an
 installed source plugin. `watch_add` establishes a quiet baseline; only later
 changes are delivered. `watch_list` shows status and coverage, and
 `watch_pending` shows outstanding updates or gaps. In OpenChamber, the **Watches**
-panel groups watches by status. It shows the latest update, a link to the
-evidence, and the opening message for a watched thread when available. Expand
-**Watch details** for coverage, selected changes and the last check time.
-**Refresh** requests a source check; the panel follows the result while open.
-The row menu can wake a sleeping watch, retry a blocked GitHub watch, pause,
-resume or remove a watch. Use **Clear finished** to remove completed and expired
-watches together. **Undo** is available for one minute after a panel removal.
+panel uses the same layout and controls as the Copilot Watches panel. It shows
+the latest update, a link to the evidence, and the opening message for a watched
+thread when available. Expand a row for coverage, selected changes, and
+outstanding deliveries. The refresh icon requests a source check; the panel
+follows the result while open. Row icons can wake a sleeping watch, retry a
+blocked GitHub watch, pause, resume or remove a watch. Use **Remove all** next
+to **Done** to clear finished watches. **Undo** is available just after removal.
 Removal leaves a user tombstone which the agent cannot recreate. A link
 attached to a session is not a subscription.
 
