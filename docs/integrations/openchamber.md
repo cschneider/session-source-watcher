@@ -42,9 +42,13 @@ to stop their collection.
 
 ## Watch a source
 
-Ask the agent to watch a pull request, issue, branch, or URL supported by an
-installed source plugin. `watch_add` establishes a quiet baseline; only later
-changes are delivered. `watch_list` shows status and coverage, and
+Start the chat with a supported source link or explicitly ask the agent to watch
+a pull request, issue, branch, or URL supported by an installed source plugin.
+The OpenCode plugin gives the agent the same enrollment rules as Copilot: watch
+supported links the user supplies in the first message and sources the agent is
+waiting on, unless the user opts out. Links found in source evidence do not enroll
+watches. `watch_add` establishes a quiet baseline; only later changes are
+delivered. `watch_list` shows status and coverage, and
 `watch_pending` shows outstanding updates or gaps. In OpenChamber, the **Watches**
 panel uses the same layout and controls as the Copilot Watches panel. It shows
 the latest update, a link to the evidence, and the opening message for a watched

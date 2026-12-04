@@ -24,10 +24,13 @@ const build = resolve(process.env.SSW_OPENCODE_PACKAGE ?? "dist/openchamber-exte
 const cli = process.env.OPENCODE_CLI_PATH ?? "opencode";
 const source = "https://github.com/octo/app/pull/7";
 let head = "a".repeat(40);
-const github = createServer((request, response) => {
+const modelRequests = [];
+const github = createServer(async (request, response) => {
   const path = new URL(request.url, "http://test").pathname;
   if (path === "/v1/chat/completions") {
-    request.resume();
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    modelRequests.push(JSON.parse(body));
     response.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = { id: "smoke", object: "chat.completion.chunk", created: 1, model: "smoke", choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }] };
     response.write(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -188,12 +191,19 @@ try {
   const watches = await tool(id, "watch_list");
   assert.equal(watches.watches.length, 1, "same binding after restart");
   assert.deepEqual((await inbox(id)).map(({ id }) => id), [first.id], "one durable inbox entry after restart");
-  await api(`/api/session/${id}/prompt`, "POST", { text: "Acknowledge this smoke test with OK." });
+  await api(`/api/session/${id}/prompt`, "POST", { text: `Review ${source}. Reply with OK in this smoke test.` });
   const context = await until(async () => {
     const { data } = await api(`/api/session/${id}/context`);
     return data.some((message) => message.id === first.id) && data;
   }, "exact synthetic message in the transcript");
   assert.equal(context.filter((message) => message.id === first.id && message.type === "synthetic").length, 1);
+  const request = await until(() => modelRequests.find((item) => item.messages?.some((message) =>
+    message.role === "user" && JSON.stringify(message.content).includes(`Review ${source}`))), "watch guide reached the model with the user's prompt");
+  const instructions = JSON.stringify(request.messages.filter((message) => message.role === "system" || message.role === "developer"));
+  assert.match(instructions, /first user message in the session contains watchable links/);
+  assert.match(instructions, /Follow the user's instructions about watching/);
+  assert.match(instructions, /Never re-add a watch the user removed/);
+  assert.match(instructions, /Updates arrive on the next turn/);
   await until(async () => !(await tool(id, "watch_pending")).packets.some((packet) => packet.state !== "closed"), "daemon confirmed receipt");
   head = "c".repeat(40);
   const second = await until(async () => (await inbox(id)).find((item) => item.type === "synthetic"), "second update in inbox");
