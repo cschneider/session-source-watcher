@@ -92,7 +92,7 @@ function refreshButton() {
   b.onclick = async () => {
     b.classList.add("busy");
     try { await call("/api/action", { action: "refresh", target: "" }); } catch (e) { document.getElementById("error").textContent = e.message; }
-    for (const ms of [1500, 3500, 6000]) setTimeout(load, ms);
+    for (const ms of [1500, 3500, 6000]) setTimeout(() => void load(true), ms);
     setTimeout(() => b.classList.remove("busy"), 6000);
   };
   return b;
@@ -209,7 +209,9 @@ function latestUpdateRow(watch, mayBeOmitted) {
   const s = update.summary;
   const kind = ["removed", "updated"].includes(update.kind) ? update.kind + " " : "";
   const text = kind + [s.what || update.category, s.detail, s.actor ? "@" + s.actor : "", s.quote].filter(Boolean).join(" · ");
-  row.append(el("span", "Latest:"), link(text, update.url), el("span", "· " + ago(update.observedAt)));
+  const age = el("time", "· " + ago(update.observedAt));
+  age.dateTime = update.observedAt;
+  row.append(el("span", "Latest:"), link(text, update.url), age);
   row.title = text + " · observed " + update.observedAt;
   return row;
 }
@@ -243,13 +245,25 @@ function removedSection(list) {
   return box;
 }
 document.getElementById("refresh").append(refreshButton());
-async function load() {
+let lastPayload;
+let lastRequest = 0;
+async function load(background = false) {
+  const w = document.getElementById("watches");
+  if (background && w.contains(document.activeElement)) return;
+  const request = ++lastRequest;
   const context = currentContext();
   try {
     const data = await call("/api/state");
-    if (context !== currentContext()) return;
+    if (request !== lastRequest || context !== currentContext()) return;
+    if (background && w.contains(document.activeElement)) return;
     document.getElementById("error").textContent = "";
-    const w = document.getElementById("watches"); w.replaceChildren();
+    const payload = JSON.stringify(data);
+    if (background && payload === lastPayload) {
+      for (const age of w.querySelectorAll("time[datetime]")) age.textContent = "· " + ago(age.dateTime);
+      return;
+    }
+    lastPayload = payload;
+    w.replaceChildren();
     if (!data.watches.length) w.append(el("div", data.noSession ? "Open a chat to see its watches." : "No watches.", "meta"));
     if (data.latestUpdatesOmitted) w.append(el("div", "Some latest updates are omitted because this watch list is large.", "meta"));
     if (data.threadContextsOmitted) w.append(el("div", "Some thread previews are omitted because this watch list is large.", "meta"));
@@ -334,16 +348,17 @@ async function load() {
       w.append(row);
     }
     if (data.removed.length) w.append(removedSection(data.removed));
-  } catch (e) { if (context === currentContext()) document.getElementById("error").textContent = e.message; }
+  } catch (e) { if (request === lastRequest && context === currentContext()) document.getElementById("error").textContent = e.message; }
 }
 if (globalThis.watcherHost) globalThis.watcherHost.onSession(() => {
+  lastPayload = undefined;
   expanded.clear(); historyExpanded.clear(); showAllRemoved = false;
   clearTimeout(undoTimer); document.getElementById("toast").hidden = true;
   document.getElementById("watches").replaceChildren(); document.getElementById("error").textContent = "";
   void load();
 });
 else void load();
-setInterval(() => { if (!document.hidden) void load(); }, 5000);
+setInterval(() => { if (!document.hidden) void load(true); }, 5000);
 `;
 
 /** Host wiring is the only difference between the two panel packages. */

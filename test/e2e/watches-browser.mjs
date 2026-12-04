@@ -194,6 +194,9 @@ try {
     ["wake", "branch"], ["pause", "branch"], ["resume", "branch"], ["remove", "branch"], ["restore", "branch"],
     ["remove", "completed-issue"], ["remove", "pr"], ["restore", "completed-issue"], ["restore", "pr"], ["refresh", ""],
   ]);
+  const rowBeforePoll = await branchRow.elementHandle();
+  await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state" && response.ok());
+  assert.ok(await rowBeforePoll.evaluate((row) => row.isConnected), "an unchanged poll keeps the row and its controls mounted");
   assert.deepEqual(errors, []);
 
   const screenshotDir = process.env.WATCHES_SCREENSHOT_DIR;
