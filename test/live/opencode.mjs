@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 const root = await mkdtemp(join(tmpdir(), "ssw-oc-"));
@@ -17,6 +17,7 @@ const daemonState = join(root, "ssw");
 const home = join(root, "home");
 const project = join(root, "project");
 const fixture = join(root, "fixture");
+const worktree = join(root, "worktree");
 const resultFile = join(root, "tool.json");
 const interruptAdmission = join(root, "interrupt-admission");
 const build = resolve(process.env.SSW_OPENCODE_PACKAGE ?? "dist/openchamber-extension");
@@ -48,6 +49,10 @@ github.listen(0, "127.0.0.1");
 await once(github, "listening");
 
 await Promise.all([mkdir(home), mkdir(project), mkdir(daemonState), mkdir(fixture)]);
+const git = (...args) => execFileSync("git", ["-C", project, ...args], { env: { ...process.env, HOME: home }, stdio: "ignore" });
+git("init", "-q");
+git("-c", "user.name=Smoke test", "-c", "user.email=smoke@example.test", "commit", "--allow-empty", "-qm", "Initial commit");
+git("worktree", "add", "--detach", worktree);
 await writeFile(join(fixture, "package.json"), JSON.stringify({ name: "watcher-test", type: "module", exports: "./index.js" }));
 await writeFile(join(fixture, "index.js"), `
 import { existsSync } from 'node:fs';
@@ -93,7 +98,7 @@ const env = {
   SSW_DAEMON_COMMAND: JSON.stringify([process.execPath, join(build, "plugin/ssw.mjs"), "daemon"]),
 };
 
-let server, origin, logs = "";
+let server, origin, service, proxy, logs = "";
 async function until(check, label) {
   for (let attempt = 0; attempt < 240; attempt++) {
     const result = await check();
@@ -134,6 +139,33 @@ async function tool(session, name, args = {}) {
 }
 const inbox = async (id) => (await api(`/api/session/${id}/inbox`)).data;
 
+async function openChamberService() {
+  // Model only the documented host proxy; the extension service and daemon
+  // use their actual credential and IPC paths in this test.
+  const token = randomUUID();
+  proxy = createServer(async (request, response) => {
+    assert.equal(request.headers.authorization, `Bearer ${token}`);
+    assert.match(request.url, /^\/api\/session\/ses[\w-]+$/);
+    const data = await api(request.url);
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const reservation = createServer().listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((resolve) => reservation.close(resolve));
+  service = spawn(process.execPath, [join(build, "service/main.mjs")], { env: {
+    ...env, OPENCHAMBER_SERVICE_PORT: String(port), OPENCHAMBER_SERVICE_TOKEN: token,
+    OPENCHAMBER_OPENCODE_URL: `http://127.0.0.1:${proxy.address().port}`,
+  }, stdio: "ignore" });
+  const call = (path, method = "GET", body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+  });
+  await until(() => call("/health").then((response) => response.ok).catch(() => false), "OpenChamber panel service ready");
+  return call;
+}
+
 try {
   await start();
   const { data: session } = await api("/api/session", "POST", { title: "Watcher smoke test" });
@@ -168,11 +200,33 @@ try {
   await api(`/api/session/${id}/inbox/${second.id}`, "DELETE");
   await until(async () => (await tool(id, "watch_pending")).packets.find((packet) => packet.closeReason === "undeliverable"), "cancelled update preserved as delivery gap");
   assert.equal((await inbox(id)).length, 0, "cancellation does not requeue the message");
-  const { id: watch, revision } = (await tool(id, "watch_list")).watches[0];
-  await tool(id, "watch_remove", { watch, expectedRevision: revision });
+  await api(`/api/session/${id}`, "PATCH", { archived: true });
+  assert.equal((await tool(id, "watch_list")).watches[0].state, "suspended");
+  await api(`/api/session/${id}`, "PATCH", { archived: false });
+  assert.equal((await tool(id, "watch_list")).watches[0].state, "active");
+  await api(`/api/session/${id}/move`, "POST", { directory: worktree, delivery: "queue" });
+  await until(async () => (await api(`/api/session/${id}`)).data.location.directory.endsWith("/worktree"), "session moved to worktree");
+  const call = await openChamberService();
+  const panel = async (session, action = "", body) => {
+    const response = await call(`/watches/${session}${action ? `/${action}` : ""}`, action ? "POST" : "GET", body);
+    assert.equal(response.status, 200);
+    return (await response.json()).watches;
+  };
+  assert.deepEqual(await panel(other.id), []);
+  const [watch] = await panel(id);
+  assert.equal(watch.id, watches.watches[0].id, "same binding across worktree move and clients");
+  const [paused] = await panel(id, "pause", { watch: watch.id, expectedRevision: watch.revision });
+  assert.equal(paused.state, "paused");
+  assert.deepEqual(await panel(id, "remove", { watch: paused.id, expectedRevision: paused.revision }), []);
+  await rm(resultFile, { force: true });
+  await api(`/api/session/${id}/command`, "POST", { name: "watcher-test", text: JSON.stringify({ name: "watch_add", args: { source } }) });
+  assert.match(JSON.parse(await readFile(resultFile, "utf8")).error, /removed/i);
   assert.equal((await tool(id, "watch_list")).watches.length, 0);
-  console.log("OpenCode: watch enrollment, queue admission, restart before receipt, exact transcript delivery and cancellation passed");
+  console.log("OpenCode and OpenChamber: restart-safe transcript delivery, cancellation, archive, worktree move and panel controls passed");
 } finally {
+  service?.kill();
+  proxy?.closeAllConnections();
+  proxy?.close();
   await stop();
   github.closeAllConnections();
   github.close();
