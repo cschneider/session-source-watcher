@@ -88,7 +88,8 @@ try {
   assert.equal(await frame.locator("timeout").count(), 0);
   await frame.getByRole("link", { name: /failing build/ }).waitFor();
   await frame.getByRole("link", { name: /new timeout/ }).click();
-  assert.equal((await page.evaluate(() => window.calls.at(-1)))[1].url, "https://github.com/example/project/pull/42#discussion_r7");
+  await page.waitForFunction(() => window.calls.some(([type]) => type === "open-url"));
+  assert.equal(await page.evaluate(() => window.calls.find(([type]) => type === "open-url")[1].url), "https://github.com/example/project/pull/42#discussion_r7");
 
   const screenshots = process.env.WATCHES_SCREENSHOT_DIR;
   if (screenshots) await mkdir(screenshots, { recursive: true });
