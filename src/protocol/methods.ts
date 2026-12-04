@@ -93,7 +93,7 @@ export const ackParams = z
 
 
 
-export const progressStatus = z.enum(["admitted", "not-admitted", "unknown", "consumed", "completed"]);
+export const progressStatus = z.enum(["admitted", "not-admitted", "unknown", "consumed", "completed", "cancelled"]);
 
 export const progressParams = z.object({
   packet: id,

@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { activation } from "../../protocol/activation.js";
+import { connectDaemon } from "../../protocol/client.js";
+import { ERR, RemoteError, type Connection } from "../../protocol/connection.js";
+import { resolvePaths } from "../../protocol/paths.js";
+import { watchAddParams, watchRef } from "../../protocol/methods.js";
+import { deliveryPacket, reconciliationPacket, SessionDelivery } from "./delivery.js";
+import type { OpenCodeHost } from "./host.js";
+
+const prefix = "session/";
+const client = "session-source-watcher-opencode";
+const sessionId = z.string().regex(/^ses[\w-]{1,160}$/);
+const bindResult = z.object({ bindingId: z.string(), epoch: z.number().int().positive() });
+const reconcileInput = reconciliationPacket.extend({ sentAt: z.number().optional() });
+const addInput = watchAddParams.pick({ source: true, reason: true, changes: true });
+const refInput = watchRef.pick({ watch: true, expectedRevision: true }).required();
+type Binding = { connection: Connection; epoch: number; archived: boolean };
+
+function properties(required: string[], fields: Record<string, unknown> = {}) {
+  return { type: "object", required, properties: fields, additionalProperties: false };
+}
+
+const ref = properties(["watch", "expectedRevision"], { watch: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } });
+const tools = [
+  { name: "watch_add", method: "watch.add", description: "Watch a supported source in this session. Updates arrive on its next turn.",
+    input: properties(["source"], { source: { type: "string", maxLength: 2000 }, reason: { type: "string", maxLength: 200 }, changes: { type: "array", items: { type: "string" }, maxItems: 20 } }), schema: addInput },
+  { name: "watch_list", method: "watch.list", description: "List this session's watches, status and delivery gaps.", input: properties([]) },
+  { name: "watch_pending", method: "watch.pending", description: "Inspect delivery state for this session's watches.", input: properties([]) },
+  { name: "watch_pause", method: "watch.pause", description: "Pause a watch in this session.", input: ref, schema: refInput },
+  { name: "watch_resume", method: "watch.resume", description: "Resume a paused watch in this session.", input: ref, schema: refInput },
+  { name: "watch_remove", method: "watch.remove", description: "Remove a watch from this session.", input: ref, schema: refInput },
+] as const;
+
+class Adapter {
+  readonly hosts = new Set<OpenCodeHost>();
+  private readonly paths = resolvePaths();
+  private readonly bindings = new Map<string, Binding>();
+  private readonly enrolled = new Set<string>();
+  private readonly work = new Map<string, Promise<unknown>>();
+  private readonly controller = new AbortController();
+  private readonly identity: Promise<string>;
+  private readonly ready: Promise<void>;
+  private readonly timer: ReturnType<typeof setInterval>;
+  private refreshing = false;
+
+  constructor(host: OpenCodeHost) {
+    this.hosts.add(host);
+    this.identity = this.loadIdentity(host);
+    this.ready = this.restore(host);
+    void this.ready.catch(() => {});
+    this.timer = setInterval(() => void this.refresh(), 10_000);
+    this.timer.unref?.();
+  }
+
+  private async loadIdentity(host: OpenCodeHost) {
+    const stored = await host.storage.get("hostId");
+    if (stored !== undefined) return z.string().uuid().parse(stored);
+    const id = randomUUID();
+    await host.storage.set("hostId", id);
+    return id;
+  }
+
+  private get host(): OpenCodeHost {
+    const host = this.hosts.values().next().value;
+    if (!host) throw new Error("OpenCode watcher plugin has unloaded");
+    return host;
+  }
+
+  private async restore(host: OpenCodeHost) {
+    await this.identity;
+    let after: string | undefined;
+    do {
+      const page = await host.storage.scan({ prefix, limit: 100, ...(after ? { after } : {}) });
+      for (const { key } of page.entries) {
+        const id = sessionId.safeParse(key.slice(prefix.length));
+        if (key.startsWith(prefix) && id.success) this.enrolled.add(id.data);
+      }
+      after = page.next;
+    } while (after && !this.controller.signal.aborted);
+    queueMicrotask(() => void this.refresh());
+  }
+
+  private serial<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const current = (this.work.get(id) ?? Promise.resolve()).catch(() => {}).then(operation);
+    this.work.set(id, current);
+    const done = () => { if (this.work.get(id) === current) this.work.delete(id); };
+    void current.then(done, done);
+    return current;
+  }
+
+  private async refresh() {
+    if (this.refreshing) return;
+    if (!activation(this.paths).active) {
+      for (const { connection } of this.bindings.values()) connection.close();
+      this.bindings.clear();
+      return;
+    }
+    // Limit reconnect pressure; the daemon can serve multiple harnesses.
+    this.refreshing = true;
+    try {
+      const ids = [...this.enrolled];
+      for (let offset = 0; offset < ids.length && !this.controller.signal.aborted; offset += 4) {
+        await Promise.allSettled(ids.slice(offset, offset + 4).map((id) => this.serial(id, async () => {
+          if (this.enrolled.has(id)) await this.sync(id);
+        })));
+      }
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  private async sync(id: string): Promise<Binding> {
+    if (this.controller.signal.aborted || !activation(this.paths).active) throw new Error("The watcher is disabled or unloaded");
+    const session = await this.host.session.get({ sessionID: id }, { signal: AbortSignal.timeout(5000) });
+    if (session.id !== id) throw new Error("OpenCode returned a different session");
+    const archived = session.time.archived !== undefined;
+    const existing = this.bindings.get(id);
+    if (existing && !existing.connection.isClosed) {
+      if (existing.archived !== archived) {
+        await existing.connection.request("session.lifecycle", { state: archived ? "archived" : "resumed" });
+        existing.archived = archived;
+      }
+      return existing;
+    }
+    const hostId = await this.identity;
+    const envCommand = process.env.SSW_DAEMON_COMMAND;
+    const daemonCommand = envCommand ? z.array(z.string()).nonempty().parse(JSON.parse(envCommand)) :
+      ["node", fileURLToPath(new URL("./ssw.mjs", import.meta.url)), "daemon"];
+    const { connection } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand });
+    const delivery = new SessionDelivery(() => this.host, id, hostId);
+    try {
+      if (this.controller.signal.aborted) throw new Error("OpenCode watcher plugin has unloaded");
+      let binding: Binding | undefined;
+      connection.onRequest = (method, params) => this.serial(id, async () => {
+        if (!binding || this.bindings.get(id) !== binding || connection.isClosed || this.controller.signal.aborted) return { status: "unknown" };
+        if (method === "packet.deliver") {
+          const packet = deliveryPacket.parse(params);
+          if (packet.epoch !== binding.epoch) return { status: "unknown" };
+          if (!activation(this.paths).active || binding.archived) return { status: "not-admitted" };
+          return delivery.deliver(packet);
+        }
+        if (method === "packet.reconcile") {
+          const packet = reconcileInput.parse(params);
+          if (packet.epoch !== binding.epoch) return { status: "unknown" };
+          return delivery.reconcile(packet.packet, packet.sentAt);
+        }
+        throw new RemoteError(ERR.method, "Unknown watcher adapter method");
+      });
+      const result = bindResult.parse(await connection.request("session.bind", {
+        harness: "opencode", hostId, nativeSessionId: id, tier: "message",
+      }));
+      binding = { connection, epoch: result.epoch, archived };
+      await connection.request("session.lifecycle", { state: archived ? "archived" : "resumed" });
+      if (this.controller.signal.aborted) throw new Error("OpenCode watcher plugin has unloaded");
+      this.bindings.set(id, binding);
+      return binding;
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
+  }
+
+  async run(id: string, tool: typeof tools[number], input: unknown): Promise<unknown> {
+    await this.ready;
+    sessionId.parse(id);
+    const params = "schema" in tool ? tool.schema.parse(input) : {};
+    return this.serial(id, async () => {
+      if (!this.enrolled.has(id) && tool.method !== "watch.add") {
+        return { watches: [], hint: "Use watch_add to enroll the first source in this session." };
+      }
+      const { connection } = await this.sync(id);
+      try {
+        if (!this.enrolled.has(id)) {
+          await this.host.storage.set(`${prefix}${id}`, id);
+          this.enrolled.add(id);
+        }
+        return await connection.request(tool.method, params);
+      } catch (error) {
+        if (error instanceof RemoteError) return { error: error.message, code: error.code, current: error.data };
+        throw error;
+      }
+    });
+  }
+
+  async events(host: OpenCodeHost, signal: AbortSignal) {
+    try {
+      await this.ready;
+      const types = ["session.inbox.delivered", "session.inbox.cancelled", "session.archived", "session.unarchived", "session.deleted"];
+      if (signal.aborted) return;
+      for await (const event of host.event.subscribe({ types, signal })) {
+        const id = event.data.sessionID;
+        if (!id || !this.enrolled.has(id)) continue;
+        void this.serial(id, async () => {
+          if (signal.aborted || !this.enrolled.has(id)) return;
+          const binding = this.bindings.get(id);
+          if (event.type === "session.deleted") {
+            if (binding && !binding.connection.isClosed) await binding.connection.request("session.lifecycle", { state: "archived" });
+            binding?.connection.close();
+            this.bindings.delete(id);
+            this.enrolled.delete(id);
+            await this.host.storage.remove(`${prefix}${id}`);
+            await this.host.storage.remove(`receipt/${id}`);
+            return;
+          }
+          if (event.data.inboxID) {
+            const delivery = new SessionDelivery(() => this.host, id, await this.identity);
+            const state = event.type === "session.inbox.cancelled" ? "cancelled" : "consumed";
+            const packet = await delivery.record(event.data.inboxID, state);
+            if (packet && binding && !binding.connection.isClosed) {
+              await binding.connection.request("packet.progress", { packet, epoch: binding.epoch, status: state, receipt: event.data.inboxID });
+            }
+            return;
+          }
+          await this.sync(id);
+        }).catch(() => { /* Reconcile on the next daemon or session read. */ });
+      }
+    } catch { /* The periodic reconciliation still runs without the live stream. */ }
+  }
+
+  close() {
+    this.controller.abort();
+    clearInterval(this.timer);
+    for (const { connection } of this.bindings.values()) connection.close();
+    this.bindings.clear();
+  }
+}
+
+// OpenCode loads the plugin in each location. A shared module instance owns
+// the socket for a session, independent of how many locations are loaded.
+let adapter: Adapter | undefined;
+
+export default {
+  id: "session-source-watcher",
+  async setup(host: OpenCodeHost) {
+    const current = adapter ??= new Adapter(host);
+    current.hosts.add(host);
+    const events = new AbortController();
+    const dispose = () => {
+      events.abort();
+      current.hosts.delete(host);
+      if (!current.hosts.size) {
+        current.close();
+        if (adapter === current) adapter = undefined;
+      }
+    };
+    try {
+      await host.tool.transform((editor) => {
+        for (const tool of tools) {
+          const { name, description, input } = tool;
+          editor.add({ name, description, input, execute: async (args, context) => ({
+            content: JSON.stringify(await current.run(context.sessionID, tool, args)),
+          }) });
+        }
+      });
+      void current.events(host, events.signal);
+      return dispose;
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  },
+};

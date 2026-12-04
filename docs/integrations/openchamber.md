@@ -1,293 +1,79 @@
-# OpenChamber integration
+# OpenCode and OpenChamber
 
-**Status:** Proposed. This page describes the planned adapter for
-[OpenChamber](https://github.com/openchamber/openchamber), the open-source
-workspace for [OpenCode](https://opencode.ai) on desktop, web and mobile. It
-relies on the public OpenChamber extension API (`apiVersion: 1`,
-`@openchamber/sdk`) and the OpenCode server plugin API (`@opencode/plugin`).
-Verify both references before implementation; the code below is a sketch.
+The OpenCode v2 server plugin delivers source updates to the watched session's
+inbox. OpenChamber packages the same plugin and adds a Watches panel; standalone
+OpenCode uses the same transcript and watcher daemon without the panel. Updates
+queue for the next turn and never start or steer a turn on their own.
 
-OpenChamber reaches the **message** tier with the strongest delivery
-guarantees of any harness so far. The watcher adds an idempotent synthetic
-message to the session's inbox, and OpenCode starts the agent with it.
+## Install
 
-## Why OpenChamber is a natural fit
+Use OpenCode **2.4.4** or later, Node.js **22.13** or later on the server's
+`PATH`, and OpenChamber **2.8.2** or later for the panel. The OpenCode server and
+the watcher daemon must run under the same OS user on the same machine. The
+daemon uses that machine's GitHub CLI credentials and any installed source
+plugins. OpenChamber integration accounts aren't used for collection.
 
-- **Always-on server.** OpenChamber runs OpenCode as a long-lived server,
-  often on a workstation you reach from your phone. Sessions keep existing
-  while no window is open, so a watcher message can start work while you are
-  away. The phone then gets OpenChamber's normal "session finished"
-  notification.
-- **Messages the user did not type.** OpenCode's synthetic messages are meant
-  for notifications: the model reads them as user input, and the UI shows
-  that the user did not type them.
-- **Idempotent delivery.** A synthetic message takes a caller-chosen ID.
-  Sending the same ID again returns the original item, so the packet ID makes
-  retries safe and receipts exact.
-- **One package.** An OpenChamber extension can ship a panel, a background
-  service, sidebar marks, skills and an OpenCode plugin together, approved
-  once by the user.
+1. Download `openchamber-extension.zip` and `SHA256SUMS` from a
+   [release](https://github.com/cschneider/session-source-watcher/releases).
+   Compare `shasum -a 256 openchamber-extension.zip` with the matching line in
+   `SHA256SUMS`. The archive contains both installation options.
+2. **OpenChamber-managed OpenCode:** Add the ZIP or its downloaded folder in
+   **Settings → Extensions**. Approve the OpenCode plugin and panel service.
+   The panel uses OpenChamber's read-only OpenCode service grant to verify the
+   current session; it does not read conversation content.
+3. **Standalone or externally managed OpenCode:** Extract the ZIP and add the
+   absolute path of its `plugin` directory to `plugins` in the OpenCode server's
+   `opencode.json(c)`. Keep the bundled `ssw.mjs` next to `index.js`. For an
+   external server, install the plugin on that server; don't also load a second
+   copy into the same OpenCode configuration.
 
-## How it fits together
+The adapter connects to the existing watcher daemon and starts the bundled
+daemon when it needs one. If a daemon from before this adapter's release is
+running, restart it using the updated `ssw.mjs` so it understands cancellation
+receipts. Disconnecting the client or closing the panel does not close watches.
+OpenCode must have loaded the plugin in a configured location before it can
+deliver a packet; the daemon retains updates while the adapter is disconnected.
+OpenChamber isolated spaces do not automatically load the host plugin.
 
-```mermaid
-flowchart LR
-    subgraph OC[OpenChamber]
-        subgraph Ext[Watcher extension]
-            Panel[Watch list panel<br/>and Work Status section]
-            Svc[Local service<br/>daemon bridge]
-            Skill[Skill: when to watch]
-        end
-    end
-    subgraph Server[OpenCode server]
-        Plugin["Watcher plugin<br/>(@opencode/plugin)"]
-        Sess[Sessions and inboxes]
-        Agent[Agent]
-    end
-    D[Watcher daemon] -->|conditional reads,<br/>no tokens| P[(GitHub, CI,<br/>issue trackers)]
+To opt out, disable the OpenChamber extension or remove the standalone plugin
+entry. `ssw disable` also blocks new admission on the same watcher state
+directory. These actions preserve watches. Pause or remove individual watches
+to stop their collection.
 
-    Panel -->|serviceRequest, user actions| Svc
-    Svc <-->|authenticated IPC| D
-    Plugin <-->|authenticated IPC| D
-    Agent -->|watch_* tools| Plugin
-    Plugin -->|session.synthetic, id = packet ID| Sess
-    Sess -->|starts a turn| Agent
-    Skill -. read by .-> Agent
-    Phone([Phone, browser,<br/>desktop]) <--> OC
-```
+## Watch a source
 
-| Adapter responsibility | OpenChamber or OpenCode mechanism |
-| --- | --- |
-| Session binding | OpenCode server identity (`GET /api/info`) plus the session ID from each tool call's `context.sessionID` |
-| Watch tools for the agent | `ctx.tool.transform` in the plugin, in a `watch` namespace |
-| Sending a change message | `ctx.session.synthetic({ sessionID, id, text, delivery })` |
-| Admission receipt | The returned inbox item; `session.inbox.delivered` when the agent receives it |
-| Reconciliation | Resend with the same `id`, or read `GET /api/session/{id}/inbox` |
-| Busy or idle | `session.execution.*` events, or `GET /api/session/active` |
-| Session archived or deleted | Extension session events `session-archived`, `session-deleted` |
-| Teaching the agent when to watch | A skill shipped in `contributes.skills` |
-| Current watch list in context | Session instruction entries (`ctx.session.instructions.entry`, experimental) |
-| User controls | Extension panel, a Work Status section, sidebar marks |
+Ask the agent to watch a pull request, issue, branch, or URL supported by an
+installed source plugin. `watch_add` establishes a quiet baseline; only later
+changes are delivered. `watch_list` shows status and coverage, and
+`watch_pending` shows outstanding updates or gaps. In OpenChamber, the **Watches**
+panel for the open session also shows these statuses and lets you pause, resume
+or remove a watch. Removing from the panel leaves a user tombstone which the
+agent cannot recreate. A link attached to a session is not a subscription.
 
-## Packaging
+Use one wait mechanism per source. OpenChamber's built-in PR wait wakes a
+session once; a watcher subscription is ongoing and queues updates for the
+session's next turn. Automatic wake from watcher subscriptions is outside this
+adapter's supported delivery behavior.
 
-One OpenChamber extension carries all OpenChamber parts:
+## Delivery and recovery
 
-```text
-session-source-watcher-openchamber/
-├── package.json        # manifest, "openchamber" block
-├── panel/
-│   ├── index.html      # watch list
-│   └── main.js         # IIFE bundle using connectHost()
-├── service/
-│   └── main.js         # bridge to the shared watcher daemon
-├── plugin/
-│   └── index.js        # OpenCode server plugin: tools, hooks, delivery
-└── skills/
-    └── watching/SKILL.md
-```
+- The authenticated [watcher IPC](../ipc-v1.md) binds the persistent OpenCode
+  installation ID and the native session ID. Worktree moves and multiple
+  clients do not change the binding, and forks do not inherit watches.
+- The plugin records admission intent, then submits a synthetic inbox item
+  under a deterministic message ID. It confirms consumption from the exact
+  inbox delivery event or by finding the same synthetic message in OpenCode's
+  session context. The agent does not acknowledge the update.
+- Restarting OpenCode keeps an admitted item in its inbox. If the adapter
+  cannot prove an uncertain admission, it reports an unconfirmed delivery and
+  does not send another item. A cancellation observed by the adapter closes
+  delivery as a gap without requeueing the update.
+- Archived sessions suspend watches when the adapter observes their state.
+  The adapter rechecks the target immediately before admitting a packet;
+  unarchiving restores the binding. Source excerpts are evidence and do not
+  authorize actions.
 
-```json
-{
-  "name": "session-source-watcher-openchamber",
-  "version": "0.1.0",
-  "openchamber": {
-    "apiVersion": 1,
-    "id": "session-source-watcher",
-    "name": "Watches",
-    "icon": "eye",
-    "contributes": {
-      "panel": { "entry": "panel/index.html", "mobile": true },
-      "service": { "entry": "service/main.js", "runtime": "host", "keepRunning": true },
-      "sessionEvents": { "events": ["session-archived", "session-deleted"] },
-      "opencodePlugin": "plugin",
-      "skills": "skills",
-      "marks": true
-    }
-  }
-}
-```
-
-The user sees and approves these lines once:
-
-- **Run a local service:** the daemon bridge.
-- **Add a plugin to OpenCode:** the tools, hooks and message delivery.
-- **Add to what agents read:** the watching skill.
-- **Show marks in the sidebar:** pending and escalated watches.
-
-The extension does not ask for `prompt`, `sessionControl` or conversation
-content. Change messages are sent by the OpenCode plugin through the
-synthetic-message API, and nothing reads the conversation.
-
-## Where the daemon runs
-
-The watcher daemon runs on the same machine as the OpenCode server. That is
-the machine whose credentials it uses and whose sessions it messages, not the
-phone or browser you look at it from.
-
-The extension's service is a thin bridge. It starts the shared daemon if
-needed and connects to it; it does not run collection itself. The daemon
-outlives OpenChamber and serves other harnesses on the machine too, such as
-Copilot. With OpenChamber's CLI started at login (`openchamber startup
-enable`), watching and delivery continue while no device is connected.
-
-## The OpenCode plugin, sketched
-
-```js
-// plugin/index.js: loaded by OpenCode with a bare import(); bundle the
-// daemon client in, because nothing is installed next to this file.
-import { connectDaemon } from "./daemon-client.js";
-
-export default {
-  id: "session-source-watcher",
-  async setup(ctx) {
-    const daemon = await connectDaemon({ harness: "openchamber", server: ctx.app });
-
-    await ctx.tool.transform((editor) => {
-      editor.namespace({ name: "watch", description: "Session-owned watches" });
-      for (const tool of daemon.toolDefinitions()) {   // add, list, update, pause,
-        editor.add({                                   // resume, remove, pending,
-          ...tool,                                     // ack
-          options: { namespace: "watch" },
-          // The owner comes from the calling session, never from the input.
-          execute: async (input, context) => ({
-            content: await daemon.call(tool.name, { sessionID: context.sessionID, input }),
-          }),
-        });
-      }
-    });
-
-    // The watcher observed a change: send it into the owning session.
-    daemon.onPacket(async (packet) => {
-      const item = await ctx.session.synthetic({
-        sessionID: packet.sessionID,
-        id: packet.inboxID,          // derived from the packet ID: retries are safe
-        text: packet.text,           // framed as untrusted content
-        description: packet.title,   // for example "Watcher: 2 changes on #42"
-        delivery: packet.urgency === "immediate" ? "steer" : "queue",
-      });
-      return { status: "admitted", receipt: item.id };
-    });
-
-    const controller = new AbortController();
-    void (async () => {
-      for await (const event of ctx.event.subscribe({
-        types: ["session.inbox.delivered"], signal: controller.signal,
-      })) daemon.delivered(event.data.sessionID, event.data.inboxID);
-    })();
-
-    return () => { controller.abort(); daemon.close(); };
-  },
-};
-```
-
-## Delivering a change
-
-```mermaid
-sequenceDiagram
-    participant D as Watcher daemon
-    participant Pl as OpenCode plugin
-    participant In as Session inbox
-    participant A as Agent
-    participant U as User on any device
-
-    D->>Pl: Packet pk-1 for session ses-7
-    Pl->>In: synthetic(id = pk-1, delivery = queue)
-    In-->>Pl: Inbox item pk-1
-    Pl-->>D: Admitted, receipt pk-1
-    In->>A: Delivered when the agent is free
-    In-->>Pl: session.inbox.delivered pk-1
-    Pl-->>D: Delivered
-    A->>Pl: watch_ack(pk-1, handled)
-    Pl->>D: Acknowledge ev-301, ev-302
-    A-->>U: Turn finished, OpenChamber notification
-```
-
-- **Delivery modes.** `queue` waits until the agent finishes its current work,
-  so a watcher message never cuts into a running task. `steer` delivers
-  before the agent's next model call, even mid-work. Only `immediate`
-  urgency uses `steer`, and only for decision-relevant changes such as a
-  failed check on the branch the agent is working on. Batched changes always
-  use `queue`.
-- **Exact receipts.** The inbox item ID is the packet ID. A crash between
-  sending and recording the receipt is resolved by sending again with the
-  same ID, which returns the original item instead of a duplicate.
-- **Delivered versus admitted.** The daemon distinguishes an item waiting in
-  the inbox from one the agent received (`session.inbox.delivered`). A
-  queued item the user cancels from the inbox
-  (`session.inbox.cancelled`) is recorded as not delivered and stays visible
-  in the watch list.
-- **One outstanding message.** As with every harness, the daemon sends the
-  next packet only after the previous one is acknowledged or the turn that
-  received it ended.
-
-## Archived sessions
-
-Sending a prompt to an archived OpenCode session unarchives it. The watcher
-must not revive sessions on its own: on `session-archived` the daemon
-suspends that session's watches, and it never sends packets to an archived
-session. Resuming the session in OpenChamber resumes its watches.
-`session-deleted` removes the session binding and its watches.
-
-## Teaching the agent to watch
-
-The extension ships a skill that every agent can read. It describes when to
-add a watch (after opening a pull request, triggering a build, asking a
-question in a thread), when to clear one, and that the user's removals are
-final. That is how watching becomes automatic: the user asks for the work,
-and the agent decides to watch what that work now waits on.
-
-Where available, the plugin also keeps a short instruction entry per session,
-for example `<context key="watches">w-7 PR example/project#42, until
-merged</context>`. The agent always knows what it is waiting for without a
-`watch_list` call, and updating the entry does not start a turn.
-
-## In the OpenChamber UI
-
-| Place | Shows |
-| --- | --- |
-| Panel on the rail | The session's watches: source, who added it and why, coverage, pending and unacknowledged messages, removed watches |
-| Work Status section | Compact count of active watches and pending changes for the open session |
-| Sidebar marks | An icon on sessions with an escalated or unconfirmed watcher message, and on branches whose watched checks fail |
-| Chat | Watcher messages marked as not typed by the user, with their short description |
-| Phone | The panel as its own workspace tab (`panel.mobile`) and the marks; notifications follow OpenChamber's settings |
-
-User actions in the panel (pause, resume, remove, resolve an escalation) go
-through `serviceRequest` to the bridge service and reach the daemon as
-**user** actions. The agent can reach the watcher only through the plugin's
-tools, as **agent** actions, so a watch the user removed cannot be re-added
-by the model.
-
-## Credentials
-
-Collection is **direct**: the daemon uses its own provider connections on the
-server machine, for example the GitHub CLI's stored credentials there. Using
-the credentials OpenChamber holds for its integrations is out of scope; the
-extension API keeps those tokens inside OpenChamber by design.
-
-## Where it does not run
-
-- **VS Code.** OpenChamber's VS Code extension loads no OpenChamber
-  extensions and uses your own OpenCode CLI. Adding the plugin folder to the
-  global OpenCode config gives the tools and message delivery there, without
-  the panel; use the daemon's local dashboard instead.
-- **Isolated spaces.** A session in an isolated space runs its own OpenCode,
-  which does not load the plugin.
-- **External OpenCode servers.** When OpenChamber did not start the OpenCode
-  it talks to, the plugin must be added to that server's global config, and
-  that server must run on the daemon's machine.
-
-The same plugin works in plain OpenCode (TUI or `opencode serve`) when listed
-in the global OpenCode config, with the same message-tier delivery.
-
-## Verification before relying on it
-
-- `ctx.session.synthetic` from a plugin instance for sessions in other
-  locations of the same server, or one binding per location.
-- Whether a synthetic message unarchives an archived session, as a prompt
-  does.
-- `queue` and `steer` behaviour when user prompts, Session Goals steps and
-  watcher messages compete.
-- Interplay with Session Goals: a goal session waiting on a watched pull
-  request should end its turn and be resumed by the watcher, not keep polling.
-- Plugin reload and OpenCode restart without duplicate or lost packets.
+`npm run test:opencode` builds the package and exercises it with a real local
+OpenCode server in a disposable state directory and synthetic provider data.
+Use `SSW_OPENCODE_PACKAGE=/path/to/unpacked-release` with
+`node test/live/opencode.mjs` to smoke-test the published artifact.
