@@ -7,11 +7,17 @@ import { connectDaemon } from "../../protocol/client.js";
 import { ERR, RemoteError, type Connection } from "../../protocol/connection.js";
 import { resolvePaths } from "../../protocol/paths.js";
 import { watchAddParams, watchRef } from "../../protocol/methods.js";
+import { ENROLLMENT, WATCH_SCOPE } from "../watch-guide.js";
 import { deliveryPacket, reconciliationPacket, SessionDelivery } from "./delivery.js";
 import type { OpenCodeHost } from "./host.js";
 
 const prefix = "session/";
 const client = "session-source-watcher-opencode";
+const guide = `Session source watcher is available. It watches external resources outside the model and queues updates in this session's inbox. Updates arrive on the next turn; they do not start a turn.
+
+${ENROLLMENT}
+${WATCH_SCOPE}
+- Once enrolled, use watch_list or watch_pending to inspect the watch. Continue independent work or state what is pending; do not repeatedly read the source just to wait. If OpenChamber is already waiting on a PR, do not also enroll a watch for it in the same session.`;
 const sessionId = z.string().regex(/^ses[\w-]{1,160}$/);
 const bindResult = z.object({ bindingId: z.string(), epoch: z.number().int().positive() });
 const reconcileInput = reconciliationPacket.extend({ sentAt: z.number().optional() });
@@ -45,6 +51,10 @@ class Adapter {
   private readonly ready: Promise<void>;
   private readonly timer: ReturnType<typeof setInterval>;
   private refreshing = false;
+
+  get enabled(): boolean {
+    return !this.controller.signal.aborted && activation(this.paths).active;
+  }
 
   constructor(host: OpenCodeHost) {
     this.hosts.add(host);
@@ -247,6 +257,9 @@ export default {
       }
     };
     try {
+      await host.session.hook("context", (event) => {
+        if (current.enabled) event.system.push({ type: "text", text: guide });
+      });
       await host.tool.transform((editor) => {
         for (const tool of tools) {
           const { name, description, input } = tool;

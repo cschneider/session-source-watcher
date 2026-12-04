@@ -3,6 +3,7 @@
 // plugin has no runtime SDK dependency; OpenCode supplies the context.
 export interface OpenCodeHost {
   session: {
+    hook(name: "context", callback: (event: { system: { type: "text"; text: string }[] }) => void): Promise<unknown>;
     get(input: { sessionID: string }, options?: { signal: AbortSignal }): Promise<{
       id: string;
       time: { archived?: number };
