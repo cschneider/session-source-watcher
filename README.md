@@ -205,6 +205,8 @@ started, restarted and stopped by the watcher daemon; it only reads its
 provider, and keeps its own credentials. Its watches work like built-in ones:
 the same baselines, coverage, delivery and controls.
 
+- [Jira REST](plugins/jira/README.md) watches Apache Software Foundation Jira anonymously and supports additional Jira Server or Data Center instances with optional macOS Keychain PATs.
+
 ```sh
 npx ssw plugin check ./my-plugin --url <test resource>  # manifest and conformance checks
 npx ssw plugin install ./my-plugin                      # an explicit trust decision
