@@ -15,7 +15,7 @@ import type {
   WatchView,
 } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
-import { readableUrl, safeIcon, safeStatus, type IconPart, type SourceStatus } from "../core/source.js";
+import { safeIcon, safeStatus, sourceLabel, type IconPart, type SourceStatus } from "../core/source.js";
 import { accountRef, RESOLVE_DEADLINE_MS, withDeadline, type SourceRegistry } from "./registry.js";
 import type { AccountRef } from "../core/source.js";
 import type { Settings } from "./settings.js";
@@ -53,10 +53,7 @@ export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
 }
 
-export function sourceLabel(key: string, url?: string, type?: string): string {
-  if (url && type && !type.includes(".")) return readableUrl(url);
-  return key.startsWith("github.com/") ? key.slice("github.com/".length) : key;
-}
+export { sourceLabel } from "../core/source.js";
 
 function toMs(value: string | number | undefined): number | undefined {
   if (value === undefined) return undefined;

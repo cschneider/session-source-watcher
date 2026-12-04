@@ -51,7 +51,7 @@ jobs:
         run: npx playwright install --with-deps --only-shell chromium
       - name: Watches panel browser test
         if: runner.os == 'Linux'
-        run: node test/e2e/watches-browser.mjs
+        run: node test/e2e/watches-browser.mjs && node test/e2e/openchamber-panel.mjs
         env:
           WATCHES_SCREENSHOT_DIR: ${{ runner.temp }}/watches-screenshots
       - name: Upload Watches panel screenshots

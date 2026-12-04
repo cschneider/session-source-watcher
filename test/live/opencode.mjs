@@ -215,9 +215,18 @@ try {
   assert.deepEqual(await panel(other.id), []);
   const [watch] = await panel(id);
   assert.equal(watch.id, watches.watches[0].id, "same binding across worktree move and clients");
+  assert.equal(watch.label, "octo/app#7", "panel uses the source name rather than the watch ID");
+  assert.equal(watch.deliveries[0].state, "undeliverable", "panel shows the cancelled delivery in watch details");
+  const refreshed = await call(`/watches/${id}/refresh`, "POST");
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).refreshed, 1, "Refresh schedules a source read");
   const [paused] = await panel(id, "pause", { watch: watch.id, expectedRevision: watch.revision });
   assert.equal(paused.state, "paused");
   assert.deepEqual(await panel(id, "remove", { watch: paused.id, expectedRevision: paused.revision }), []);
+  const [restored] = await panel(id, "restore", { watch: paused.id });
+  assert.equal(restored.state, "paused");
+  assert.deepEqual((await panel(id, "clear-finished")).map(({ id, state }) => [id, state]), [[restored.id, "paused"]], "clear leaves nonterminal watches alone");
+  assert.deepEqual(await panel(id, "remove", { watch: restored.id, expectedRevision: restored.revision }), []);
   await rm(resultFile, { force: true });
   await api(`/api/session/${id}/command`, "POST", { name: "watcher-test", text: JSON.stringify({ name: "watch_add", args: { source } }) });
   assert.match(JSON.parse(await readFile(resultFile, "utf8")).error, /removed/i);
@@ -230,7 +239,11 @@ try {
   await stop();
   github.closeAllConnections();
   github.close();
-  const stopper = spawn(process.execPath, [join(build, "plugin/ssw.mjs"), "stop"], { env, stdio: "ignore" });
-  await once(stopper, "exit");
+  const lock = join(daemonState, "daemon.lock");
+  const pid = Number(await readFile(lock, "utf8").catch(() => ""));
+  if (Number.isSafeInteger(pid) && pid > 0) {
+    process.kill(pid, "SIGTERM");
+    await until(async () => !(await readFile(lock, "utf8").catch(() => "")), "test daemon shutdown");
+  }
   await rm(root, { recursive: true, force: true });
 }

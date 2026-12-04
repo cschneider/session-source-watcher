@@ -261,6 +261,11 @@ export function githubHost(collector: { source: string; type?: string }): string
 }
 
 /** A URL as people read it: host, path, query and fragment, decoded, without the scheme. */
+export function sourceLabel(key: string, url?: string, type?: string): string {
+  if (url && type && !type.includes(".")) return readableUrl(url);
+  return key.startsWith("github.com/") ? key.slice("github.com/".length) : key;
+}
+
 export function readableUrl(url: string): string {
   try {
     const parsed = new URL(url);
