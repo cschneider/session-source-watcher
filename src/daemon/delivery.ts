@@ -483,6 +483,10 @@ export class Delivery {
       // restarted harness may have lost its queue, so it can be downgraded.
       const rank = packet.state === "admitted" && packet.connection_epoch !== epoch ? 0 : (RANK[packet.state] ?? 0);
       switch (status) {
+        case "cancelled":
+          if (packet.delivery !== "chat") return false;
+          this.close(packetId, "undeliverable", now);
+          return true;
         case "admitted":
           if (rank >= 1) return false;
           this.store.run("UPDATE packets SET state = 'admitted', receipt = COALESCE(?, receipt), admitted_at = ?, connection_epoch = ? WHERE id = ?",

@@ -44,6 +44,8 @@ jobs:
         run: npm run test:e2e
       - name: Compile the ssw command line
         run: npm run build
+      - name: Package OpenCode and OpenChamber
+        run: npm run package:opencode
       - name: Install headless Chromium and system dependencies
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps --only-shell chromium

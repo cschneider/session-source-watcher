@@ -287,6 +287,12 @@ The steps behind the [overview diagram](#at-a-glance):
 - [Prior art](docs/prior-art.md): how related public projects are built and
   what this design takes from them.
 
+## Try it with OpenCode or OpenChamber
+
+Install the opt-in [OpenCode and OpenChamber adapter](docs/integrations/openchamber.md)
+to queue watcher updates for a session's next turn. OpenChamber adds a Watches
+panel to inspect and manage the session's watches.
+
 ## Try it with GitHub Copilot
 
 Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in

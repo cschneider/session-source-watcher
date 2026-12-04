@@ -1,4 +1,4 @@
-# Publishes the packaged Copilot extension when a version tag is pushed.
+# Publishes harness packages when a version tag is pushed.
 name: Release
 
 on:
@@ -34,14 +34,16 @@ jobs:
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - name: Type-check and test
         run: npm run typecheck && npm test && npm run test:e2e
-      - name: Package the Copilot extension
+      - name: Package the harness adapters
         run: |
           npm run package:copilot
+          npm run package:opencode
           mkdir release
           cp dist/copilot-plugin/com.github.copilot/extensions/session-source-watcher/extension.mjs release/
           cp dist/copilot-plugin/com.github.copilot/extensions/session-source-watcher/ssw.mjs release/
           tar -czf release/copilot-plugin.tar.gz -C dist copilot-plugin
-          (cd release && shasum -a 256 extension.mjs ssw.mjs copilot-plugin.tar.gz > SHA256SUMS)
+          (cd dist/openchamber-extension && zip -qr ../../release/openchamber-extension.zip .)
+          (cd release && shasum -a 256 extension.mjs ssw.mjs copilot-plugin.tar.gz openchamber-extension.zip > SHA256SUMS)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -49,6 +51,7 @@ jobs:
             release/extension.mjs
             release/ssw.mjs
             release/copilot-plugin.tar.gz
+            release/openchamber-extension.zip
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

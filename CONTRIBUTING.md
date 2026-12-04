@@ -27,6 +27,7 @@ harness SDKs and validate external data at runtime.
 | --- | --- | --- |
 | `npm run build` | `dist/`: `tsc` output of `src/`, one module per file | The `ssw` command (`npx ssw` in a checkout) |
 | `npm run package:copilot` | `dist/copilot-plugin/`: `extension.mjs` and `ssw.mjs`, each one esbuild bundle without `node_modules` | The Copilot extension, `install:copilot`, `test:e2e`, `test:live` |
+| `npm run package:opencode` | `dist/openchamber-extension/`: OpenCode plugin, bundled `ssw.mjs`, OpenChamber panel and service | Standalone OpenCode and the OpenChamber extension |
 | `npm run install:copilot` | The bundle copied to `~/.copilot/extensions/session-source-watcher/` | Local use with the Copilot CLI |
 | `npm run schemas` | `schemas/`: JSON Schemas and the OpenRPC document of the plugin protocol and evidence kinds | Plugin authors and receivers |
 
@@ -44,6 +45,7 @@ package publication is disabled.
 | `npm run test:e2e` | The packaged extension and bundled daemon against a stub SDK and a fake GitHub API (`test/e2e/`) | Seconds |
 | `npm run test:browser` | The real Watches panel with synthetic watch data in headless Chromium; checks controls, links, light/dark styling and narrow layout | Seconds |
 | `npm run test:live` | The packaged extension in real Copilot sessions (`test/live/`, see below) | About 20 minutes and AI credits |
+| `npm run test:opencode` | The package in a real OpenCode server with disposable storage and local synthetic providers | About a minute, no AI credits |
 
 `npm test` compiles into `.test-build/` and runs Node's test runner. To run
 selected tests:
@@ -146,7 +148,7 @@ the commit to be tagged has the same tree as the verified candidate; if it
 differs, rebuild and repeat the relevant checks on that commit. Push
 `v<version>` on the verified merge result. The `Release` workflow checks that the tag
 matches, runs the tests, and publishes `extension.mjs`, `ssw.mjs`,
-`copilot-plugin.tar.gz` and `SHA256SUMS` as a GitHub release. npm package
+`copilot-plugin.tar.gz`, `openchamber-extension.zip` and `SHA256SUMS` as a GitHub release. npm package
 publication stays disabled.
 
 ## Changes

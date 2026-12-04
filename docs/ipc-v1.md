@@ -111,6 +111,10 @@ acceptance cannot be established; the daemon reconciles rather than blindly
 resending. Upon reconnect the daemon can reconcile packets from older
 epochs. Packet and event IDs, not receipts or epochs, identify the work.
 
+A chat adapter can also report `cancelled` when the host confirms the user
+cancelled an inbox item. The daemon closes the packet as an undeliverable gap and
+does not retry it. Structured adapters cannot cancel delivery this way.
+
 `watch.pending` is a diagnostic view of outstanding delivery and gaps, not
 an inbox or a task list. Its result is capped (200 events, 20 packets and
 200 superseded status history entries).
