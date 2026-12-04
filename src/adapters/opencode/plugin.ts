@@ -173,6 +173,26 @@ class Adapter {
     }
   }
 
+  private async request(id: string, method: string, params: unknown) {
+    const { connection } = await this.sync(id);
+    if (!this.enrolled.has(id)) {
+      await this.host.storage.set(`${prefix}${id}`, id);
+      this.enrolled.add(id);
+    }
+    try {
+      return await connection.request(method, params);
+    } catch (error) {
+      if (!(error instanceof RemoteError && error.code === ERR.unauthorized && error.message === "This adapter binding has been replaced.")) {
+        throw error;
+      }
+      // The daemon rejected this call before running it. Discard the fenced
+      // socket and retry once on a fresh binding to the same native session.
+      connection.close();
+      const current = await this.sync(id);
+      return current.connection.request(method, params);
+    }
+  }
+
   async run(id: string, tool: typeof tools[number], input: unknown): Promise<unknown> {
     await this.ready;
     sessionId.parse(id);
@@ -181,13 +201,8 @@ class Adapter {
       if (!this.enrolled.has(id) && tool.method !== "watch.add") {
         return { watches: [], hint: "Use watch_add to enroll the first source in this session." };
       }
-      const { connection } = await this.sync(id);
       try {
-        if (!this.enrolled.has(id)) {
-          await this.host.storage.set(`${prefix}${id}`, id);
-          this.enrolled.add(id);
-        }
-        return await connection.request(tool.method, params);
+        return await this.request(id, tool.method, params);
       } catch (error) {
         if (error instanceof RemoteError) return { error: error.message, code: error.code, current: error.data };
         throw error;
