@@ -107,7 +107,7 @@ model tokens.
 The model wakes up only when the watcher sends it a message worth reading, and
 that message is already reduced to the changes that matter.
 
-**Status:** The daemon, GitHub pull-request, issue and branch watching, the `ssw`
+**Status:** The daemon, GitHub pull-request, issue, branch and Actions-run watching, the `ssw`
 command line and the GitHub Copilot extension are implemented. Other sources,
 the MCP server and further harness adapters are designed but not built yet.
 
@@ -342,7 +342,7 @@ panel to inspect and manage the session's watches.
 
 Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in
 (`gh auth login`, plus `gh auth login --hostname <host>` for GitHub Enterprise
-Server), whose credentials the watcher uses to read pull requests, issues and branches.
+Server), whose credentials the watcher uses to read pull requests, issues, branches and Actions runs.
 
 Install it from the plugin marketplace (see [Quick install](#quick-install)), or download `extension.mjs` and `ssw.mjs` from the
 [latest release](https://github.com/cschneider/session-source-watcher/releases/latest),
