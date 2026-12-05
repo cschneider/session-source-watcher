@@ -389,7 +389,9 @@ export class App {
         delivery,
         support?.version ?? null,
       );
-      if (hasRead) this.completeBaseline(id);
+      // A source that reports items at baseline needs a read made for this watch, not stored
+      // items from an earlier one (such as a run's previous attempt before a re-run).
+      if (hasRead && !adapter.baselineItems) this.completeBaseline(id);
       this.refreshCadence(group.id);
       // A structured watch needs its first snapshot now, also when it joins a source already read.
       if (this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
@@ -542,7 +544,8 @@ export class App {
         if (requested !== undefined) {
           const now = this.clock.now();
           if (!Number.isFinite(requested) || requested <= now) throw refuse("expiresAt must be in the future.", ERR.params);
-          expiresAt = actor.role === "agent" ? Math.min(requested, now + AGENT_MAX_EXPIRY_MS) : requested;
+          const max = Math.min(AGENT_MAX_EXPIRY_MS, adapter.maxExpiryS !== undefined ? adapter.maxExpiryS * 1000 : Infinity);
+          expiresAt = actor.role === "agent" ? Math.min(requested, now + max) : requested;
         }
       }
       this.store.run(

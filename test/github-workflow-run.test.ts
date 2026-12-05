@@ -26,6 +26,7 @@ class FakeActions {
   deploymentsStatus = 200;
   deployments: Array<{ environment: { id: number; name: string }; current_user_can_approve: boolean }> = [];
   annotationsStatus = 200;
+  jobsStatus = 200;
   annotations: Record<number, Array<{ annotation_level: string; message: string; path: string }>> = {};
   requests: string[] = [];
 
@@ -51,6 +52,7 @@ class FakeActions {
     }
     const attemptMatch = /^\/repos\/example\/project\/actions\/runs\/101\/attempts\/(\d+)(\/jobs)?$/.exec(pathname);
     if (attemptMatch && !attemptMatch[2]) return Response.json(this.run(Number(attemptMatch[1])));
+    if (attemptMatch && this.jobsStatus !== 200) return Response.json({}, { status: this.jobsStatus });
     if (attemptMatch) {
       const all = (this.jobs[Number(attemptMatch[1])] ?? []).map((job) => ({
         id: job.id, name: job.name, status: job.status, conclusion: job.conclusion,
@@ -130,7 +132,7 @@ it("reports an early job failure at once, then the failed run, and completes the
     actions.jobs[1] = actions.jobs[1].map((job) => ({ ...job, status: "completed", conclusion: job.conclusion ?? "success" }));
     await poll();
     await poll();
-    const transition = (await pending()).find((e) => e.summary.what === "status" && e.summary.detail === "Failed");
+    const transition = (await pending()).find((e) => e.summary.what === "run" && e.summary.detail === "completed · failure");
     assert.equal(transition?.urgency, "immediate");
     assert.equal((await watch(added.id)).state, "completed");
   } finally {
@@ -153,15 +155,14 @@ it("reports success batched, as its own turn, and completes the watch", async ()
     actions.jobs[1] = [{ id: 1, name: "build", status: "completed", conclusion: "success" }];
     await poll();
     await poll();
-    const transition = (await pending()).find((e) => e.summary.what === "status");
-    assert.equal(transition?.summary.detail, "Succeeded");
-    assert.match(String(transition?.summary.quote), /^Release: v1\.4\.0 \(push on v1\.4\.0\) · jobs 1\/1 done$/);
+    const transition = (await pending()).find((e) => e.summary.what === "run" && e.summary.detail === "completed · success");
+    assert.equal(transition?.summary.quote, "Release: v1.4.0 (push on v1.4.0)");
     assert.equal(transition?.urgency, "batched");
     assert.equal((await watch(added.id)).state, "completed");
     // Nothing else is pending: the batch wait alone sends it.
     h.clock.advance(31_000);
     await h.daemon.deliver();
-    assert.ok(client.last().text.includes("Succeeded"));
+    assert.ok(client.last().text.includes("completed · success"));
     assert.equal(client.last().urgency, "batched");
   } finally {
     client.close();
@@ -282,8 +283,9 @@ it("pages jobs, uses ETags, and reports a count mismatch as partial", async () =
   assert.equal(done.terminal, "completed");
   const unchanged = await adapter.read({ ...base, cache: done.cache });
   assert.equal(unchanged.units["run"]?.outcome, "unchanged");
-  assert.equal(unchanged.units["jobs"]?.outcome, "unchanged");
-  assert.equal(unchanged.calls, 1);
+  // More than one page: no ETag shortcut, every page is read again.
+  assert.equal(unchanged.units["jobs"]?.outcome, "full");
+  assert.equal(unchanged.calls, 3);
   actions.totalOffset = 1;
   const mismatch = await adapter.read({ ...base, cache: {} });
   assert.equal(mismatch.units["jobs"]?.outcome, "partial");
@@ -304,6 +306,141 @@ it("caps agent watch expiry at three days", async () => {
       source: url, reason: "release", policy: { expiresAt: new Date(h.clock.now() + 10 * 86_400_000).toISOString() },
     });
     assert.ok(Date.parse(added.expiresAt!) <= h.clock.now() + 3 * 86_400_000);
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("retries a failed final jobs read instead of ending the watch without the jobs", async () => {
+  const actions = new FakeActions();
+  actions.jobs[1] = [{ id: 1, name: "build", status: "in_progress", conclusion: null }];
+  const { h, client, pending, poll, watch } = await setup(actions);
+  try {
+    const added = await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    actions.updated++;
+    actions.status = "completed";
+    actions.conclusion = "failure";
+    actions.jobs[1] = [{ id: 1, name: "build", status: "completed", conclusion: "failure", step: "Compile" }];
+    actions.jobsStatus = 502;
+    await poll(); await poll();
+    assert.equal((await watch(added.id)).state, "active");
+    actions.jobsStatus = 200;
+    await poll(400_000); await poll(400_000); await poll(400_000);
+    assert.equal((await watch(added.id)).state, "completed");
+    assert.ok((await pending()).some((e) => e.summary.what === "job build" && e.urgency === "immediate"));
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("reports a finished run once even when the first read failed", async () => {
+  const actions = new FakeActions();
+  actions.status = "completed";
+  actions.conclusion = "failure";
+  actions.jobs[1] = [{ id: 2, name: "test", status: "completed", conclusion: "failure" }];
+  actions.runStatus = 502;
+  const { h, client, pending, poll } = await setup(actions);
+  try {
+    await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    actions.runStatus = 200;
+    await poll(400_000); await poll(400_000);
+    assert.ok((await pending()).some((e) => e.summary.what === "run" && e.urgency === "immediate"));
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("does not report the previous attempt's failure when a run URL is added again after a re-run", async () => {
+  const actions = new FakeActions();
+  actions.status = "completed";
+  actions.conclusion = "failure";
+  actions.jobs[1] = [{ id: 2, name: "test", status: "completed", conclusion: "failure" }];
+  const { h, client, pending, poll, watch } = await setup(actions);
+  try {
+    const first = await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect(); await poll();
+    assert.equal((await watch(first.id)).state, "completed");
+    const before = (await pending()).length;
+    actions.attempt = 2; actions.updated++; actions.status = "queued"; actions.conclusion = null;
+    actions.jobs[2] = [{ id: 12, name: "test", status: "queued", conclusion: null }];
+    const second = await client.request<WatchView>("watch.add", { source: url });
+    await poll();
+    assert.ok(!(await pending()).slice(before).some((e) => e.watch === second.label && e.urgency === "immediate"));
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("keeps watch_update within the three-day cap and links attempt watches to their attempt", async () => {
+  const actions = new FakeActions();
+  const { h, client } = await setup(actions);
+  try {
+    const added = await client.request<WatchView>("watch.add", { source: `${url}/attempts/1` });
+    const updated = await client.request<WatchView>("watch.update", {
+      watch: added.id, expectedRevision: added.revision, policy: { expiresAt: new Date(h.clock.now() + 20 * 86_400_000).toISOString() },
+    });
+    assert.ok(Date.parse(updated.expiresAt!) <= h.clock.now() + 3 * 86_400_000);
+    const adapter = new GitHubWorkflowRunSource(new GitHubApi({ token: async () => "test", fetch: actions.fetch as typeof fetch }));
+    const c = adapter.canonicalize(`${url}/attempts/1`);
+    const read = await adapter.read({ key: c.key, locator: c.locator, account: "t", dueUnits: ["run", "jobs", "approvals", "annotations"],
+      categories: ["state", "jobs"], items: new Map(), checkpoints: new Map(), cache: {}, final: false, cadenceS: 60, now: 0, signal: AbortSignal.timeout(5_000) });
+    const run = (read.units["run"] as { items: Array<{ summary: Record<string, unknown> }> }).items[0]!;
+    assert.equal(run.summary["url"], `${url}/attempts/1`);
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("does not keep a jobs ETag after a failed later page or for runs over one page", async () => {
+  const actions = new FakeActions();
+  actions.jobs[1] = Array.from({ length: 150 }, (_, i) => ({ id: i + 1, name: `j${i}`, status: "in_progress", conclusion: null }));
+  const adapter = new GitHubWorkflowRunSource(new GitHubApi({ token: async () => "test", fetch: actions.fetch as typeof fetch }));
+  const c = adapter.canonicalize(url);
+  const read = await adapter.read({ key: c.key, locator: c.locator, account: "t", dueUnits: ["run", "jobs", "approvals", "annotations"],
+    categories: ["state", "jobs"], items: new Map(), checkpoints: new Map(), cache: {}, final: false, cadenceS: 60, now: 0, signal: AbortSignal.timeout(5_000) });
+  assert.equal(read.cache["jobs.etag"], undefined);
+});
+
+it("reports a run's completion even when its jobs are never read completely", async () => {
+  const actions = new FakeActions();
+  actions.jobs[1] = [{ id: 1, name: "build", status: "in_progress", conclusion: null }];
+  const { h, client, pending, poll, watch } = await setup(actions);
+  try {
+    const added = await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    actions.updated++;
+    actions.status = "completed";
+    actions.conclusion = "success";
+    actions.jobs[1] = [{ id: 1, name: "build", status: "completed", conclusion: "success" }];
+    actions.totalOffset = 5; // the declared count never matches: jobs stay partial
+    await poll(); await poll(); await poll();
+    assert.equal((await watch(added.id)).state, "completed");
+    assert.ok((await pending()).some((e) => e.summary.what === "run" && e.summary.detail === "completed · success" && e.urgency === "batched"));
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("reports a re-run that already failed when first seen at once", async () => {
+  const actions = new FakeActions();
+  actions.jobs[1] = [{ id: 1, name: "build", status: "in_progress", conclusion: null }];
+  const { h, client, pending, poll } = await setup(actions);
+  try {
+    await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    actions.attempt = 2; actions.updated++; actions.status = "completed"; actions.conclusion = "failure";
+    actions.jobs[2] = [{ id: 11, name: "build", status: "completed", conclusion: "failure" }];
+    await poll();
+    const run = (await pending()).find((e) => e.summary.what === "new attempt");
+    assert.equal(run?.urgency, "immediate");
   } finally {
     client.close();
     await h.cleanup();

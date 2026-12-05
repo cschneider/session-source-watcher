@@ -157,10 +157,12 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     if (status === "completed") {
       // GitHub can report a run completed while it still finalizes jobs; wait for it to settle.
       if (jobs.some((item) => item.projection["status"] !== "completed")) return undefined;
-      if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "batched");
-      if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "immediate");
-      if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "immediate");
-      return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "batched");
+      // The run's own completion change is the message; the status only updates the watch list,
+      // because it needs complete job coverage, which a very large run may never reach.
+      if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "passive");
+      if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "passive");
+      if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "passive");
+      return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "passive");
     }
     if (status === "waiting") {
       const envs = [...items.entries()].filter(([key]) => key.startsWith("approval:")).map(([, item]) => str(item.summary["name"])).filter(Boolean);
@@ -177,15 +179,16 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
 
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {
     if (category === "jobs") return summary["failing"] === 1 && kind !== "removed" ? "immediate" : "passive";
+    // The run's completion, also of a new attempt seen only once finished, and of a run that had
+    // already finished when the watch was added: a failure at once, any other conclusion batched.
+    if (summary["completed"] === 1 && kind !== "removed") return summary["failing"] === 1 ? "immediate" : "batched";
     if (summary["what"] === "new attempt") return "batched";
-    // A run that had already failed when the watch was added is reported once, at once.
-    if (kind === "existing" && summary["failing"] === 1) return "immediate";
     return "passive";
   }
 
   /** Job failures stay urgent when the watching account started the run, as it usually did. */
   keepsOwnUrgency(observation: { category: string; summary: Record<string, string | number> }): boolean {
-    return observation.category === "jobs" && observation.summary["failing"] === 1;
+    return (observation.category === "jobs" && observation.summary["failing"] === 1) || observation.summary["completed"] === 1;
   }
 
   /** A run that already finished when the watch is added is reported once. */
@@ -242,7 +245,6 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     const attempt = locator.attempt ?? current.run_attempt ?? 1;
     const status = current.status ?? "";
     const completed = status === "completed";
-    if (completed) result.terminal = "completed";
 
     // 2. Jobs of the current attempt.
     let jobItems: ObservedItem[] | undefined;
@@ -267,6 +269,11 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     } else {
       result.units[JOBS] = { outcome: "unchanged" };
     }
+
+    // A completed run ends the watch only after its jobs were read, so a failed final sweep is
+    // retried instead of ending the watch without the job results. A partial read (more jobs
+    // than the page limit) is as complete as it will get and ends it with a visible gap.
+    if (completed && result.units[JOBS]?.outcome !== "failed") result.terminal = "completed";
 
     // 3. Pending deployments, only while the run waits.
     result.units[APPROVALS] = await this.approvals(input, base, scope, status, cache, result);
@@ -303,8 +310,9 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
         ref,
         sha: str(current.head_sha).slice(0, 7),
         attempt,
+        completed: current.status === "completed" ? 1 : 0,
         failing: current.status === "completed" && RUN_FAILED.has(str(current.conclusion)) ? 1 : 0,
-        url: runPath(input.locator),
+        url: `${runPath(input.locator)}${input.locator.attempt ? `/attempts/${input.locator.attempt}` : ""}`,
       },
     };
   }
@@ -359,6 +367,7 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     let total = 0;
     let pages = 0;
     let complete = true;
+    let firstEtag: string | undefined;
     while (url) {
       if (pages >= MAX_JOB_PAGES) { complete = false; break; }
       result.calls! += 1;
@@ -368,8 +377,9 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
       if (!parsed.success) { complete = false; break; }
       if (pages === 0) {
         total = parsed.data.total_count;
-        if (response.etag) cache["jobs.etag"] = response.etag;
-        else delete cache["jobs.etag"];
+        firstEtag = response.etag;
+        // Any earlier ETag no longer describes a stored snapshot once this read starts.
+        delete cache["jobs.etag"];
         cache["jobs.attempt"] = String(attempt);
       }
       jobs.push(...parsed.data.jobs);
@@ -377,7 +387,9 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
       url = response.next;
     }
     if (jobs.length !== total) complete = false;
-    if (!complete) delete cache["jobs.etag"];
+    // The first page's ETag covers only that page, so it is a valid shortcut only when the whole
+    // run fits on it and every page was read.
+    if (complete && pages === 1 && firstEtag) cache["jobs.etag"] = firstEtag;
     const items = jobs.map((entry): ObservedItem => {
       const conclusion = entry.conclusion ?? null;
       const failing = FAILED.has(conclusion ?? "");
