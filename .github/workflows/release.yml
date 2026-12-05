@@ -1,7 +1,6 @@
 # Publishes harness packages when a version tag is pushed. A release tag (v1.2.0) must be on a
-# commit whose harness/ matches its build, and moves the next branch to it; a pre-release tag
-# (v1.2.0-rc.1) moves only next and is published as a GitHub pre-release. main is the stable
-# channel: it carries harness/ from the release that last updated it.
+# commit whose harness/ matches its build, and moves release and next to it. A pre-release
+# tag (v1.2.0-rc.1) moves only next and is published as a GitHub pre-release.
 name: Release
 
 on:
@@ -74,11 +73,9 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag \
             $([ "$PRERELEASE" = true ] && echo --prerelease)
-      # main carries the built packages of the latest release in harness/ (installable directly by
-      # OpenChamber and the Copilot marketplace); next follows every tag. A release tag must match
-      # the committed harness/, and next moves to it. A pre-release tag gets one commit on top of
-      # the tagged commit that rebuilds harness/ with the pre-release version, and next moves there.
-      - name: Publish the next branch
+      # Stable builds go to release and next. A pre-release build gets one packaging
+      # commit above the tag and is offered only on next. Neither path writes main.
+      - name: Publish the distribution branches
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -88,5 +85,8 @@ jobs:
             npm run --silent package:harness
             git add -A harness package.json package-lock.json
             git commit --quiet -m "release: $GITHUB_REF_NAME"
+            refs=(+HEAD:refs/heads/next)
+          else
+            refs=(HEAD:refs/heads/release +HEAD:refs/heads/next)
           fi
-          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/next
+          git push --quiet --atomic "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${refs[@]}"

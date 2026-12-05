@@ -16,8 +16,8 @@ daemon uses that machine's GitHub CLI credentials and any installed source
 plugins. OpenChamber integration accounts aren't used for collection.
 
 1. **Updates offered in OpenChamber:** in **Settings → Extensions**, add the Git URL
-   `https://github.com/cschneider/session-source-watcher.git` and approve the OpenCode plugin and
-   panel service. `main` carries the built extension of the latest release in `harness/`, and
+   `https://github.com/cschneider/session-source-watcher.git#release` and approve the OpenCode plugin and
+   panel service. `release` carries the built extension of the latest stable release in `harness/`, and
    OpenChamber offers each release as an update; add `#next` to the URL to get release candidates
    as well. An install from the former `#openchamber` or `#openchamber-next` branch gets no more
    updates; remove it and add this URL. A ZIP install is not updated; remove it before adding the Git URL. Watches are

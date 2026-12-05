@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Builds the installable harness packages into harness/, which is committed so that main and next
+// Builds the installable harness packages into harness/, which is committed so that release and next
 // can be installed directly: OpenChamber reads the `openchamber` manifest in the root package.json
 // (it cannot install from a subdirectory), and the Copilot marketplace points at harness/copilot.
 // `--check` rebuilds into a temporary directory and fails if the committed files differ.

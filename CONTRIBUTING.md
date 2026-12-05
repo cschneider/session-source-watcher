@@ -145,16 +145,17 @@ and rebuild the candidate without publishing a tag.
 
 Set `version` in `package.json` in the pull request and run `npm run package:harness`, which
 rebuilds the committed `harness/` packages and the `openchamber` manifest in `package.json`.
-`main` and `next` are the only install channels: OpenChamber installs the repository root and
+`main` is the development branch. `release` (stable) and `next` (preview) are the only install
+channels: OpenChamber installs the repository root and
 the Copilot marketplace installs `harness/copilot`, so `harness/` changes only in release pull
 requests. After merge, check that
 the commit to be tagged has the same tree as the verified candidate; if it
 differs, rebuild and repeat the relevant checks on that commit. Push
 `v<version>` on the verified merge result. The `Release` workflow checks that the tag
 matches, runs the tests, checks that `harness/` matches the build (`npm run package:harness:check`),
-moves `next` to the tag and publishes `extension.mjs`, `ssw.mjs`,
+moves `release` and `next` to the tag and publishes `extension.mjs`, `ssw.mjs`,
 `copilot-plugin.tar.gz`, `openchamber-extension.zip` and `SHA256SUMS` as a GitHub release. npm package
-publication stays disabled.
+publication stays disabled. A release candidate updates `next` only.
 
 ## Changes
 

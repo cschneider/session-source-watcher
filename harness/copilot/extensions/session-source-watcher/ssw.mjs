@@ -12447,7 +12447,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.1" : "dev";
+    RELEASE = true ? "0.6.5" : "dev";
   }
 });
 
@@ -19232,10 +19232,10 @@ var init_workflowRun = __esm({
         const make = (state, label, turn, tone, urgency3) => ({ state, label, turn, tone, icon: ICON, ...summary2 ? { summary: summary2 } : {}, ...urgency3 ? { urgency: urgency3 } : {} });
         if (status === "completed") {
           if (jobs.some((item) => item.projection["status"] !== "completed")) return void 0;
-          if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "batched");
-          if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "immediate");
-          if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "immediate");
-          return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "batched");
+          if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "passive");
+          if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "passive");
+          if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "passive");
+          return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "passive");
         }
         if (status === "waiting") {
           const envs = [...items2.entries()].filter(([key]) => key.startsWith("approval:")).map(([, item]) => str2(item.summary["name"])).filter(Boolean);
@@ -19258,13 +19258,13 @@ var init_workflowRun = __esm({
       }
       urgency(category2, summary2, kind) {
         if (category2 === "jobs") return summary2["failing"] === 1 && kind !== "removed" ? "immediate" : "passive";
+        if (summary2["completed"] === 1 && kind !== "removed") return summary2["failing"] === 1 ? "immediate" : "batched";
         if (summary2["what"] === "new attempt") return "batched";
-        if (kind === "existing" && summary2["failing"] === 1) return "immediate";
         return "passive";
       }
       /** Job failures stay urgent when the watching account started the run, as it usually did. */
       keepsOwnUrgency(observation) {
-        return observation.category === "jobs" && observation.summary["failing"] === 1;
+        return observation.category === "jobs" && observation.summary["failing"] === 1 || observation.summary["completed"] === 1;
       }
       /** A run that already finished when the watch is added is reported once. */
       baselineItems(items2) {
@@ -19314,7 +19314,6 @@ var init_workflowRun = __esm({
         const attempt = locator.attempt ?? current.run_attempt ?? 1;
         const status = current.status ?? "";
         const completed = status === "completed";
-        if (completed) result.terminal = "completed";
         let jobItems;
         const jobsKnown = cache["jobs.attempt"] === String(attempt) && cache["jobs.etag"] !== void 0;
         const awaitingAnnotation = this.pendingFailures(input, attempt, result, cache).next().done === false;
@@ -19334,6 +19333,7 @@ var init_workflowRun = __esm({
         } else {
           result.units[JOBS] = { outcome: "unchanged" };
         }
+        if (completed && result.units[JOBS]?.outcome !== "failed") result.terminal = "completed";
         result.units[APPROVALS] = await this.approvals(input, base, scope, status, cache, result);
         result.units[ANNOTATIONS] = await this.annotations(input, base, scope, attempt, cache, result);
         if (jobItems) {
@@ -19364,8 +19364,9 @@ var init_workflowRun = __esm({
             ref,
             sha: str2(current.head_sha).slice(0, 7),
             attempt,
+            completed: current.status === "completed" ? 1 : 0,
             failing: current.status === "completed" && RUN_FAILED.has(str2(current.conclusion)) ? 1 : 0,
-            url: runPath(input.locator)
+            url: `${runPath(input.locator)}${input.locator.attempt ? `/attempts/${input.locator.attempt}` : ""}`
           }
         };
       }
@@ -19418,6 +19419,7 @@ var init_workflowRun = __esm({
         let total = 0;
         let pages = 0;
         let complete2 = true;
+        let firstEtag;
         while (url2) {
           if (pages >= MAX_JOB_PAGES) {
             complete2 = false;
@@ -19433,8 +19435,8 @@ var init_workflowRun = __esm({
           }
           if (pages === 0) {
             total = parsed.data.total_count;
-            if (response.etag) cache["jobs.etag"] = response.etag;
-            else delete cache["jobs.etag"];
+            firstEtag = response.etag;
+            delete cache["jobs.etag"];
             cache["jobs.attempt"] = String(attempt);
           }
           jobs.push(...parsed.data.jobs);
@@ -19442,7 +19444,7 @@ var init_workflowRun = __esm({
           url2 = response.next;
         }
         if (jobs.length !== total) complete2 = false;
-        if (!complete2) delete cache["jobs.etag"];
+        if (complete2 && pages === 1 && firstEtag) cache["jobs.etag"] = firstEtag;
         const items2 = jobs.map((entry) => {
           const conclusion = entry.conclusion ?? null;
           const failing = FAILED.has(conclusion ?? "");
@@ -20303,7 +20305,7 @@ var init_app = __esm({
             delivery,
             support?.version ?? null
           );
-          if (hasRead) this.completeBaseline(id4);
+          if (hasRead && !adapter.baselineItems) this.completeBaseline(id4);
           this.refreshCadence(group.id);
           if (this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
           this.audit(actor, "watch.add", id4, { source: key, changes, reason: params.reason });
@@ -20451,7 +20453,8 @@ var init_app = __esm({
             if (requested !== void 0) {
               const now = this.clock.now();
               if (!Number.isFinite(requested) || requested <= now) throw refuse("expiresAt must be in the future.", ERR.params);
-              expiresAt = actor.role === "agent" ? Math.min(requested, now + AGENT_MAX_EXPIRY_MS) : requested;
+              const max = Math.min(AGENT_MAX_EXPIRY_MS, adapter.maxExpiryS !== void 0 ? adapter.maxExpiryS * 1e3 : Infinity);
+              expiresAt = actor.role === "agent" ? Math.min(requested, now + max) : requested;
             }
           }
           this.store.run(
@@ -21405,7 +21408,7 @@ var init_collector = __esm({
                   row.id
                 );
               }
-            } else if (row.baselined_at === null) {
+            } else if (row.baselined_at === null && !(adapter.baselineItems && Object.values(result.units).some((unit) => unit.outcome === "failed"))) {
               this.app.completeBaseline(row.id);
               affected.add(row.binding_id);
             }

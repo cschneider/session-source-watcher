@@ -10,7 +10,7 @@ only when something actually happens.**
 **OpenChamber:** in **Settings → Extensions → Add extension**, paste
 
 ```text
-https://github.com/cschneider/session-source-watcher.git
+https://github.com/cschneider/session-source-watcher.git#release
 ```
 
 and choose **Allow and enable**. New releases are offered as updates on the same page.

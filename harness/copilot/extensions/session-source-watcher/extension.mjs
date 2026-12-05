@@ -304,7 +304,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.1" : "dev";
+    RELEASE = true ? "0.6.5" : "dev";
   }
 });
 
@@ -563,15 +563,20 @@ function removedSection(list) {
 document.getElementById("refresh").append(refreshButton());
 let lastPayload;
 let lastRequest = 0;
+/** A background refresh waits only while a control is being edited; open rows survive a re-render. */
+function editing(w) {
+  const active = document.activeElement;
+  return Boolean(active && w.contains(active) && (active.matches("input, select, textarea") || active.isContentEditable));
+}
 async function load(background = false) {
   const w = document.getElementById("watches");
-  if (background && w.contains(document.activeElement)) return;
+  if (background && editing(w)) return;
   const request = ++lastRequest;
   const context = currentContext();
   try {
     const data = await call("/api/state");
     if (request !== lastRequest || context !== currentContext()) return;
-    if (background && w.contains(document.activeElement)) return;
+    if (background && editing(w)) return;
     document.getElementById("error").textContent = "";
     const payload = JSON.stringify(data);
     if (background && payload === lastPayload) {
