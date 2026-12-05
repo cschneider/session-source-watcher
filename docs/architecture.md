@@ -1,7 +1,7 @@
 # Session source watcher architecture
 
 **Status:** The implementation includes the core, the daemon, the GitHub
-pull-request, issue and branch sources, source plugins and the Copilot adapter as designed in
+pull-request, issue, branch and Actions-run sources, source plugins and the Copilot adapter as designed in
 [watcher.md](design/watcher.md) and [copilot-plugin.md](design/copilot-plugin.md),
 and the [OpenCode and OpenChamber adapter](integrations/openchamber.md);
 the rest of this document is the target architecture. The conversation-facing
