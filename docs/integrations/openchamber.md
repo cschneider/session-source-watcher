@@ -37,9 +37,11 @@ plugins. OpenChamber integration accounts aren't used for collection.
    copy into the same OpenCode configuration.
 
 The adapter connects to the existing watcher daemon and starts the bundled
-daemon when it needs one. If a daemon from before this adapter's release is
-running, restart it using the updated `ssw.mjs` so it understands cancellation
-receipts. Disconnecting the client or closing the panel does not close watches.
+daemon when it needs one. When the running daemon is from an older release, the
+adapter stops it once and starts its own, so an update takes effect without a
+manual restart; a newer daemon, such as one started by a newer Copilot extension, is
+kept. Watches survive the restart. The Watches panel updates as soon as a read is
+committed. Disconnecting the client or closing the panel does not close watches.
 OpenCode must have loaded the plugin in a configured location before it can
 deliver a packet; the daemon retains updates while the adapter is disconnected.
 OpenChamber isolated spaces do not automatically load the host plugin.

@@ -25,6 +25,9 @@ import {
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
 import { pluginRef } from "../protocol/methods.js";
+import { z } from "zod";
+
+const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
 import type { PluginManager } from "../plugin/manager.js";
 import type { Actor, App } from "./app.js";
 import type { AdapterLink, Delivery } from "./delivery.js";
@@ -199,6 +202,11 @@ export class IpcServer {
         return this.app.refresh(this.actor(peer), parse(sessionScope, params).session);
       case "watch.list":
         return this.app.list(this.actor(peer), parse(sessionScope, params).session);
+      case "watch.changed": {
+        this.actor(peer);
+        const { after, timeoutMs } = parse(changedParams, params);
+        return { revision: await this.app.waitForViewChange(after, Math.min(timeoutMs ?? 25_000, 25_000)) };
+      }
       case "watch.pending":
         return this.app.pending(this.actor(peer), parse(sessionScope, params).session);
       case "watch.ack":

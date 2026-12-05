@@ -328,4 +328,24 @@ if (globalThis.watcherHost) globalThis.watcherHost.onSession(() => {
   void load();
 });
 else void load();
-setInterval(() => { if (!document.hidden) void load(true); }, 5000);
+// The daemon answers /api/changed once something a watch list shows changed, so the list updates
+// as soon as a read is committed. Polling every 5 seconds remains the fallback when that fails.
+let viewRevision = -1;
+let following = false;
+async function follow() {
+  if (following) return;
+  following = true;
+  for (;;) {
+    try {
+      const reply = await call("/api/changed?after=" + viewRevision);
+      const changed = reply.revision !== viewRevision;
+      viewRevision = reply.revision;
+      if (changed && !document.hidden) await load(true);
+    } catch {
+      following = false;
+      return;
+    }
+  }
+}
+setInterval(() => { if (!document.hidden) void load(true); if (!following) void follow(); }, 5000);
+void follow();

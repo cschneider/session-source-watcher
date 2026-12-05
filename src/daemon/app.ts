@@ -103,6 +103,34 @@ export class App {
 
   emit(kind: "watches" | "events" | "binding", bindingId?: string): void {
     for (const listener of this.listeners) listener(kind, bindingId);
+    this.viewChanged();
+  }
+
+  private viewRevision = 0;
+  private readonly viewWaiters = new Set<() => void>();
+
+  /** Something a watch list shows may have changed: wake clients waiting in `watch.changed`. */
+  viewChanged(): void {
+    this.viewRevision++;
+    for (const wake of [...this.viewWaiters]) wake();
+  }
+
+  /**
+   * Resolve with the view revision once it is newer than `after`, or after `timeoutMs`. Watch-list
+   * clients wait here instead of polling, so a read's result shows as soon as it is committed.
+   */
+  waitForViewChange(after: number, timeoutMs: number): Promise<number> {
+    if (after !== this.viewRevision) return Promise.resolve(this.viewRevision);
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.viewWaiters.delete(done);
+        resolve(this.viewRevision);
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      this.viewWaiters.add(done);
+    });
   }
 
   private audit(actor: Actor | "system", action: string, subscriptionId: string | null, detail: unknown): void {

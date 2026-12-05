@@ -36,8 +36,8 @@ createServer({ requestTimeout: 10_000 }, async (request, response) => {
   if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) return json(401, { error: "Unauthorized" });
   const url = new URL(request.url ?? "/", "http://localhost");
   if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
-  const route = /^\/watches\/(ses[\w-]{1,160})(?:\/(pause|resume|remove|wake|restore|refresh))?$/.exec(url.pathname);
-  if (!route || (route[2] ? request.method !== "POST" : request.method !== "GET")) return json(404, { error: "Unknown Watches action" });
+  const route = /^\/watches\/(ses[\w-]{1,160})(?:\/(pause|resume|remove|wake|restore|refresh|changed))?$/.exec(url.pathname);
+  if (!route || (route[2] && route[2] !== "changed" ? request.method !== "POST" : request.method !== "GET")) return json(404, { error: "Unknown Watches action" });
   const [, session, action] = route;
   try {
     const ref = action && Object.hasOwn(mutations, action) ? await body(request, action === "restore") : undefined;
@@ -55,10 +55,15 @@ createServer({ requestTimeout: 10_000 }, async (request, response) => {
       if (bindings.length > 1) return json(409, { error: "More than one OpenCode installation has this session ID" });
       if (!bindings[0]) {
         if (action === "refresh") return json(200, { refreshed: 0 });
+        if (action === "changed") return json(200, { revision: -1 });
         if (action) return json(404, { error: "This session has no watcher binding" });
         return json(200, { watches: [], removed: [], pending: { events: [], history: [] } });
       }
       const scope = { session: bindings[0].id };
+      if (action === "changed") {
+        const after = Number(url.searchParams.get("after") ?? -1);
+        return json(200, await connection.request("watch.changed", { after: Number.isInteger(after) ? after : -1, timeoutMs: 20_000 }, 25_000));
+      }
       if (action === "refresh") {
         return json(200, await connection.request("watch.refresh", scope, 5000));
       }

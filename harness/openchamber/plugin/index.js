@@ -4070,7 +4070,7 @@ function optIn(extensionDir) {
 
 // src/protocol/client.ts
 import { spawn } from "node:child_process";
-import { accessSync, closeSync, mkdirSync as mkdirSync2, openSync } from "node:fs";
+import { accessSync, closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 import { connect } from "node:net";
 
@@ -4218,6 +4218,18 @@ var Connection = class {
   }
 };
 
+// src/core/version.ts
+var RELEASE = true ? "0.6.6" : "dev";
+function olderRelease(a, b) {
+  if (b === "dev") return false;
+  if (!a) return true;
+  if (a === "dev") return false;
+  const parse = (value) => value.replace(/^v/, "").split(/[.-]/).slice(0, 3).map((part) => Number(part) || 0);
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+
 // src/protocol/paths.ts
 import { homedir, platform } from "node:os";
 import { join as join2 } from "node:path";
@@ -4323,6 +4335,31 @@ async function connectDaemon(options) {
       delay = Math.min(delay * 2, 1e3);
     }
   }
+}
+async function stopOlderDaemon(release, connection, paths, own) {
+  if (!olderRelease(release, own)) return false;
+  let pid = 0;
+  try {
+    pid = Number(readFileSync3(paths.lock, "utf8").trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  connection.close();
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < 50; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return true;
 }
 
 // src/protocol/methods.ts
@@ -4517,6 +4554,7 @@ var Adapter = class {
   hosts = /* @__PURE__ */ new Set();
   paths = resolvePaths();
   bindings = /* @__PURE__ */ new Map();
+  replacedDaemon = false;
   enrolled = /* @__PURE__ */ new Set();
   work = /* @__PURE__ */ new Map();
   controller = new AbortController();
@@ -4606,7 +4644,11 @@ var Adapter = class {
     const hostId = await this.identity;
     const envCommand = process.env.SSW_DAEMON_COMMAND;
     const daemonCommand = envCommand ? external_exports.array(external_exports.string()).nonempty().parse(JSON.parse(envCommand)) : ["node", fileURLToPath(new URL("./ssw.mjs", import.meta.url)), "daemon"];
-    const { connection } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand });
+    let { connection, welcome } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand });
+    if (!this.replacedDaemon && await stopOlderDaemon(welcome.release, connection, this.paths, RELEASE)) {
+      this.replacedDaemon = true;
+      ({ connection, welcome } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand }));
+    }
     const delivery = new SessionDelivery(() => this.host, id2, hostId);
     try {
       if (this.controller.signal.aborted) throw new Error("OpenCode watcher plugin has unloaded");

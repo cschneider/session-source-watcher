@@ -547,6 +547,7 @@ export class Collector {
       }
     });
     if (result.error) this.log.warn(`read ${group.source_key}: ${result.error.kind} ${result.error.message}`);
+    this.app.viewChanged();
     return affected;
   }
 

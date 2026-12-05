@@ -31,6 +31,13 @@ const watcherHost = {
   },
   openUrl: (url: string) => host.openUrl(url),
   async call(path: string, input?: { action: string; target: string }) {
+    if (path.startsWith("/api/changed")) {
+      if (!session) throw new Error("No session.");
+      const after = new URL(path, "http://panel").searchParams.get("after") ?? "-1";
+      const response = await host.serviceRequest({ path: `/watches/${encodeURIComponent(session)}/changed?after=${encodeURIComponent(after)}`, method: "GET" });
+      if (response.status !== 200) throw new Error("Change notifications are unavailable.");
+      return JSON.parse(response.body);
+    }
     const reading = path === "/api/state";
     if (!session) {
       if (reading) return { watches: [], removed: [], pending: { events: [], history: [] }, noSession: true };

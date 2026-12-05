@@ -189,9 +189,27 @@ var init_connection = __esm({
   }
 });
 
+// src/core/version.ts
+function olderRelease(a, b) {
+  if (b === "dev") return false;
+  if (!a) return true;
+  if (a === "dev") return false;
+  const parse = (value) => value.replace(/^v/, "").split(/[.-]/).slice(0, 3).map((part) => Number(part) || 0);
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+var RELEASE;
+var init_version = __esm({
+  "src/core/version.ts"() {
+    "use strict";
+    RELEASE = true ? "0.6.6" : "dev";
+  }
+});
+
 // src/protocol/client.ts
 import { spawn } from "node:child_process";
-import { accessSync, closeSync, mkdirSync as mkdirSync2, openSync } from "node:fs";
+import { accessSync, closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 import { connect } from "node:net";
 function openSocket(path) {
@@ -279,32 +297,40 @@ async function connectDaemon(options) {
     }
   }
 }
+async function stopOlderDaemon(release, connection, paths2, own) {
+  if (!olderRelease(release, own)) return false;
+  let pid = 0;
+  try {
+    pid = Number(readFileSync3(paths2.lock, "utf8").trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  connection.close();
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < 50; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return true;
+}
 var sleep;
 var init_client = __esm({
   "src/protocol/client.ts"() {
     "use strict";
     init_auth();
     init_connection();
+    init_version();
     init_paths();
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  }
-});
-
-// src/core/version.ts
-function olderRelease(a, b) {
-  if (b === "dev") return false;
-  if (!a) return true;
-  if (a === "dev") return false;
-  const parse = (value) => value.replace(/^v/, "").split(/[.-]/).slice(0, 3).map((part) => Number(part) || 0);
-  const [x, y] = [parse(a), parse(b)];
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
-  return false;
-}
-var RELEASE;
-var init_version = __esm({
-  "src/core/version.ts"() {
-    "use strict";
-    RELEASE = true ? "0.6.5" : "dev";
   }
 });
 
@@ -679,7 +705,27 @@ if (globalThis.watcherHost) globalThis.watcherHost.onSession(() => {
   void load();
 });
 else void load();
-setInterval(() => { if (!document.hidden) void load(true); }, 5000);
+// The daemon answers /api/changed once something a watch list shows changed, so the list updates
+// as soon as a read is committed. Polling every 5 seconds remains the fallback when that fails.
+let viewRevision = -1;
+let following = false;
+async function follow() {
+  if (following) return;
+  following = true;
+  for (;;) {
+    try {
+      const reply = await call("/api/changed?after=" + viewRevision);
+      const changed = reply.revision !== viewRevision;
+      viewRevision = reply.revision;
+      if (changed && !document.hidden) await load(true);
+    } catch {
+      following = false;
+      return;
+    }
+  }
+}
+setInterval(() => { if (!document.hidden) void load(true); if (!following) void follow(); }, 5000);
+void follow();
 `;
   }
 });
@@ -749,6 +795,9 @@ var init_canvas = __esm({
           }
           if (req.headers["x-token"] !== this.token) return this.send(res, 403, { error: "forbidden" });
           if (req.method === "GET" && url.pathname === "/api/state") return this.send(res, 200, await this.backend.state());
+          if (req.method === "GET" && url.pathname === "/api/changed" && this.backend.changed) {
+            return this.send(res, 200, await this.backend.changed(Number(url.searchParams.get("after") ?? -1)));
+          }
           if (req.method === "POST" && url.pathname === "/api/action") {
             if (req.headers.origin !== this.origin) return this.send(res, 403, { error: "bad origin" });
             const body = await readBody(req);
@@ -5228,13 +5277,13 @@ var init_tracker = __esm({
 var session_exports = {};
 import { createCanvas, joinSession } from "@github/copilot-sdk/extension";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { appendFileSync, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename, dirname, join as join5 } from "node:path";
 import { fileURLToPath } from "node:url";
 function hostId() {
   mkdirSync3(paths.stateDir, { recursive: true, mode: 448 });
   if (!existsSync3(paths.hostId)) writeFileSync3(paths.hostId, randomUUID(), { mode: 384, flag: "wx" });
-  return readFileSync3(paths.hostId, "utf8").trim();
+  return readFileSync4(paths.hostId, "utf8").trim();
 }
 function daemonCommand() {
   const configured = process.env["SSW_DAEMON_COMMAND"];
@@ -5296,31 +5345,13 @@ async function reconcile(params) {
   }
 }
 async function replaceOlderDaemon(release, connection) {
-  if (replacedDaemon || !olderRelease(release, RELEASE)) return false;
-  replacedDaemon = true;
-  let pid = 0;
-  try {
-    pid = Number(readFileSync3(paths.lock, "utf8").trim());
-  } catch {
-    return false;
+  if (replacedDaemon) return false;
+  const replaced = await stopOlderDaemon(release, connection, paths, RELEASE);
+  if (replaced) {
+    replacedDaemon = true;
+    void log(`replaced watcher daemon ${release ?? "before 0.1.10"} with ${RELEASE}`, "info");
   }
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  connection.close();
-  void log(`replacing watcher daemon ${release ?? "before 0.1.10"} with ${RELEASE}`, "info");
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return true;
-  }
-  for (let i = 0; i < 50; i++) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return true;
+  return replaced;
 }
 function scheduleReconnect() {
   if (stopping || reconnectTimer) return;
@@ -5479,6 +5510,10 @@ ${PANEL_HINT}`;
       }
     }));
     canvasServer = new CanvasServer({
+      async changed(after) {
+        const connection = await uiConnection();
+        return connection.request("watch.changed", { after: Number.isInteger(after) ? after : -1, timeoutMs: 2e4 }, 25e3);
+      },
       async state() {
         const connection = await uiConnection();
         const list = await connection.request("watch.list", { session: bindingId });

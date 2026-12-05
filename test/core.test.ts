@@ -196,3 +196,24 @@ describe("source names", () => {
     assert.equal(githubHost({ source: "github.com/octo/app#7" }), "github.com");
   });
 });
+
+it("stops only a daemon from an older release", async () => {
+  const { stopOlderDaemon } = await import("../src/protocol/client.js");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "ssw-stop-"));
+  const lock = join(dir, "daemon.lock");
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    writeFileSync(lock, String(child.pid));
+    const fake = { close() {} } as unknown as import("../src/protocol/connection.js").Connection;
+    const paths = { lock } as unknown as import("../src/protocol/paths.js").Paths;
+    assert.equal(await stopOlderDaemon("0.7.0", fake, paths, "0.6.5"), false, "a newer daemon stays");
+    assert.equal(await stopOlderDaemon("0.6.4", fake, paths, "0.6.5"), true);
+    assert.equal(child.exitCode !== null || child.signalCode !== null, true);
+  } finally {
+    child.kill();
+  }
+});
