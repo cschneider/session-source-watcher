@@ -10,7 +10,7 @@ only when something actually happens.**
 **OpenChamber:** in **Settings → Extensions → Add extension**, paste
 
 ```text
-https://github.com/cschneider/session-source-watcher.git#openchamber
+https://github.com/cschneider/session-source-watcher.git
 ```
 
 and choose **Allow and enable**. New releases are offered as updates on the same page.
@@ -27,7 +27,7 @@ session-source-watcher` picks up new releases. Details: [OpenCode](docs/integrat
 [GitHub Copilot](#try-it-with-github-copilot).
 
 **Release candidates:** to get release candidates as well as releases, install from
-`#openchamber-next` in OpenChamber, or `session-source-watcher-next@session-source-watcher` in
+`https://github.com/cschneider/session-source-watcher.git#next` in OpenChamber, or `session-source-watcher-next@session-source-watcher` in
 Copilot, instead of the regular channel. Both channels receive every release.
 
 Real work waits on other people and other systems: a reviewer, a CI run, a

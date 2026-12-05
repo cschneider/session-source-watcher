@@ -16,10 +16,11 @@ daemon uses that machine's GitHub CLI credentials and any installed source
 plugins. OpenChamber integration accounts aren't used for collection.
 
 1. **Updates offered in OpenChamber:** in **Settings → Extensions**, add the Git URL
-   `https://github.com/cschneider/session-source-watcher.git#openchamber` (the part after `#`
-   selects the branch; `main` is not an extension) and approve the OpenCode plugin and panel
-   service. Each release publishes the built extension to that branch, and OpenChamber offers it
-   as an update. A ZIP install is not updated; remove it before adding the Git URL. Watches are
+   `https://github.com/cschneider/session-source-watcher.git` and approve the OpenCode plugin and
+   panel service. `main` carries the built extension of the latest release in `harness/`, and
+   OpenChamber offers each release as an update; add `#next` to the URL to get release candidates
+   as well. An install from the former `#openchamber` or `#openchamber-next` branch gets no more
+   updates; remove it and add this URL. A ZIP install is not updated; remove it before adding the Git URL. Watches are
    kept in the local daemon. Or, for a pinned install:
    download `openchamber-extension.zip` and `SHA256SUMS` from a
    [release](https://github.com/cschneider/session-source-watcher/releases).

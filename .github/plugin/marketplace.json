@@ -6,12 +6,12 @@
     {
       "name": "session-source-watcher",
       "description": "Session-owned watches; the watcher messages the session when something it waits on changes.",
-      "source": { "source": "github", "repo": "cschneider/session-source-watcher", "ref": "copilot" }
+      "source": { "source": "github", "repo": "cschneider/session-source-watcher", "ref": "main", "path": "harness/copilot" }
     },
     {
       "name": "session-source-watcher-next",
       "description": "Release candidates and releases of session-source-watcher. Install instead of session-source-watcher, not alongside it.",
-      "source": { "source": "github", "repo": "cschneider/session-source-watcher", "ref": "copilot-next" }
+      "source": { "source": "github", "repo": "cschneider/session-source-watcher", "ref": "next", "path": "harness/copilot" }
     }
   ]
 }
