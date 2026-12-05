@@ -132,7 +132,7 @@ it("reports an early job failure at once, then the failed run, and completes the
     actions.jobs[1] = actions.jobs[1].map((job) => ({ ...job, status: "completed", conclusion: job.conclusion ?? "success" }));
     await poll();
     await poll();
-    const transition = (await pending()).find((e) => e.summary.what === "status" && e.summary.detail === "Failed");
+    const transition = (await pending()).find((e) => e.summary.what === "run" && e.summary.detail === "completed · failure");
     assert.equal(transition?.urgency, "immediate");
     assert.equal((await watch(added.id)).state, "completed");
   } finally {
@@ -155,15 +155,14 @@ it("reports success batched, as its own turn, and completes the watch", async ()
     actions.jobs[1] = [{ id: 1, name: "build", status: "completed", conclusion: "success" }];
     await poll();
     await poll();
-    const transition = (await pending()).find((e) => e.summary.what === "status");
-    assert.equal(transition?.summary.detail, "Succeeded");
-    assert.match(String(transition?.summary.quote), /^Release: v1\.4\.0 \(push on v1\.4\.0\) · jobs 1\/1 done$/);
+    const transition = (await pending()).find((e) => e.summary.what === "run" && e.summary.detail === "completed · success");
+    assert.equal(transition?.summary.quote, "Release: v1.4.0 (push on v1.4.0)");
     assert.equal(transition?.urgency, "batched");
     assert.equal((await watch(added.id)).state, "completed");
     // Nothing else is pending: the batch wait alone sends it.
     h.clock.advance(31_000);
     await h.daemon.deliver();
-    assert.ok(client.last().text.includes("Succeeded"));
+    assert.ok(client.last().text.includes("completed · success"));
     assert.equal(client.last().urgency, "batched");
   } finally {
     client.close();
@@ -407,4 +406,25 @@ it("does not keep a jobs ETag after a failed later page or for runs over one pag
   const read = await adapter.read({ key: c.key, locator: c.locator, account: "t", dueUnits: ["run", "jobs", "approvals", "annotations"],
     categories: ["state", "jobs"], items: new Map(), checkpoints: new Map(), cache: {}, final: false, cadenceS: 60, now: 0, signal: AbortSignal.timeout(5_000) });
   assert.equal(read.cache["jobs.etag"], undefined);
+});
+
+it("reports a run's completion even when its jobs are never read completely", async () => {
+  const actions = new FakeActions();
+  actions.jobs[1] = [{ id: 1, name: "build", status: "in_progress", conclusion: null }];
+  const { h, client, pending, poll, watch } = await setup(actions);
+  try {
+    const added = await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    actions.updated++;
+    actions.status = "completed";
+    actions.conclusion = "success";
+    actions.jobs[1] = [{ id: 1, name: "build", status: "completed", conclusion: "success" }];
+    actions.totalOffset = 5; // the declared count never matches: jobs stay partial
+    await poll(); await poll(); await poll();
+    assert.equal((await watch(added.id)).state, "completed");
+    assert.ok((await pending()).some((e) => e.summary.what === "run" && e.summary.detail === "completed · success" && e.urgency === "batched"));
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
 });
