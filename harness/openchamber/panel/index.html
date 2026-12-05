@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Watches</title>
+<style>
+body{font:13px -apple-system,system-ui,sans-serif;margin:12px 12px 56px;color:#1f2328;background:#fff}
+@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}.row{border-color:#30363d}button{color:#e6edf3;background:#21262d;border-color:#30363d}}
+h1{font-size:15px;margin:0 0 8px}.row{border:1px solid #d0d7de;border-radius:6px;padding:8px;margin:6px 0}
+.meta{opacity:.75;font-size:12px;margin-top:2px}.state{font-weight:600}button{margin:4px 4px 0 0;font-size:12px;border:1px solid #d0d7de;border-radius:6px;padding:2px 8px;background:#f6f8fa;cursor:pointer}
+a{color:#0969da}@media(prefers-color-scheme:dark){a{color:#4493f8}}
+summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.tone-done{color:#8250df}.tone-closed{color:#cf222e}.tone-attention{color:#9a6700}.done>summary{opacity:.7}.inline{display:inline;margin:0}
+@media(prefers-color-scheme:dark){.tone-active{color:#3fb950}.tone-draft{color:#9198a1}.tone-done{color:#ab7df8}.tone-closed{color:#f85149}.tone-attention{color:#d29922}}
+.icon{width:14px;height:14px;vertical-align:-2px;margin:0 6px 0 2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:1}.change{border-top:1px solid #d0d7de;margin-top:6px;padding-top:6px}
+.badge{font-size:11px;border-radius:10px;padding:0 6px;background:#ddf4ff;color:#0969da}.badge.attn{background:#fff8c5;color:#9a6700}
+@media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
+h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-blocked{color:#9a6700;opacity:1}
+@media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
+.label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{clear:right;margin:2px 0 0 24px}
+.latest{display:flex;gap:.3em;white-space:nowrap;overflow:hidden}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.thread-context{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
+.checking{display:inline-block;margin-left:2px;padding:1px 4px;opacity:.6}.checking .icon{margin:0}
+.ibtn.pause{opacity:0}.row:hover .ibtn.pause,.row:focus-within .ibtn.pause{opacity:.6}.ibtn.pause:hover,.ibtn.pause:focus-visible{opacity:1}
+@media(hover:none){.ibtn.pause{opacity:.6}}
+.ibtn.remove{opacity:0}.row:hover .ibtn.remove,.row:focus-within .ibtn.remove{opacity:.6}.ibtn.remove:hover,.ibtn.remove:focus-visible{opacity:1}
+.chevron .icon{transition:transform .15s}.chevron.open .icon{transform:rotate(180deg)}.removed{margin:2px 0;font-size:12px}
+button.link{border:none;background:none;color:#0969da;padding:0 0 0 8px;margin:0;font-weight:600}
+#toast{position:fixed;left:12px;right:12px;bottom:12px;padding:8px 12px;border-radius:6px;background:#1f2328;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.2)}
+#toast button.link{color:#4493f8}#toast[hidden]{display:none}
+@media(prefers-color-scheme:dark){button.link{color:#4493f8}#toast{background:#e6edf3;color:#1f2328}#toast button.link{color:#0969da}}
+h1 .ibtn{float:right;font-weight:400}.ibtn.busy .icon,.checking .icon{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+h2 .ibtn{font-size:11px;text-transform:none;letter-spacing:0;margin-left:6px;opacity:.7}
+.err{color:#cf222e}</style></head>
+<body><h1>Watches<span id="refresh"></span></h1><div id="error" class="err"></div><div id="watches"></div><div id="toast" role="status" hidden></div>
+<script src="bridge.js"></script><script src="main.js"></script></body></html>

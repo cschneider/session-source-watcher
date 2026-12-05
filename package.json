@@ -1,6 +1,6 @@
 {
   "name": "session-source-watcher",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "private": true,
   "description": "Local-first source subscriptions and durable change delivery for AI sessions.",
   "license": "Apache-2.0",
@@ -16,6 +16,8 @@
     "test": "tsc -p tsconfig.test.json && node --disable-warning=ExperimentalWarning --test --test-reporter=spec \".test-build/test/**/*.test.js\" \"plugins/*/*.test.mjs\"",
     "package:copilot": "node scripts/package-copilot.mjs",
     "package:opencode": "node scripts/package-opencode.mjs",
+    "package:harness": "node scripts/package-harness.mjs",
+    "package:harness:check": "node scripts/package-harness.mjs --check",
     "test:e2e": "npm run package:copilot && node --disable-warning=ExperimentalWarning test/e2e/copilot-extension.mjs",
     "test:browser": "npm run build && node test/e2e/watches-browser.mjs",
     "test:opencode": "npm run package:opencode && node --disable-warning=ExperimentalWarning test/live/opencode.mjs",
@@ -39,5 +41,28 @@
     "dist",
     "LICENSE",
     "README.md"
-  ]
+  ],
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.2"
+    },
+    "contributes": {
+      "opencodePlugin": "harness/openchamber/plugin",
+      "panel": {
+        "id": "session-source-watcher",
+        "name": "Watches",
+        "icon": "eye",
+        "entry": "harness/openchamber/panel/index.html",
+        "mobile": true
+      },
+      "service": {
+        "entry": "harness/openchamber/service/main.mjs",
+        "runtime": "host",
+        "provides": [
+          "opencode"
+        ]
+      }
+    }
+  }
 }

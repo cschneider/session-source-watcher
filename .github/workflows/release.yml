@@ -1,6 +1,6 @@
-# Publishes harness packages when a version tag is pushed. A release tag (v1.2.0) updates the
-# openchamber and copilot branches and their -next counterparts; a pre-release tag (v1.2.0-rc.1)
-# updates only openchamber-next and copilot-next and is published as a GitHub pre-release.
+# Publishes harness packages when a version tag is pushed. A release tag (v1.2.0) must be on a
+# commit whose harness/ matches its build, and moves release and next to it. A pre-release
+# tag (v1.2.0-rc.1) moves only next and is published as a GitHub pre-release.
 name: Release
 
 on:
@@ -46,6 +46,9 @@ jobs:
           esac
       - name: Type-check and test
         run: npm run typecheck && npm test && npm run test:e2e
+      - name: Check that harness/ matches the release build
+        if: env.PRERELEASE == 'false'
+        run: npm run --silent package:harness:check
       - name: Package the harness adapters
         run: |
           npm run package:copilot
@@ -70,50 +73,20 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag \
             $([ "$PRERELEASE" = true ] && echo --prerelease)
-      # OpenChamber offers updates for Git installs from the package.json at the installed ref,
-      # so each release commits the built extension to the openchamber branch (and openchamber-next).
-      - name: Publish the OpenChamber branch
+      # Stable builds go to release and next. A pre-release build gets one packaging
+      # commit above the tag and is offered only on next. Neither path writes main.
+      - name: Publish the distribution branches
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for branch in openchamber-next $([ "$PRERELEASE" = true ] || echo openchamber); do
-          out="$RUNNER_TEMP/$branch"
-          git clone --quiet --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$out"
-          if git -C "$out" ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            git -C "$out" checkout --quiet "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898+github-actions[bot]@users.noreply.github.com"
+          if [ "$PRERELEASE" = true ]; then
+            npm run --silent package:harness
+            git add -A harness package.json package-lock.json
+            git commit --quiet -m "release: $GITHUB_REF_NAME"
+            refs=(+HEAD:refs/heads/next)
           else
-            git -C "$out" checkout --quiet --orphan "$branch"
+            refs=(HEAD:refs/heads/release +HEAD:refs/heads/next)
           fi
-          find "$out" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -R dist/openchamber-extension/. "$out"/
-          git -C "$out" add -A
-          if git -C "$out" diff --cached --quiet; then continue; fi
-          git -C "$out" -c user.name="github-actions[bot]" -c user.email="41898+github-actions[bot]@users.noreply.github.com" \
-            commit --quiet -m "release: OpenChamber extension $GITHUB_REF_NAME"
-          git -C "$out" push --quiet origin "$branch"
-          done
-      # The Copilot marketplace (.github/plugin/marketplace.json) installs from the copilot branch,
-      # so each release commits the built plugin there (and to copilot-next) in the extensions/ layout.
-      - name: Publish the Copilot branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for branch in copilot-next $([ "$PRERELEASE" = true ] || echo copilot); do
-          out="$RUNNER_TEMP/$branch"
-          git clone --quiet --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$out"
-          if git -C "$out" ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            git -C "$out" checkout --quiet "$branch"
-          else
-            git -C "$out" checkout --quiet --orphan "$branch"
-          fi
-          find "$out" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          mkdir -p "$out/extensions"
-          cp -R dist/copilot-plugin/com.github.copilot/extensions/session-source-watcher "$out/extensions/"
-          cp LICENSE "$out/"
-          node -e 'const f=require("fs");const p=JSON.parse(f.readFileSync("dist/copilot-plugin/plugin.json"));p.extensions="extensions/";f.writeFileSync(process.argv[1],JSON.stringify(p,null,2)+"\n")' "$out/plugin.json"
-          git -C "$out" add -A
-          if git -C "$out" diff --cached --quiet; then continue; fi
-          git -C "$out" -c user.name="github-actions[bot]" -c user.email="41898+github-actions[bot]@users.noreply.github.com" \
-            commit --quiet -m "release: Copilot plugin $GITHUB_REF_NAME"
-          git -C "$out" push --quiet origin "$branch"
-          done
+          git push --quiet --atomic "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${refs[@]}"

@@ -20,6 +20,7 @@ const fixture = join(root, "fixture");
 const worktree = join(root, "worktree");
 const resultFile = join(root, "tool.json");
 const interruptAdmission = join(root, "interrupt-admission");
+const holdInInbox = join(root, "hold-in-inbox");
 const build = resolve(process.env.SSW_OPENCODE_PACKAGE ?? "dist/openchamber-extension");
 const cli = process.env.OPENCODE_CLI_PATH ?? "opencode";
 const source = "https://github.com/octo/app/pull/7";
@@ -67,9 +68,12 @@ export default {
     const tools = new Map();
     const dispose = await plugin.setup({ ...ctx, session: {
       ...ctx.session,
-      async synthetic(...args) {
-        const receipt = await ctx.session.synthetic(...args);
-        if (existsSync(${JSON.stringify(interruptAdmission)})) await new Promise(() => {});
+      async synthetic(input, options) {
+        const interrupted = existsSync(${JSON.stringify(interruptAdmission)});
+        // Hold test messages in the inbox for crash/cancellation injection only.
+        const hold = interrupted || existsSync(${JSON.stringify(holdInInbox)});
+        const receipt = await ctx.session.synthetic(hold ? { ...input, resume: false } : input, options);
+        if (interrupted) await new Promise(() => {});
         return receipt;
       },
     }, tool: {
@@ -203,9 +207,17 @@ try {
   assert.match(instructions, /first user message in the session contains watchable links/);
   assert.match(instructions, /Follow the user's instructions about watching/);
   assert.match(instructions, /Never re-add a watch the user removed/);
-  assert.match(instructions, /Updates arrive on the next turn/);
+  assert.match(instructions, /starts a turn when the session is idle/);
   await until(async () => !(await tool(id, "watch_pending")).packets.some((packet) => packet.state !== "closed"), "daemon confirmed receipt");
   head = "c".repeat(40);
+  const resumed = await until(async () => {
+    const { data } = await api(`/api/session/${id}/context`);
+    return data.find((message) => message.type === "synthetic" && message.id !== first.id);
+  }, "a watch update starts an idle turn without a user prompt");
+  assert.match(resumed.text, /watch-update/);
+  await until(async () => !(await tool(id, "watch_pending")).packets.some((packet) => packet.state !== "closed"), "daemon confirmed idle wake receipt");
+  await writeFile(holdInInbox, "");
+  head = "d".repeat(40);
   const second = await until(async () => (await inbox(id)).find((item) => item.type === "synthetic"), "second update in inbox");
   await api(`/api/session/${id}/inbox/${second.id}`, "DELETE");
   await until(async () => (await tool(id, "watch_pending")).packets.find((packet) => packet.closeReason === "undeliverable"), "cancelled update preserved as delivery gap");
