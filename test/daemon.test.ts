@@ -853,6 +853,46 @@ describe("daemon regressions", () => {
       other.close();
     }
   });
+
+  for (const alreadyClosed of [true, false]) {
+    it(`delivers comments after closure when enrolled ${alreadyClosed ? "already closed" : "while open"} with no terminal states`, async () => {
+      if (alreadyClosed) h.source.terminal = "closed";
+      const persistent = await addWatch("test://pr", { policy: { until: [] } });
+      const ordinary = await FakeAdapter.connect(h.paths, "session-2");
+      try {
+        await ordinary.request("watch.add", { source: "test://pr", reason: "ordinary watch" });
+        await cycle();
+        h.source.terminal = "closed";
+        h.clock.advance(61_000);
+        await cycle();
+        await cycle();
+        assert.equal((await ordinary.request<{ watches: WatchView[] }>("watch.list")).watches[0]?.state, "completed");
+        assert.equal((await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]?.state, "active");
+
+        h.source.items.push(h.source.comment("renewed", "New request after closure"));
+        h.clock.advance(61_000);
+        await cycle();
+        h.clock.advance(31_000);
+        await cycle();
+        assert.match(adapter.last().text, /New request after closure/);
+        assert.equal(ordinary.delivered.length, 0);
+
+        const paused = await adapter.request<WatchView>("watch.pause", { watch: persistent.id });
+        const addAgain = await addWatch("test://pr", { policy: { until: [] } });
+        assert.equal(addAgain.id, paused.id);
+        assert.equal(addAgain.state, "paused");
+        const owner = await user(h.paths);
+        try {
+          await owner.request("watch.remove", { session: adapter.bindingId, watch: persistent.id });
+          await assert.rejects(addWatch("test://pr", { policy: { until: [] } }), /user removed/);
+        } finally {
+          owner.close();
+        }
+      } finally {
+        ordinary.close();
+      }
+    });
+  }
 });
 
 describe("coverageText", () => {

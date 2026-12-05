@@ -47,6 +47,16 @@ test("enrolls another watch when OpenCode's previous binding has been replaced",
   assert.equal((await add("test://second")).source.url, "https://test.example/second");
   const result = await tools.get("watch_list")!({}, { sessionID });
   assert.equal(JSON.parse(result.content).watches.length, 2);
+
+  const run = async (name: string, input: unknown) => JSON.parse((await tools.get(name)!(input, { sessionID })).content);
+  const watch = await run("watch_add", { source: "test://persistent", policy: { until: [] } });
+  assert.deepEqual(watch.until, []);
+  const paused = await run("watch_pause", { watch: watch.id, expectedRevision: watch.revision });
+  const stale = await run("watch_update", { watch: watch.id, expectedRevision: watch.revision, policy: { until: ["closed"] } });
+  assert.equal(stale.current.revision, paused.revision);
+  const updated = await run("watch_update", { watch: watch.id, expectedRevision: paused.revision, policy: { until: ["closed"] } });
+  assert.equal(updated.state, "paused");
+  assert.deepEqual(updated.until, ["closed"]);
 });
 
 test("an update starts a turn; an immediate one steers the running turn", async () => {
