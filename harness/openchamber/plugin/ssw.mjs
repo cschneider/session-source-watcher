@@ -245,6 +245,15 @@ var init_connection = __esm({
   }
 });
 
+// src/core/version.ts
+var RELEASE;
+var init_version = __esm({
+  "src/core/version.ts"() {
+    "use strict";
+    RELEASE = true ? "0.6.6" : "dev";
+  }
+});
+
 // src/protocol/paths.ts
 import { mkdirSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -277,12 +286,12 @@ var init_paths = __esm({
 // src/sources/github/api.ts
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { join as join4 } from "node:path";
 function mappedAccount(host2, scope, file2 = join4(resolvePaths().stateDir, "github-accounts.json")) {
   let map2;
   try {
-    map2 = JSON.parse(readFileSync3(file2, "utf8")).accounts ?? {};
+    map2 = JSON.parse(readFileSync4(file2, "utf8")).accounts ?? {};
   } catch (error40) {
     const code = error40.code;
     if (code === "EACCES" || code === "EPERM") {
@@ -12442,15 +12451,6 @@ var init_jsonSchema = __esm({
   }
 });
 
-// src/core/version.ts
-var RELEASE;
-var init_version = __esm({
-  "src/core/version.ts"() {
-    "use strict";
-    RELEASE = true ? "0.6.5" : "dev";
-  }
-});
-
 // src/plugin/protocol.ts
 function def(defId, schema, description) {
   registry2.add(schema, { id: defId, ...description ? { description } : {} });
@@ -12771,7 +12771,7 @@ var init_protocol = __esm({
 });
 
 // src/plugin/manifest.ts
-import { existsSync as existsSync3, lstatSync, readFileSync as readFileSync4 } from "node:fs";
+import { existsSync as existsSync3, lstatSync, readFileSync as readFileSync5 } from "node:fs";
 import { isAbsolute, join as join5, normalize, relative, sep } from "node:path";
 function inside(dir, path) {
   if (isAbsolute(path)) return void 0;
@@ -12854,7 +12854,7 @@ function sourceRules(source, dir, schemas) {
       if (!path || !existsSync3(path)) problems.push(`${at}.evidence.extension.schema: ${evidence2.extension.schema} not found in the plugin directory`);
       else {
         try {
-          const schema = JSON.parse(readFileSync4(path, "utf8"));
+          const schema = JSON.parse(readFileSync5(path, "utf8"));
           const unsupported = unsupportedKeywords(schema);
           if (unsupported.length) problems.push(`${at}.evidence.extension.schema: unsupported keywords ${unsupported.join(", ")}`);
           else schemas.set(source.type, schema);
@@ -12870,7 +12870,7 @@ function loadManifest(dir) {
   const file2 = join5(dir, "plugin.json");
   let raw;
   try {
-    raw = JSON.parse(readFileSync4(file2, "utf8"));
+    raw = JSON.parse(readFileSync5(file2, "utf8"));
   } catch (error40) {
     throw new ManifestError(`${file2}: ${error40 instanceof Error ? error40.message : String(error40)}`);
   }
@@ -13371,7 +13371,7 @@ var init_host = __esm({
 
 // src/plugin/install.ts
 import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
-import { cpSync, existsSync as existsSync4, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readdirSync, readFileSync as readFileSync5, renameSync, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { cpSync, existsSync as existsSync4, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readdirSync, readFileSync as readFileSync6, renameSync, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2, sep as sep2 } from "node:path";
 function pluginsDir(paths) {
   return join7(paths.stateDir, "plugins");
@@ -13387,7 +13387,7 @@ function registryPath(paths) {
 }
 function readInstalled(paths) {
   try {
-    return JSON.parse(readFileSync5(registryPath(paths), "utf8")).plugins ?? {};
+    return JSON.parse(readFileSync6(registryPath(paths), "utf8")).plugins ?? {};
   } catch {
     return {};
   }
@@ -13413,7 +13413,7 @@ function listFiles(dir, base = dir) {
   return files.sort();
 }
 function hashFiles(dir) {
-  return Object.fromEntries(listFiles(dir).map((file2) => [file2, createHash3("sha256").update(readFileSync5(join7(dir, file2))).digest("hex")]));
+  return Object.fromEntries(listFiles(dir).map((file2) => [file2, createHash3("sha256").update(readFileSync6(join7(dir, file2))).digest("hex")]));
 }
 function verifyFiles(plugin) {
   let current;
@@ -20041,6 +20041,31 @@ var init_app = __esm({
       }
       emit(kind, bindingId) {
         for (const listener of this.listeners) listener(kind, bindingId);
+        this.viewChanged();
+      }
+      viewRevision = 0;
+      viewWaiters = /* @__PURE__ */ new Set();
+      /** Something a watch list shows may have changed: wake clients waiting in `watch.changed`. */
+      viewChanged() {
+        this.viewRevision++;
+        for (const wake of [...this.viewWaiters]) wake();
+      }
+      /**
+       * Resolve with the view revision once it is newer than `after`, or after `timeoutMs`. Watch-list
+       * clients wait here instead of polling, so a read's result shows as soon as it is committed.
+       */
+      waitForViewChange(after, timeoutMs) {
+        if (after !== this.viewRevision) return Promise.resolve(this.viewRevision);
+        return new Promise((resolve2) => {
+          const done = () => {
+            clearTimeout(timer);
+            this.viewWaiters.delete(done);
+            resolve2(this.viewRevision);
+          };
+          const timer = setTimeout(done, timeoutMs);
+          timer.unref?.();
+          this.viewWaiters.add(done);
+        });
       }
       audit(actor, action, subscriptionId, detail) {
         const name3 = actor === "system" ? "system" : actor.role === "user" ? "user" : `agent:${actor.bindingId}`;
@@ -21469,6 +21494,7 @@ var init_collector = __esm({
           }
         });
         if (result.error) this.log.warn(`read ${group.source_key}: ${result.error.kind} ${result.error.message}`);
+        this.app.viewChanged();
         return affected;
       }
       recordEvidence(group, watch, snapshot, now) {
@@ -22264,13 +22290,13 @@ var init_retention = __esm({
 });
 
 // src/daemon/settings.ts
-import { readFileSync as readFileSync6 } from "node:fs";
+import { readFileSync as readFileSync7 } from "node:fs";
 import { join as join8 } from "node:path";
 function readSettings(stateDir) {
   const path = join8(stateDir, "settings.json");
   let text3;
   try {
-    text3 = readFileSync6(path, "utf8");
+    text3 = readFileSync7(path, "utf8");
   } catch (error40) {
     if (error40.code === "ENOENT") return settingsSchema.parse({});
     throw new Error(`Cannot read watcher settings ${path}: ${String(error40)}`);
@@ -22401,7 +22427,7 @@ function negotiate(capabilities) {
   }
   return { version: 2, accepts };
 }
-var IpcServer;
+var changedParams, IpcServer;
 var init_server = __esm({
   "src/daemon/server.ts"() {
     "use strict";
@@ -22412,6 +22438,8 @@ var init_server = __esm({
     init_methods();
     init_evidenceKinds();
     init_methods();
+    init_zod();
+    changedParams = external_exports2.object({ after: external_exports2.number().int().min(-1), timeoutMs: external_exports2.number().int().min(0).max(25e3).optional() }).strict();
     IpcServer = class {
       constructor(app, delivery, secret, log) {
         this.app = app;
@@ -22553,6 +22581,11 @@ var init_server = __esm({
             return this.app.refresh(this.actor(peer), parse3(sessionScope, params).session);
           case "watch.list":
             return this.app.list(this.actor(peer), parse3(sessionScope, params).session);
+          case "watch.changed": {
+            this.actor(peer);
+            const { after, timeoutMs } = parse3(changedParams, params);
+            return { revision: await this.app.waitForViewChange(after, Math.min(timeoutMs ?? 25e3, 25e3)) };
+          }
           case "watch.pending":
             return this.app.pending(this.actor(peer), parse3(sessionScope, params).session);
           case "watch.ack":
@@ -23055,7 +23088,7 @@ __export(daemon_exports, {
   AlreadyRunning: () => AlreadyRunning,
   Daemon: () => Daemon
 });
-import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync7, unlinkSync, writeSync } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync8, unlinkSync, writeSync } from "node:fs";
 import { connect as connect2 } from "node:net";
 function pidAlive(pid) {
   try {
@@ -23164,7 +23197,7 @@ var init_daemon = __esm({
             return;
           } catch (error40) {
             if (error40.code !== "EEXIST") throw error40;
-            const pid = Number(readFileSync7(path, "utf8").trim());
+            const pid = Number(readFileSync8(path, "utf8").trim());
             if (Number.isFinite(pid) && pid > 0 && pid !== process.pid && pidAlive(pid)) {
               throw new AlreadyRunning(`A watcher daemon is already running (pid ${pid}); socket ${this.options.paths.socket}`);
             }
@@ -23273,7 +23306,7 @@ var init_daemon = __esm({
 // src/cli/main.ts
 init_source();
 import { execFile as execFile2, spawn as spawn5 } from "node:child_process";
-import { mkdirSync as mkdirSync6, readFileSync as readFileSync8, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync6, readFileSync as readFileSync9, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname3, join as join9 } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -23283,9 +23316,10 @@ import { parseArgs } from "node:util";
 // src/protocol/client.ts
 init_auth();
 init_connection();
+init_version();
 init_paths();
 import { spawn } from "node:child_process";
-import { accessSync, closeSync, mkdirSync as mkdirSync2, openSync } from "node:fs";
+import { accessSync, closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2 } from "node:fs";
 import { join as join2 } from "node:path";
 import { connect } from "node:net";
 function openSocket(path) {
@@ -23376,7 +23410,7 @@ async function connectDaemon(options) {
 }
 
 // src/protocol/activation.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join3 } from "node:path";
 function activation(paths, extensionDir) {
   if (existsSync2(join3(paths.stateDir, "disabled"))) return { active: false, reason: "disabled" };
@@ -23391,7 +23425,7 @@ function setActivation(paths, active) {
 function optIn(extensionDir) {
   if (!extensionDir) return false;
   try {
-    const config2 = JSON.parse(readFileSync2(join3(extensionDir, "ssw.config.json"), "utf8"));
+    const config2 = JSON.parse(readFileSync3(join3(extensionDir, "ssw.config.json"), "utf8"));
     return config2.activation === "opt-in";
   } catch {
     return false;
@@ -24013,7 +24047,7 @@ function accounts(args) {
   const file2 = join9(paths.stateDir, "github-accounts.json");
   let map2 = {};
   try {
-    map2 = JSON.parse(readFileSync8(file2, "utf8")).accounts ?? {};
+    map2 = JSON.parse(readFileSync9(file2, "utf8")).accounts ?? {};
   } catch {
     map2 = {};
   }
@@ -24049,7 +24083,7 @@ async function doctor() {
   }
   const targets = /* @__PURE__ */ new Map([["github.com", mappedAccount("github.com", void 0)]]);
   try {
-    const map2 = JSON.parse(readFileSync8(join9(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
+    const map2 = JSON.parse(readFileSync9(join9(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
     for (const [scope, login3] of Object.entries(map2)) targets.set(`${scope.split("/")[0]}|${login3}`, login3);
   } catch {
   }
