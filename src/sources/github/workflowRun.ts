@@ -179,10 +179,10 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
 
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {
     if (category === "jobs") return summary["failing"] === 1 && kind !== "removed" ? "immediate" : "passive";
-    if (summary["what"] === "new attempt") return "batched";
-    // The run's completion, also when it had already finished when the watch was added: a
-    // failure at once, any other conclusion within the batch wait.
+    // The run's completion, also of a new attempt seen only once finished, and of a run that had
+    // already finished when the watch was added: a failure at once, any other conclusion batched.
     if (summary["completed"] === 1 && kind !== "removed") return summary["failing"] === 1 ? "immediate" : "batched";
+    if (summary["what"] === "new attempt") return "batched";
     return "passive";
   }
 
