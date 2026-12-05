@@ -7,6 +7,7 @@ const settingsSchema = z.object({
   batchSeconds: z.number().int().min(5).max(30).default(30),
   githubIssuePollSeconds: z.number().int().min(30).max(86400).default(300),
   githubPullRequestPollSeconds: z.number().int().min(30).max(86400).default(300),
+  githubWorkflowRunPollSeconds: z.number().int().min(30).max(86400).default(60),
   activePollSeconds: z.number().int().min(30).max(86400).default(30),
   activeWindowSeconds: z.number().int().min(30).max(86400).default(600),
 }).strict();

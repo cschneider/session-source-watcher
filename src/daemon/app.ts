@@ -89,6 +89,7 @@ export class App {
   private defaultCadence(type: string, fallback: number): number {
     if (type === "github.issue") return this.settings.githubIssuePollSeconds;
     if (type === "github.pull_request") return this.settings.githubPullRequestPollSeconds;
+    if (type === "github.workflow_run") return this.settings.githubWorkflowRunPollSeconds;
     return fallback;
   }
 
@@ -295,7 +296,8 @@ export class App {
     let expiresAt = toMs(params.policy?.expiresAt);
     if (expiresAt !== undefined && (!Number.isFinite(expiresAt) || expiresAt <= now)) throw refuse("expiresAt must be in the future.", ERR.params);
     if (actor.role === "agent") {
-      expiresAt = Math.min(expiresAt ?? now + AGENT_DEFAULT_EXPIRY_MS, now + AGENT_MAX_EXPIRY_MS);
+      const max = Math.min(AGENT_MAX_EXPIRY_MS, adapter.maxExpiryS !== undefined ? adapter.maxExpiryS * 1000 : Infinity);
+      expiresAt = Math.min(expiresAt ?? now + Math.min(AGENT_DEFAULT_EXPIRY_MS, max), now + max);
     }
 
     const result = this.store.tx(() => {
@@ -404,12 +406,21 @@ export class App {
     const now = this.clock.now();
     const subscription = this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscriptionId);
     if (!subscription || subscription.delivery !== "chat" || subscription.baselined_at !== null) return;
-    if (subscription.baseline === "assess") {
-      const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
-      const adapter = this.sources.get(group.source_type);
+    const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+    const adapter = this.sources.has(group.source_type) ? this.sources.get(group.source_type) : undefined;
+    let selected: Set<string> | undefined;
+    if (subscription.baseline !== "assess" && adapter?.baselineItems) {
+      const rows = this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id);
+      selected = new Set(adapter.baselineItems(new Map(rows.map((row) => [row.item_key, {
+        projection: json<Record<string, unknown>>(row.projection_json, {}),
+        summary: json<Record<string, string | number>>(row.summary_json, {}),
+      }]))));
+    }
+    if (adapter && (subscription.baseline === "assess" || selected?.size)) {
       const changes = json<string[]>(subscription.changes_json, []);
       const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
-      const items = this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id);
+      const items = this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id)
+        .filter((item) => !selected || selected.has(item.item_key));
       for (const item of items) {
         const summary = json<Record<string, string | number>>(item.summary_json, {});
         const category = String(summary["category"] ?? "");

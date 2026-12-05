@@ -135,15 +135,27 @@ And the decision to fix the code came from your request, not from the watcher.
 | Resource | Typical changes | Useful for |
 | --- | --- | --- |
 | Pull request | reviews, comments, checks, state | Following a change through review and merge |
-| Build or deployment run | stage results, final status | Waiting for a long pipeline without polling |
+| GitHub Actions run | job failures, approvals, final conclusion | Waiting for a release, dispatched or scheduled run without a pull request |
+| Other build or deployment run | stage results, final status | Waiting for a long pipeline without polling |
 | GitHub issue | comments, issue changes, activity | Waiting for a reporter's answer |
 | GitHub branch | head changes, non-fast-forward updates, deletion and recreation | Waiting for upstream changes without a PR |
 | Chat thread | new replies | A question asked to a colleague |
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
 
-GitHub pull requests, issues and branches are built in. Other resources come from
+GitHub pull requests, issues, branches and Actions runs are built in. Other resources come from
 [source plugins](#source-plugins).
+
+To watch a GitHub Actions run, pass its URL
+(`https://github.com/owner/repo/actions/runs/<id>`; a `/job/<id>` URL watches the
+same run) to `ssw add` or `watch_add`. A failed job is reported at once with its
+failing step and first error annotation; a waiting approval and a failed or
+cancelled run are reported at once, a successful run within the batch wait. The
+watch ends when the run completes, or when it was deleted. A re-run of a finished
+run needs the URL added again; `/attempts/<n>` watches that one attempt only. A run
+that already finished when the watch is added is reported once. Agent watches of
+runs expire after at most three days. Pull-request checks are covered by the pull
+request watch.
 
 To watch a branch, use its repository and exact, case-sensitive branch name in
 `ssw add https://github.com/owner/repo/tree/release/next` or pass that URL to
@@ -176,6 +188,7 @@ the extension's activation configuration. For example:
   "batchSeconds": 30,
   "githubIssuePollSeconds": 300,
   "githubPullRequestPollSeconds": 300,
+  "githubWorkflowRunPollSeconds": 60,
   "activePollSeconds": 30,
   "activeWindowSeconds": 600
 }
@@ -186,6 +199,7 @@ All values are whole seconds:
 - `batchSeconds`: maximum scheduled wait for batched and low-priority changes (5–30).
 - `githubIssuePollSeconds` and `githubPullRequestPollSeconds`: sleeping intervals
   for issues and pull requests respectively (30–86,400).
+- `githubWorkflowRunPollSeconds`: sleeping interval for Actions runs (30–86,400).
 - `activePollSeconds`: check interval during an active window (30–86,400).
 - `activeWindowSeconds`: time after starting, waking, or observing activity before
   sleeping (30–86,400).

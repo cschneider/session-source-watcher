@@ -14,7 +14,7 @@ it("loads defaults and validates per-user settings", () => {
   const path = join(dir, "settings.json");
   try {
     assert.deepEqual(readSettings(dir), {
-      batchSeconds: 30, githubIssuePollSeconds: 300, githubPullRequestPollSeconds: 300,
+      batchSeconds: 30, githubIssuePollSeconds: 300, githubPullRequestPollSeconds: 300, githubWorkflowRunPollSeconds: 60,
       activePollSeconds: 30, activeWindowSeconds: 600,
     });
     writeFileSync(path, JSON.stringify({ batchSeconds: 10, githubIssuePollSeconds: 300 }));
