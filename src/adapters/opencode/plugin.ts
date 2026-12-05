@@ -7,7 +7,7 @@ import { connectDaemon, stopOlderDaemon } from "../../protocol/client.js";
 import { RELEASE } from "../../core/version.js";
 import { ERR, RemoteError, type Connection } from "../../protocol/connection.js";
 import { resolvePaths } from "../../protocol/paths.js";
-import { watchAddParams, watchRef } from "../../protocol/methods.js";
+import { watchAddParams, watchRef, watchUpdateParams } from "../../protocol/methods.js";
 import { ENROLLMENT, WATCH_SCOPE } from "../watch-guide.js";
 import { deliveryPacket, reconciliationPacket, SessionDelivery } from "./delivery.js";
 import type { OpenCodeHost } from "./host.js";
@@ -22,7 +22,9 @@ ${WATCH_SCOPE}
 const sessionId = z.string().regex(/^ses[\w-]{1,160}$/);
 const bindResult = z.object({ bindingId: z.string(), epoch: z.number().int().positive() });
 const reconcileInput = reconciliationPacket.extend({ sentAt: z.number().optional() });
-const addInput = watchAddParams.pick({ source: true, reason: true, changes: true });
+const addInput = watchAddParams.pick({ source: true, reason: true, changes: true, policy: true });
+const updateInput = watchUpdateParams.pick({ watch: true, expectedRevision: true, reason: true, changes: true, policy: true })
+  .required({ expectedRevision: true });
 const refInput = watchRef.pick({ watch: true, expectedRevision: true }).required();
 type Binding = { connection: Connection; epoch: number; archived: boolean };
 
@@ -30,10 +32,24 @@ function properties(required: string[], fields: Record<string, unknown> = {}) {
   return { type: "object", required, properties: fields, additionalProperties: false };
 }
 
-const ref = properties(["watch", "expectedRevision"], { watch: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } });
+const refFields = { watch: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } };
+const ref = properties(["watch", "expectedRevision"], refFields);
+const watchFields = {
+  reason: { type: "string", maxLength: 200 },
+  changes: { type: "array", items: { type: "string", minLength: 1, maxLength: 50 }, maxItems: 20 },
+  policy: properties([], {
+    cadenceS: { type: "integer", minimum: 1 },
+    until: { type: "array", items: { type: "string", minLength: 1, maxLength: 50 }, maxItems: 10,
+      description: "Terminal states that stop the watch. Omit for source defaults on add; use [] to continue past terminal states." },
+    urgency: { type: "object", additionalProperties: { type: "string", enum: ["immediate", "batched", "low", "passive"] } },
+    expiresAt: { type: "string", description: "ISO timestamp with timezone; watch expiry limits still apply." },
+  }),
+};
 const tools = [
   { name: "watch_add", method: "watch.add", description: "Watch a supported source in this session. Updates start a turn when the session is idle.",
-    input: properties(["source"], { source: { type: "string", maxLength: 2000 }, reason: { type: "string", maxLength: 200 }, changes: { type: "array", items: { type: "string" }, maxItems: 20 } }), schema: addInput },
+    input: properties(["source"], { source: { type: "string", maxLength: 2000 }, ...watchFields }), schema: addInput },
+  { name: "watch_update", method: "watch.update", description: "Change a watch's categories, reason or policy using its current revision. This does not resume paused or completed watches.",
+    input: properties(["watch", "expectedRevision"], { ...refFields, ...watchFields }), schema: updateInput },
   { name: "watch_list", method: "watch.list", description: "List this session's watches, status and delivery gaps.", input: properties([]) },
   { name: "watch_pending", method: "watch.pending", description: "Inspect delivery state for this session's watches.", input: properties([]) },
   { name: "watch_pause", method: "watch.pause", description: "Pause a watch in this session.", input: ref, schema: refInput },
