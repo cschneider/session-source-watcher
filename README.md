@@ -5,6 +5,18 @@
 **Your AI session keeps an eye on the work it is waiting for, and spends tokens
 only when something actually happens.**
 
+## Quick install
+
+**OpenChamber:** in **Settings → Extensions → Add extension**, paste
+
+```text
+https://github.com/cschneider/session-source-watcher.git#openchamber
+```
+
+and choose **Allow and enable**. New releases are offered as updates on the same page.
+
+Other harnesses: [OpenCode](docs/integrations/openchamber.md) · [GitHub Copilot](#try-it-with-github-copilot).
+
 Real work waits on other people and other systems: a reviewer, a CI run, a
 colleague in a chat thread, the reporter of an issue. Today an AI session either
 forgets about them the moment the conversation goes quiet, or spends model turns
