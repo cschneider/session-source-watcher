@@ -76,3 +76,26 @@ jobs:
           git -C "$out" -c user.name="github-actions[bot]" -c user.email="41898+github-actions[bot]@users.noreply.github.com" \
             commit --quiet -m "release: OpenChamber extension $GITHUB_REF_NAME"
           git -C "$out" push --quiet origin openchamber
+      # The Copilot marketplace (.github/plugin/marketplace.json) installs from the copilot branch,
+      # so each release commits the built plugin there in the extensions/ layout.
+      - name: Publish the Copilot branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/copilot"
+          git clone --quiet --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$out"
+          if git -C "$out" ls-remote --exit-code --heads origin copilot >/dev/null; then
+            git -C "$out" checkout --quiet copilot
+          else
+            git -C "$out" checkout --quiet --orphan copilot
+          fi
+          find "$out" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          mkdir -p "$out/extensions"
+          cp -R dist/copilot-plugin/com.github.copilot/extensions/session-source-watcher "$out/extensions/"
+          cp LICENSE "$out/"
+          node -e 'const f=require("fs");const p=JSON.parse(f.readFileSync("dist/copilot-plugin/plugin.json"));p.extensions="extensions/";f.writeFileSync(process.argv[1],JSON.stringify(p,null,2)+"\n")' "$out/plugin.json"
+          git -C "$out" add -A
+          if git -C "$out" diff --cached --quiet; then exit 0; fi
+          git -C "$out" -c user.name="github-actions[bot]" -c user.email="41898+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "release: Copilot plugin $GITHUB_REF_NAME"
+          git -C "$out" push --quiet origin copilot

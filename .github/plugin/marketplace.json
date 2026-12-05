@@ -1,0 +1,12 @@
+{
+  "name": "session-source-watcher",
+  "description": "Session source watcher for GitHub Copilot: session-owned watches that message the session when something it waits on changes.",
+  "owner": { "name": "Christian Schneider" },
+  "plugins": [
+    {
+      "name": "session-source-watcher",
+      "description": "Session-owned watches; the watcher messages the session when something it waits on changes.",
+      "source": { "source": "github", "repo": "cschneider/session-source-watcher", "ref": "copilot" }
+    }
+  ]
+}

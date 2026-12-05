@@ -5,6 +5,27 @@
 **Your AI session keeps an eye on the work it is waiting for, and spends tokens
 only when something actually happens.**
 
+## Quick install
+
+**OpenChamber:** in **Settings → Extensions → Add extension**, paste
+
+```text
+https://github.com/cschneider/session-source-watcher.git#openchamber
+```
+
+and choose **Allow and enable**. New releases are offered as updates on the same page.
+
+**GitHub Copilot:**
+
+```sh
+copilot plugin marketplace add cschneider/session-source-watcher
+copilot plugin install session-source-watcher@session-source-watcher
+```
+
+Copilot extensions are experimental: start with `copilot --experimental`. `copilot plugin update
+session-source-watcher` picks up new releases. Details: [OpenCode](docs/integrations/openchamber.md) ·
+[GitHub Copilot](#try-it-with-github-copilot).
+
 Real work waits on other people and other systems: a reviewer, a CI run, a
 colleague in a chat thread, the reporter of an issue. Today an AI session either
 forgets about them the moment the conversation goes quiet, or spends model turns
@@ -301,7 +322,7 @@ Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in
 (`gh auth login`, plus `gh auth login --hostname <host>` for GitHub Enterprise
 Server), whose credentials the watcher uses to read pull requests, issues and branches.
 
-Download `extension.mjs` and `ssw.mjs` from the
+Install it from the plugin marketplace (see [Quick install](#quick-install)), or download `extension.mjs` and `ssw.mjs` from the
 [latest release](https://github.com/cschneider/session-source-watcher/releases/latest),
 check them against `SHA256SUMS`, and put both in
 `~/.copilot/extensions/session-source-watcher/`. Or build from a clone:
