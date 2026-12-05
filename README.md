@@ -30,6 +30,10 @@ session-source-watcher` picks up new releases. Details: [OpenCode](docs/integrat
 `https://github.com/cschneider/session-source-watcher.git#next` in OpenChamber, or `session-source-watcher-next@session-source-watcher` in
 Copilot, instead of the regular channel. Both channels receive every release.
 
+![OpenChamber with the Watches panel: a release run's failing job arrives in the chat while a pull request, an issue and a finished deployment are watched alongside it.](docs/assets/openchamber-watches.png)
+
+*The Watches panel in OpenChamber, with example data. Regenerate with `npm run build && npm run package:opencode && node scripts/readme-screenshot.mjs`.*
+
 Real work waits on other people and other systems: a reviewer, a CI run, a
 colleague in a chat thread, the reporter of an issue. Today an AI session either
 forgets about them the moment the conversation goes quiet, or spends model turns
