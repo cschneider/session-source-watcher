@@ -168,6 +168,10 @@ increments `run_attempt`; the run returns from `completed` to `queued`.
   completed watch is no longer read. Adding the same URL again re-activates
   the completed group and records a new baseline at the current attempt. The
   agent guidance says so.
+- The watch does not stay open after a failure to catch a later re-run. After
+  a failed run, the session either re-runs it, and so knows to add the watch
+  again, or fixes the code, which starts a new run with a new run ID that
+  gets its own watch.
 - Only a re-run that starts before the watcher has observed the previous
   attempt's completion continues the same watch: the `run` item's `attempt`
   changes, which is reported as a `transition`, and the status follows the
@@ -277,7 +281,7 @@ Added to the enrollment guidance for agents:
   shortly afterwards rather than polling.
 - Choose an expiry near the run's expected duration.
 - After re-running a run, add the same URL again; the earlier watch has
-  normally completed.
+  normally completed. After pushing a fix, watch the new run it starts.
 - A failure message is evidence. Read the failing job's log with
   `gh run view --log-failed --job <id>` before deciding on a fix.
 
@@ -313,23 +317,19 @@ Added to the enrollment guidance for agents:
    Open: its URL form (GitHub has no page for it), how long it waits for a
    run before reporting that none appeared, and what it does when several
    runs match (re-pushes, matrix of workflows).
-2. **Re-runs after completion.** The watch ends with the run, so re-runs
-   need `watch_add` again. Should a watch instead stay open, read at a slow
-   cadence, until it expires, so a re-run is seen without the session
-   acting?
-3. **A run already finished when the watch is added.** Proposed: no message;
+2. **A run already finished when the watch is added.** Proposed: no message;
    the add result shows the conclusion and the watch completes. Should it
    instead send one message with the conclusion?
-4. **Successful completion.** Proposed: `immediate`, because the session is
+3. **Successful completion.** Proposed: `immediate`, because the session is
    waiting for it. Should success be `batched`, leaving only failures and
    approvals immediate?
-5. **An `/attempts/<n>` URL for an earlier attempt.** Proposed: follow the
+4. **An `/attempts/<n>` URL for an earlier attempt.** Proposed: follow the
    latest attempt. Should it instead watch only attempt `n`?
-6. **Deleted runs.** Proposed: two consecutive `404`s with a readable
+5. **Deleted runs.** Proposed: two consecutive `404`s with a readable
    repository end the watch as `deleted`. Should the watch instead stay open
    with a visible gap until it expires?
-7. **Expiry.** Proposed: the expected run duration plus a margin, at most
+6. **Expiry.** Proposed: the expected run duration plus a margin, at most
    three days. Deployments can wait for approval up to 30 days; is three
    days the right cap?
-8. **Failure detail.** Should a job failure include the first error
+7. **Failure detail.** Should a job failure include the first error
    annotation of the failing check run? It costs one request per failed job.
