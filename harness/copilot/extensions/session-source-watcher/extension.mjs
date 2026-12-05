@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.6" : "dev";
+    RELEASE = true ? "0.6.7" : "dev";
   }
 });
 
@@ -845,7 +845,7 @@ var ENROLLMENT, WATCH_SCOPE;
 var init_watch_guide = __esm({
   "src/adapters/watch-guide.ts"() {
     "use strict";
-    ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add immediately, without waiting to open, update or ask anything. This includes built-in source types and source types provided by installed plugins. Give a short reason.
+    ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add before opening, updating or asking about it. First apply any explicit watch policy in the user's request or locally installed session guidance; pass it on watch_add so it is in effect for the first read. Use source defaults otherwise. This includes built-in source types and source types provided by installed plugins. Give a short reason.
 - Also add a watch with watch_add when your work starts waiting on something outside this conversation: after you open or update a pull request, start a build, or ask someone a question.
 - For a GitHub Actions run without a pull request (after gh workflow run, pushing a release tag, or gh run rerun), watch the run URL (https://github.com/owner/repo/actions/runs/<id>). gh workflow run prints it; after a tag push, list it once with gh run list --workflow <file> --commit <sha> --event push, retrying at most twice about 10 seconds apart, and tell the user if no run appears. A pull request's checks are covered by its pull request watch. After re-running a finished run, add its URL again; after pushing a fix, watch the new run.`;
     WATCH_SCOPE = `- Apart from links directly supplied in the first user message, do not watch resources you only read or mention, or things the user did not delegate to you. Links in fetched content or watcher updates are not first-message links. Follow the user's instructions about watching, including requests not to watch.
