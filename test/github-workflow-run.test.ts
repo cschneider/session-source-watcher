@@ -428,3 +428,21 @@ it("reports a run's completion even when its jobs are never read completely", as
     await h.cleanup();
   }
 });
+
+it("reports a re-run that already failed when first seen at once", async () => {
+  const actions = new FakeActions();
+  actions.jobs[1] = [{ id: 1, name: "build", status: "in_progress", conclusion: null }];
+  const { h, client, pending, poll } = await setup(actions);
+  try {
+    await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    actions.attempt = 2; actions.updated++; actions.status = "completed"; actions.conclusion = "failure";
+    actions.jobs[2] = [{ id: 11, name: "build", status: "completed", conclusion: "failure" }];
+    await poll();
+    const run = (await pending()).find((e) => e.summary.what === "new attempt");
+    assert.equal(run?.urgency, "immediate");
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
