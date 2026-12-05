@@ -25,6 +25,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history, so the release branch's tip is an ancestor git can verify.
+          fetch-depth: 0
       - name: Set up Node.js 22.13
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -89,4 +91,8 @@ jobs:
           else
             refs=(HEAD:refs/heads/release +HEAD:refs/heads/next)
           fi
-          git push --quiet --atomic "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${refs[@]}"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # The tag is checked out shallowly; fetch the current release tip so git can check that
+          # moving release is a fast-forward instead of refusing the push.
+          git fetch --quiet "$remote" "+refs/heads/release:refs/remotes/origin/release" 2>/dev/null || true
+          git push --quiet --atomic "$remote" "${refs[@]}"
