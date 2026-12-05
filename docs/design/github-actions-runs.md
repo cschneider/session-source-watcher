@@ -47,13 +47,14 @@ Accepted URLs, on `github.com` and GitHub Enterprise Server hosts:
 | URL | Watches |
 | --- | --- |
 | `https://<host>/<owner>/<repo>/actions/runs/<run_id>` | The run, following its latest attempt |
-| `.../actions/runs/<run_id>/attempts/<n>` | The same run; see [attempts](#attempts-and-re-runs) |
+| `.../actions/runs/<run_id>/attempts/<n>` | Attempt `n` of the run only; see [attempts](#attempts-and-re-runs) |
 | `.../actions/runs/<run_id>/job/<job_id>` | The same run; the job is not a separate source |
 
 Canonical key: `<host>/<owner>/<repo>/actions/runs/<run_id>`, owner and
-repository lower-cased. Canonical URL:
-`https://<host>/<owner>/<repo>/actions/runs/<run_id>`. Run IDs are positive
-integers; anything else is rejected. Account resolution is the same as for
+repository lower-cased, with `/attempts/<n>` appended for an attempt URL; a
+watch on the run and a watch on one of its attempts are separate sources.
+Canonical URL: the same path on `https://<host>`. Run IDs and attempt numbers
+are positive integers; anything else is rejected. Account resolution is the same as for
 the other GitHub sources (`api.login(host, owner/repo)`).
 
 A watch is always for one existing run. The source does not discover runs:
@@ -64,8 +65,9 @@ the run's URL.
 
 | Unit | Category | Model | Request |
 | --- | --- | --- | --- |
-| `run` | `state` | snapshot | `GET /repos/{owner}/{repo}/actions/runs/{run_id}`, conditional on its ETag |
+| `run` | `state` | snapshot | `GET /repos/{owner}/{repo}/actions/runs/{run_id}`, or `.../attempts/{n}` for an attempt watch, conditional on its ETag |
 | `jobs` | `jobs` | snapshot | `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100`, paginated, conditional on the first page's ETag |
+| `annotations` | `jobs` | delta | `GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations`, for newly failed jobs only |
 | `approvals` | `state` | snapshot | `GET /repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments`, only while the run's status is `waiting` |
 
 - `run` is read every tick. `jobs` is read when the run's `updated_at` or
@@ -82,9 +84,16 @@ the run's URL.
   the missing access; it is not an `auth` error and does not stop the group.
   The `waiting` status is still reported from the `run` unit, with the
   environments unknown.
-- Logs and annotations are not read. Step names and conclusions come from the
-  job payload, which is enough to name the failing step; the session reads
-  logs itself with `gh run view --log-failed` when it decides to.
+- `annotations` (category `jobs`, delta) reads
+  `GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations?per_page=50`
+  once for each job that newly failed, timed out or was cancelled, and keeps
+  the first annotation with level `failure` (message and path). A job's
+  ID is its check run's ID. At most three failed jobs get an annotation per
+  read; the rest are read on the next read. A failed annotation request
+  leaves a gap on `annotations` only; the job failure is still reported,
+  without an annotation.
+- Logs are not read. The session reads them itself with
+  `gh run view --log-failed` when it decides to.
 - The repository's notification feed does not report runs reliably, so the
   source offers no `hints`; polling is the only trigger.
 
@@ -103,7 +112,7 @@ watch with terminal `deleted`. The repository request is made only after a
 | Key | Category | Projection | Version |
 | --- | --- | --- | --- |
 | `run` | `state` | `status`, `conclusion`, `attempt` | `run_attempt` plus `updated_at` |
-| `job:<attempt>:<job_id>` | `jobs` | `status`, `conclusion`, `failedStep` | `completed_at` or `started_at` |
+| `job:<attempt>:<job_id>` | `jobs` | `status`, `conclusion`, `failedStep`, `annotation` | `completed_at` or `started_at` |
 | `approval:<environment_id>` | `state` | `environment`, `canApprove` | none |
 
 - Job items carry the attempt in their key and are reported with the scope
@@ -112,6 +121,11 @@ watch with terminal `deleted`. The repository request is made only after a
 - `failedStep` is the name of the first step whose conclusion is `failure`,
   `timed_out` or `cancelled`, or `null`. Step lists are not projected, so step
   progress does not create changes.
+- `annotation` is the first failure annotation's message and path, or `null`
+  while none was read. Its message is untrusted and rendered as a quote of at
+  most 280 characters; adding it to a failed job is reported in the same
+  packet as the failure when both arrive in one read, otherwise as a
+  `passive` update.
 - Volatile fields (`*_url` other than `html_url`, runner names, labels, step
   timestamps, `run_started_at` of earlier attempts) are excluded.
 - The run's actor is `triggering_actor.login`; a job's actor is the run's.
@@ -176,9 +190,9 @@ increments `run_attempt`; the run returns from `completed` to `queued`.
   attempt's completion continues the same watch: the `run` item's `attempt`
   changes, which is reported as a `transition`, and the status follows the
   new attempt's jobs.
-- An `/attempts/<n>` URL is normalized to the run. If a later attempt exists,
-  the add result says which attempt is current, and the watch follows that
-  one.
+- An `/attempts/<n>` URL watches attempt `n` only: it reads that attempt and
+  its jobs, ends when that attempt completes, and does not follow later
+  attempts. A run URL follows the latest attempt.
 
 ## Urgency
 
@@ -187,7 +201,8 @@ increments `run_attempt`; the run returns from `completed` to `queued`.
 | A job of the current attempt fails, times out or is cancelled | `immediate` (early failure) |
 | A job succeeds, is skipped, or starts | `passive` |
 | The run starts waiting for an approval | `immediate` (status transition, turn `session`) |
-| The run completes, any conclusion | `immediate` (status transition; this is what the session waits for) |
+| The run completes with `failure`, `timed_out`, `startup_failure` or `cancelled` | `immediate` |
+| The run completes successfully or with another conclusion | `batched` |
 | A new attempt starts | `batched` |
 | `queued` to `running` | `passive` |
 
@@ -202,9 +217,19 @@ batch. The source therefore requires a change to the daemon: the exception in
 `github.pull_request` commits and merges in code, becomes an optional source
 declaration, `keepsOwnUrgency?(observation): boolean`. The pull-request
 source declares its commits and merges through it; this source declares job
-failures, the `waiting` transition and the terminal transition. The existing
+failures, the `waiting` transition and the terminal transition. With the
+exception, a successful completion triggered by the watching account stays
+`batched` instead of `low`. The existing
 `batchOwnChanges: false` switch is too coarse, because job starts and
 successes by the same account should stay `low`.
+
+`batched` changes start a turn in an idle session after the batch wait (at
+most 30 seconds); they do not wait for some other change. This holds for both
+delivery paths: Copilot sends the packet with `session.send` in `enqueue`
+mode, and the OpenCode and OpenChamber adapter adds it as a message with
+`resume: true` that is queued rather than steered into a running turn. A
+busy session takes it in its next turn. The adapter tests cover a `batched`
+success reaching an idle session as a new turn.
 
 Only `state` changes produce a status message; job counts change the summary
 without an event.
@@ -214,10 +239,13 @@ without an event.
 `baseline: "current"` records the run as it is when the watch is added:
 existing failed jobs are not reported again.
 
-A run that is already `completed` when the watch is added produces no
-message. The watch is created, read once, and completes; the `watch_add`
-result carries the run's status, so the agent sees the conclusion in the same
-tool call instead of a later turn. `baseline: "assess"` delivers the current
+A run that is already `completed` when the watch is added produces one
+message with its conclusion, the failed jobs and their annotations, with the
+urgency of the completion (`immediate` for a failure, `batched` otherwise).
+The watch is created, read once, and completes. The `watch_add` result also
+carries the run's status, so the conclusion is visible in the same tool call;
+the message makes sure a session that added the watch just before the run
+finished does not miss it. `baseline: "assess"` delivers the current
 status and the failed jobs once, as for other sources.
 
 ## Cadence, budget and expiry
@@ -231,10 +259,15 @@ status and the failed jobs once, as for other sources.
   `githubWorkflowRunPollSeconds` (default 60) configures it.
   `X-Poll-Interval` is honored when larger.
 - Calls per read: one (`304` or a changed run), plus one per jobs page when
-  the run changed, one for pending deployments while the run waits, and one
-  for the repository after a `404` on the run. Budget `callsPerRead` is 3;
-  a read whose allowance is used up returns `partial` for the remaining
-  units.
+  the run changed, one for pending deployments while the run waits, one for
+  the repository after a `404` on the run, and at most three for annotations
+  of newly failed jobs. Budget `callsPerRead` is 6; a read whose allowance is
+  used up returns `partial` for the remaining units.
+- Expiry: agent-created watches need `expiresAt` like every agent watch. The
+  recommended value is the run's expected duration plus a margin; the source's
+  expiry maximum is three days. GitHub cancels a job after 6 hours on hosted
+  runners, but a deployment can wait for approval up to 30 days: such a watch
+  expires and is added again rather than kept open.
 
 ## Structured watches
 
@@ -242,11 +275,6 @@ Structured packets version 1 carry pull-request snapshots only. This source
 declares no `evidenceKind`; a structured subscription to a run is refused
 with the existing "Structured packets version 1 support GitHub pull request
 snapshots only" error, and runs are delivered as text packets.
-- Expiry: agent-created watches need `expiresAt` like every agent watch. The
-  recommended value is the run's expected duration plus a margin, at most
-  three days; GitHub cancels a job after 6 hours on hosted runners, but a
-  deployment can wait for approval up to 30 days, which is a reason to let the
-  watch expire and re-add it rather than keep it open.
 
 ## Change messages
 
@@ -294,9 +322,14 @@ Added to the enrollment guidance for agents:
   and rate limits.
 - Outcome tests: an early job failure produces one `immediate` event before
   the run completes; completion produces one `transition` and completes the
-  watch after the final sweep; a run completed at registration completes the
-  watch without an event; a new attempt replaces the previous jobs in the
+  watch after the final sweep; a run completed at registration sends one
+  message and completes the watch; a new attempt replaces the previous jobs in the
   status without `removed` events.
+- A successful completion is `batched` and starts a turn in an idle
+  session, in the Copilot and the OpenCode adapter.
+- An attempt watch ignores a later attempt and ends with its own attempt.
+- A failed job gets its first failure annotation; a failed annotation
+  request leaves a gap on `annotations` only.
 - A failed or cancelled run completes the watch (terminal `completed`
   matches the default `until`).
 - A `403` on pending deployments leaves a gap on `approvals` only, and the
@@ -317,19 +350,3 @@ Added to the enrollment guidance for agents:
    Open: its URL form (GitHub has no page for it), how long it waits for a
    run before reporting that none appeared, and what it does when several
    runs match (re-pushes, matrix of workflows).
-2. **A run already finished when the watch is added.** Proposed: no message;
-   the add result shows the conclusion and the watch completes. Should it
-   instead send one message with the conclusion?
-3. **Successful completion.** Proposed: `immediate`, because the session is
-   waiting for it. Should success be `batched`, leaving only failures and
-   approvals immediate?
-4. **An `/attempts/<n>` URL for an earlier attempt.** Proposed: follow the
-   latest attempt. Should it instead watch only attempt `n`?
-5. **Deleted runs.** Proposed: two consecutive `404`s with a readable
-   repository end the watch as `deleted`. Should the watch instead stay open
-   with a visible gap until it expires?
-6. **Expiry.** Proposed: the expected run duration plus a margin, at most
-   three days. Deployments can wait for approval up to 30 days; is three
-   days the right cap?
-7. **Failure detail.** Should a job failure include the first error
-   annotation of the failing check run? It costs one request per failed job.
