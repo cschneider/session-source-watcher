@@ -999,3 +999,24 @@ describe("source status", () => {
     }
   });
 });
+
+it("wakes a watch-list client waiting in watch.changed when a read is committed", async () => {
+  const h = await startHarness();
+  const client = await FakeAdapter.connect(h.paths);
+  try {
+    const first = await client.request<{ revision: number }>("watch.changed", { after: -1 });
+    const waiting = client.request<{ revision: number }>("watch.changed", { after: first.revision, timeoutMs: 20_000 });
+    let settled = false;
+    void waiting.then(() => (settled = true));
+    await flush();
+    assert.equal(settled, false, "nothing changed yet");
+    await client.request("watch.add", { source: "test://changed" });
+    const next = await waiting;
+    assert.ok(next.revision > first.revision);
+    const timedOut = await client.request<{ revision: number }>("watch.changed", { after: next.revision, timeoutMs: 50 });
+    assert.ok(timedOut.revision >= next.revision, "a quiet wait returns after its timeout");
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});

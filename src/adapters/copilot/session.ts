@@ -4,13 +4,13 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { accessError, connectDaemon } from "../../protocol/client.js";
+import { accessError, connectDaemon, stopOlderDaemon } from "../../protocol/client.js";
 import { RemoteError, type Connection } from "../../protocol/connection.js";
 import type {
   DeliverParams, PendingView, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredDeliveryV2, StructuredReconcile, WatchView,
 } from "../../protocol/methods.js";
 import { resolvePaths } from "../../protocol/paths.js";
-import { olderRelease, RELEASE } from "../../core/version.js";
+import { RELEASE } from "../../core/version.js";
 import { CanvasServer } from "./canvas.js";
 import { sessionContext } from "./guide.js";
 import { LocalReceiver } from "./receiver.js";
@@ -112,38 +112,15 @@ async function reconcile(params: ReconcileParams): Promise<ProgressReply> {
   }
 }
 
-/**
- * A daemon from an older release lacks what this extension relies on (new methods, fixes), and
- * updating the bundled files does not restart it. Stop it once per extension process; the
- * reconnect then starts this release's daemon. Newer and development daemons are left alone.
- */
 let replacedDaemon = false;
 async function replaceOlderDaemon(release: string | undefined, connection: Connection): Promise<boolean> {
-  if (replacedDaemon || !olderRelease(release, RELEASE)) return false;
-  replacedDaemon = true;
-  let pid = 0;
-  try {
-    pid = Number(readFileSync(paths.lock, "utf8").trim());
-  } catch {
-    return false;
+  if (replacedDaemon) return false;
+  const replaced = await stopOlderDaemon(release, connection, paths, RELEASE);
+  if (replaced) {
+    replacedDaemon = true;
+    void log(`replaced watcher daemon ${release ?? "before 0.1.10"} with ${RELEASE}`, "info");
   }
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  connection.close();
-  void log(`replacing watcher daemon ${release ?? "before 0.1.10"} with ${RELEASE}`, "info");
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return true;
-  }
-  for (let i = 0; i < 50; i++) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return true;
+  return replaced;
 }
 
 // Reconnects with bounded backoff until connected or stopping, so a daemon outage longer than
@@ -291,6 +268,10 @@ async function uiConnection(): Promise<Connection> {
   return uiConnecting;
 }
 const canvasServer = new CanvasServer({
+  async changed(after) {
+    const connection = await uiConnection();
+    return connection.request<{ revision: number }>("watch.changed", { after: Number.isInteger(after) ? after : -1, timeoutMs: 20_000 }, 25_000);
+  },
   async state() {
     const connection = await uiConnection();
     const list = await connection.request<{ watches: WatchView[]; removed: unknown[] }>("watch.list", { session: bindingId });

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { spawn } from "node:child_process";
-import { accessSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { accessSync, closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { proof, PROTOCOL_VERSION, readSecret, type Role } from "./auth.js";
 import { Connection } from "./connection.js";
+import { olderRelease } from "../core/version.js";
 import { resolvePaths, type Paths } from "./paths.js";
 
 export interface ConnectOptions {
@@ -116,4 +117,36 @@ export async function connectDaemon(options: ConnectOptions): Promise<{ connecti
       delay = Math.min(delay * 2, 1000);
     }
   }
+}
+
+/**
+ * A daemon from an older release lacks what a newer adapter relies on (new methods, fixes), and
+ * updating the adapter's bundled files does not restart it. Stop it, so the caller's reconnect
+ * starts its own release. Newer and development daemons are left alone. Returns whether it
+ * stopped one; the caller closes nothing else and should connect again.
+ */
+export async function stopOlderDaemon(release: string | undefined, connection: Connection, paths: Paths, own: string): Promise<boolean> {
+  if (!olderRelease(release, own)) return false;
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(paths.lock, "utf8").trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  connection.close();
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < 50; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return true;
 }

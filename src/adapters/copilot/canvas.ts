@@ -5,6 +5,8 @@ import { WATCH_SCRIPT, watchPage } from "../watch-panel.js";
 
 export interface CanvasBackend {
   state(): Promise<unknown>;
+  /** Resolve with the daemon's view revision once it is newer than `after`, or after a timeout. */
+  changed?(after: number): Promise<{ revision: number }>;
   action(action: "pause" | "resume" | "remove" | "restore" | "refresh" | "wake", target: string): Promise<unknown>;
 }
 
@@ -52,6 +54,9 @@ export class CanvasServer {
       }
       if (req.headers["x-token"] !== this.token) return this.send(res, 403, { error: "forbidden" });
       if (req.method === "GET" && url.pathname === "/api/state") return this.send(res, 200, await this.backend.state());
+      if (req.method === "GET" && url.pathname === "/api/changed" && this.backend.changed) {
+        return this.send(res, 200, await this.backend.changed(Number(url.searchParams.get("after") ?? -1)));
+      }
       if (req.method === "POST" && url.pathname === "/api/action") {
         if (req.headers.origin !== this.origin) return this.send(res, 403, { error: "bad origin" });
         const body = await readBody(req);

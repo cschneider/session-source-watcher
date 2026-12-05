@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { activation } from "../../protocol/activation.js";
-import { connectDaemon } from "../../protocol/client.js";
+import { connectDaemon, stopOlderDaemon } from "../../protocol/client.js";
+import { RELEASE } from "../../core/version.js";
 import { ERR, RemoteError, type Connection } from "../../protocol/connection.js";
 import { resolvePaths } from "../../protocol/paths.js";
 import { watchAddParams, watchRef } from "../../protocol/methods.js";
@@ -44,6 +45,7 @@ class Adapter {
   readonly hosts = new Set<OpenCodeHost>();
   private readonly paths = resolvePaths();
   private readonly bindings = new Map<string, Binding>();
+  private replacedDaemon = false;
   private readonly enrolled = new Set<string>();
   private readonly work = new Map<string, Promise<unknown>>();
   private readonly controller = new AbortController();
@@ -139,7 +141,12 @@ class Adapter {
     const envCommand = process.env.SSW_DAEMON_COMMAND;
     const daemonCommand = envCommand ? z.array(z.string()).nonempty().parse(JSON.parse(envCommand)) :
       ["node", fileURLToPath(new URL("./ssw.mjs", import.meta.url)), "daemon"];
-    const { connection } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand });
+    let { connection, welcome } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand });
+    // Replace a daemon from an older release once per plugin load; a newer one is left alone.
+    if (!this.replacedDaemon && await stopOlderDaemon(welcome.release, connection, this.paths, RELEASE)) {
+      this.replacedDaemon = true;
+      ({ connection, welcome } = await connectDaemon({ client, role: "adapter", paths: this.paths, daemonCommand }));
+    }
     const delivery = new SessionDelivery(() => this.host, id, hostId);
     try {
       if (this.controller.signal.aborted) throw new Error("OpenCode watcher plugin has unloaded");
