@@ -2,8 +2,10 @@
 
 The OpenCode v2 server plugin delivers source updates to the watched session's
 inbox. OpenChamber packages the same plugin and adds a Watches panel; standalone
-OpenCode uses the same transcript and watcher daemon without the panel. Updates
-queue for the next turn and never start or steer a turn on their own.
+OpenCode uses the same transcript and watcher daemon without the panel. An update
+starts a turn when the session is idle, like a finished background command. While
+the agent works, an immediate update steers the running turn and other updates
+wait until it finishes. Passive updates never reach the session.
 
 ## Install
 
@@ -67,9 +69,8 @@ Removal leaves a user tombstone which the agent cannot recreate. A link
 attached to a session is not a subscription.
 
 Use one wait mechanism per source. OpenChamber's built-in PR wait wakes a
-session once; a watcher subscription is ongoing and queues updates for the
-session's next turn. Automatic wake from watcher subscriptions is outside this
-adapter's supported delivery behavior.
+session once; a watcher subscription is ongoing and starts a turn for each
+update.
 
 ## Delivery and recovery
 

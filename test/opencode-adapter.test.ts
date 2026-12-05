@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import plugin from "../src/adapters/opencode/plugin.js";
 import type { OpenCodeHost } from "../src/adapters/opencode/host.js";
+import { SessionDelivery } from "../src/adapters/opencode/delivery.js";
 import { connectDaemon } from "../src/protocol/client.js";
 import { startHarness } from "./helpers.js";
 
@@ -46,4 +47,36 @@ test("enrolls another watch when OpenCode's previous binding has been replaced",
   assert.equal((await add("test://second")).source.url, "https://test.example/second");
   const result = await tools.get("watch_list")!({}, { sessionID });
   assert.equal(JSON.parse(result.content).watches.length, 2);
+});
+
+test("an update starts a turn; an immediate one steers the running turn", async () => {
+  const sessionID = "ses_turn";
+  const storage = new Map<string, unknown>();
+  const sent: Array<{ delivery: string; resume: boolean }> = [];
+  const host = {
+    session: {
+      async hook() {},
+      async get() { return { id: sessionID, time: {} }; },
+      async context() { return []; },
+      async synthetic(input: { id: string; delivery: string; resume: boolean }) {
+        sent.push({ delivery: input.delivery, resume: input.resume });
+        return { id: input.id, sessionID, type: "synthetic" };
+      },
+    },
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, value: unknown) { storage.set(key, value); },
+      async remove(key: string) { storage.delete(key); },
+      async scan() { return { entries: [] }; },
+    },
+  } as unknown as OpenCodeHost;
+  const delivery = new SessionDelivery(() => host, sessionID, "host");
+  assert.equal((await delivery.deliver({ packet: "p1", epoch: 1, title: "t", text: "x", urgency: "batched" })).status, "admitted");
+  assert.equal((await delivery.deliver({ packet: "p2", epoch: 1, title: "t", text: "x", urgency: "immediate" })).status, "admitted");
+  assert.equal((await delivery.deliver({ packet: "p3", epoch: 1, title: "t", text: "x" })).status, "admitted");
+  assert.deepEqual(sent, [
+    { delivery: "queue", resume: true },
+    { delivery: "steer", resume: true },
+    { delivery: "queue", resume: true },
+  ]);
 });
