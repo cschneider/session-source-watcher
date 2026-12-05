@@ -157,10 +157,12 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     if (status === "completed") {
       // GitHub can report a run completed while it still finalizes jobs; wait for it to settle.
       if (jobs.some((item) => item.projection["status"] !== "completed")) return undefined;
-      if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "batched");
-      if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "immediate");
-      if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "immediate");
-      return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "batched");
+      // The run's own completion change is the message; the status only updates the watch list,
+      // because it needs complete job coverage, which a very large run may never reach.
+      if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "passive");
+      if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "passive");
+      if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "passive");
+      return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "passive");
     }
     if (status === "waiting") {
       const envs = [...items.entries()].filter(([key]) => key.startsWith("approval:")).map(([, item]) => str(item.summary["name"])).filter(Boolean);
@@ -178,14 +180,15 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {
     if (category === "jobs") return summary["failing"] === 1 && kind !== "removed" ? "immediate" : "passive";
     if (summary["what"] === "new attempt") return "batched";
-    // A run that had already failed when the watch was added is reported once, at once.
-    if (kind === "existing" && summary["failing"] === 1) return "immediate";
+    // The run's completion, also when it had already finished when the watch was added: a
+    // failure at once, any other conclusion within the batch wait.
+    if (summary["completed"] === 1 && kind !== "removed") return summary["failing"] === 1 ? "immediate" : "batched";
     return "passive";
   }
 
   /** Job failures stay urgent when the watching account started the run, as it usually did. */
   keepsOwnUrgency(observation: { category: string; summary: Record<string, string | number> }): boolean {
-    return observation.category === "jobs" && observation.summary["failing"] === 1;
+    return (observation.category === "jobs" && observation.summary["failing"] === 1) || observation.summary["completed"] === 1;
   }
 
   /** A run that already finished when the watch is added is reported once. */
@@ -307,6 +310,7 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
         ref,
         sha: str(current.head_sha).slice(0, 7),
         attempt,
+        completed: current.status === "completed" ? 1 : 0,
         failing: current.status === "completed" && RUN_FAILED.has(str(current.conclusion)) ? 1 : 0,
         url: `${runPath(input.locator)}${input.locator.attempt ? `/attempts/${input.locator.attempt}` : ""}`,
       },
