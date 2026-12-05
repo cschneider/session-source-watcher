@@ -82,6 +82,17 @@ function errorOf(error: unknown): NonNullable<ReadResult["error"]> {
   };
 }
 
+/** What the run is about: workflow, title and trigger, such as "Release: v1.4.0 (push to v1.4.0)". */
+function describe(summary: Record<string, string | number>): string {
+  const name = str(summary["name"]);
+  const title = str(summary["title"]);
+  const event = str(summary["event"]);
+  const ref = str(summary["ref"]);
+  const head = [name, title && title !== name ? title : ""].filter(Boolean).join(": ");
+  const trigger = event ? `${event.replace(/_/g, " ")}${ref ? ` on ${ref}` : ""}` : ref;
+  return [head, trigger ? `(${trigger})` : ""].filter(Boolean).join(" ");
+}
+
 const ICON: readonly IconPart[] = [
   { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
   { shape: "path", attrs: { d: "M6.5 5.5v5l4-2.5z" } },
@@ -140,7 +151,7 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     const failed = jobs.filter((item) => FAILED.has(str(item.projection["conclusion"])));
     const names = failed.slice(0, 3).map((item) => str(item.summary["name"])).filter(Boolean);
     const counts = jobs.length ? `jobs ${done.length}/${jobs.length} done${failed.length ? `, ${failed.length} failed` : ""}` : "";
-    const summary = [counts, names.length ? `failing: ${names.join(", ")}` : ""].filter(Boolean).join(" · ") || undefined;
+    const summary = [describe(items.get(RUN)!.summary), counts, names.length ? `failing: ${names.join(", ")}` : ""].filter(Boolean).join(" · ") || undefined;
     const make = (state: string, label: string, turn: SourceStatus["turn"], tone: SourceStatus["tone"], urgency?: Urgency): SourceStatus =>
       ({ state, label, turn, tone, icon: ICON, ...(summary ? { summary } : {}), ...(urgency ? { urgency } : {}) });
     if (status === "completed") {
@@ -153,8 +164,9 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
     }
     if (status === "waiting") {
       const envs = [...items.entries()].filter(([key]) => key.startsWith("approval:")).map(([, item]) => str(item.summary["name"])).filter(Boolean);
+      const waiting = [describe(items.get(RUN)!.summary), envs.length ? `environments: ${envs.join(", ")}` : ""].filter(Boolean).join(" · ");
       return { state: "waiting", label: "Waiting for approval", turn: "session", tone: "attention", urgency: "immediate", icon: ICON,
-        ...(envs.length ? { summary: `environments: ${envs.join(", ")}` } : {}) };
+        ...(waiting ? { summary: waiting } : {}) };
     }
     if (status === "in_progress") {
       return failed.length ? make("failing", "Failing", "session", "attention", "batched") : make("running", "Running", "others", "active");
@@ -284,6 +296,7 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
       summary: {
         what: newAttempt ? "new attempt" : "run",
         detail: [str(current.status), str(current.conclusion)].filter(Boolean).join(" · ") || "unknown",
+        quote: describe({ name: str(current.name), title: str(current.display_title), event: str(current.event), ref }),
         name: str(current.name),
         title: str(current.display_title),
         event: str(current.event),

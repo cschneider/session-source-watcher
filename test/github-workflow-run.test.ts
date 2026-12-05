@@ -155,6 +155,7 @@ it("reports success batched, as its own turn, and completes the watch", async ()
     await poll();
     const transition = (await pending()).find((e) => e.summary.what === "status");
     assert.equal(transition?.summary.detail, "Succeeded");
+    assert.match(String(transition?.summary.quote), /^Release: v1\.4\.0 \(push on v1\.4\.0\) · jobs 1\/1 done$/);
     assert.equal(transition?.urgency, "batched");
     assert.equal((await watch(added.id)).state, "completed");
     // Nothing else is pending: the batch wait alone sends it.
