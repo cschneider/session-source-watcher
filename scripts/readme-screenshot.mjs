@@ -63,20 +63,20 @@ const chat = `
 </div>`;
 
 const css = `
-  body{margin:0;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0d1117;color:#e6edf3;display:flex;height:100vh}
-  .chat{flex:1;padding:24px 28px;display:flex;flex-direction:column;gap:14px;border-right:1px solid #30363d}
+  body{margin:0;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#ffffff;color:#1f2328;display:flex;height:100vh}
+  .chat{flex:1;padding:24px 28px;display:flex;flex-direction:column;gap:14px;border-right:1px solid #d0d7de}
   .msg{max-width:90%;padding:10px 14px;border-radius:10px}.msg p{margin:0}
-  .user{align-self:flex-end;background:#1f6feb33}.agent{background:#161b22}
-  .update{background:#161b22;border-left:3px solid #d29922;padding:10px 14px;border-radius:6px;font-size:12px}
-  .update .head{color:#8b949e;margin-bottom:4px;font-family:ui-monospace,monospace}.update .q{color:#8b949e;margin-top:4px}
-  code{font-family:ui-monospace,monospace;background:#30363d;padding:1px 4px;border-radius:4px}
+  .user{align-self:flex-end;background:#ddf4ff}.agent{background:#f6f8fa}
+  .update{background:#fff8c5;border-left:3px solid #d29922;padding:10px 14px;border-radius:6px;font-size:12px}
+  .update .head{color:#59636e;margin-bottom:4px;font-family:ui-monospace,monospace}.update .q{color:#59636e;margin-top:4px}
+  code{font-family:ui-monospace,monospace;background:#eff2f5;padding:1px 4px;border-radius:4px}
   iframe{width:420px;height:100%;border:0;flex:none}`;
 
 let browser;
 try {
   const url = await server.start();
   browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1100, height: 560 }, colorScheme: "dark", deviceScaleFactor: 2 });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 560 }, colorScheme: "light", deviceScaleFactor: 2 });
   const host = await openChamberHost(page, url);
   await page.goto(host);
   // Put a chat column beside the panel; restyling does not reload the iframe.
