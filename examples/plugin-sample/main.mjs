@@ -9,7 +9,7 @@
 // No dependencies; Node.js 22 or later.
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -78,8 +78,11 @@ async function changeAccount(update) {
       break;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const holder = readJson(lockFile, {});
-      if (Date.now() - (holder.at ?? 0) > LOCK_STALE_MS) rmSync(lockFile, { force: true });
+      // The holder creates the file before writing its content, so an empty or unreadable lock is
+      // held, not stale: age comes from the file itself.
+      let age = 0;
+      try { age = Date.now() - statSync(lockFile).mtimeMs; } catch { continue; }
+      if (age > LOCK_STALE_MS) rmSync(lockFile, { force: true });
       else if (Date.now() > deadline) throw new Error("The credential is locked by another instance of the plugin.");
       else await new Promise((resolve) => setTimeout(resolve, 50));
     }
