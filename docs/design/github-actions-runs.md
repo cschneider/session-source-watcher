@@ -302,11 +302,19 @@ Added to the enrollment guidance for agents:
   `gh run rerun`, or when the user asks to wait for a release or deployment.
 - A pull request's checks are already covered by its pull-request watch; do
   not also watch each run.
-- Find the run ID without waiting in a loop: after pushing a tag or
-  dispatching a workflow, list runs for the commit
-  (`gh run list --workflow <file> --commit <sha> --json databaseId,url`) once
-  the run is queued, and watch its URL. If no run exists yet, check once more
-  shortly afterwards rather than polling.
+- Find the run without polling:
+  - After `gh workflow run`, use the run URL it prints. GitHub CLI 2.87.0 and
+    later request it from the dispatch API (`return_run_details: true`, which
+    returns `workflow_run_id` and `html_url`). With an older CLI, or a GitHub
+    Enterprise Server version without the parameter, list
+    `gh run list --workflow <file> --event workflow_dispatch --user <login>
+    --limit 1 --json databaseId,url,createdAt` and use the run only if it was
+    created after the dispatch.
+  - After pushing a tag, list
+    `gh run list --workflow <file> --commit <sha> --event push --json databaseId,url`,
+    where `<sha>` is the commit the tag points to. If no run is listed yet,
+    wait about 10 seconds and list once more, at most twice.
+  - If no run appears, tell the user instead of polling.
 - Choose an expiry near the run's expected duration.
 - After re-running a run, add the same URL again; the earlier watch has
   normally completed. After pushing a fix, watch the new run it starts.
@@ -339,14 +347,23 @@ Added to the enrollment guidance for agents:
 - A watch on a real tag-triggered release run of this repository, observed
   from a real session, before release.
 
-## Open questions
+## Later phase: waiting for a run to appear
 
-1. **Finding a run that does not exist yet.** Between pushing a tag or
-   dispatching a workflow and the run appearing, the session has no run ID.
-   A later phase could add a second locator, "workflow `<file>` for commit or
-   tag `<ref>`" (a query over
-   `GET /repos/{owner}/{repo}/actions/workflows/{file}/runs?head_sha=<sha>`),
-   that waits for the run to appear and then follows it like a run URL.
-   Open: its URL form (GitHub has no page for it), how long it waits for a
-   run before reporting that none appeared, and what it does when several
-   runs match (re-pushes, matrix of workflows).
+The run source watches runs that exist. The agent guidance above finds the
+run for a dispatch or a tag push in one or two requests, so version 1 has no
+source that waits for a run. If that guidance proves unreliable in practice,
+a second source type, `github.workflow_runs`, would wait for the run and then
+follow it:
+
+- **Locator.** Structured, because GitHub has no page for "runs of this
+  workflow for this commit":
+  `{ "type": "github.workflow_runs", "repo": "owner/repo", "workflow": "release.yml", "ref": "v1.4.0", "event": "push" }`.
+  When the watch is added, `ref` is resolved to a commit SHA, following an
+  annotated tag to its commit.
+- **Reads.** `GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs?head_sha=<sha>&event=<event>`,
+  conditional on its ETag, every 30 seconds.
+- **Waiting.** Up to 10 minutes. If no run appears, the watch sends one
+  `immediate` message that no run appeared and ends.
+- **Several matches.** It follows the newest run created after the watch was
+  added, like a run URL, and names any other matching runs in the message
+  without watching them.
