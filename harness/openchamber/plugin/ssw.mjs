@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.6" : "dev";
+    RELEASE = true ? "0.6.7" : "dev";
   }
 });
 

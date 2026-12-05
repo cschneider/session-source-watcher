@@ -185,9 +185,12 @@ try {
   await undo.click();
   await view.getByRole("heading", { name: /^Done/ }).waitFor();
   const readsBefore = stateReads;
-  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state" && response.ok());
+  const refreshAction = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/action" &&
+    response.request().method() === "POST" && response.request().postDataJSON()?.action === "refresh" && response.ok());
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state" &&
+    calls.at(-1)?.[0] === "refresh" && response.ok());
   await view.getByRole("button", { name: "Read all watches now" }).click();
-  await refreshed;
+  await Promise.all([refreshAction, refreshed]);
   assert.ok(stateReads > readsBefore);
   assert.deepEqual(calls, [
     ["wake", "issue"],

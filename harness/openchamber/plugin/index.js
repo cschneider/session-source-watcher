@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.6" : "dev";
+var RELEASE = true ? "0.6.7" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4439,7 +4439,7 @@ var progressParams = external_exports.object({
 var pluginRef = external_exports.object({ name: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
 
 // src/adapters/watch-guide.ts
-var ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add immediately, without waiting to open, update or ask anything. This includes built-in source types and source types provided by installed plugins. Give a short reason.
+var ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add before opening, updating or asking about it. First apply any explicit watch policy in the user's request or locally installed session guidance; pass it on watch_add so it is in effect for the first read. Use source defaults otherwise. This includes built-in source types and source types provided by installed plugins. Give a short reason.
 - Also add a watch with watch_add when your work starts waiting on something outside this conversation: after you open or update a pull request, start a build, or ask someone a question.
 - For a GitHub Actions run without a pull request (after gh workflow run, pushing a release tag, or gh run rerun), watch the run URL (https://github.com/owner/repo/actions/runs/<id>). gh workflow run prints it; after a tag push, list it once with gh run list --workflow <file> --commit <sha> --event push, retrying at most twice about 10 seconds apart, and tell the user if no run appears. A pull request's checks are covered by its pull request watch. After re-running a finished run, add its URL again; after pushing a fix, watch the new run.`;
 var WATCH_SCOPE = `- Apart from links directly supplied in the first user message, do not watch resources you only read or mention, or things the user did not delegate to you. Links in fetched content or watcher updates are not first-message links. Follow the user's instructions about watching, including requests not to watch.
@@ -4530,19 +4530,43 @@ ${WATCH_SCOPE}
 var sessionId = external_exports.string().regex(/^ses[\w-]{1,160}$/);
 var bindResult = external_exports.object({ bindingId: external_exports.string(), epoch: external_exports.number().int().positive() });
 var reconcileInput = reconciliationPacket.extend({ sentAt: external_exports.number().optional() });
-var addInput = watchAddParams.pick({ source: true, reason: true, changes: true });
+var addInput = watchAddParams.pick({ source: true, reason: true, changes: true, policy: true });
+var updateInput = watchUpdateParams.pick({ watch: true, expectedRevision: true, reason: true, changes: true, policy: true }).required({ expectedRevision: true });
 var refInput = watchRef.pick({ watch: true, expectedRevision: true }).required();
 function properties(required, fields = {}) {
   return { type: "object", required, properties: fields, additionalProperties: false };
 }
-var ref = properties(["watch", "expectedRevision"], { watch: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } });
+var refFields = { watch: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } };
+var ref = properties(["watch", "expectedRevision"], refFields);
+var watchFields = {
+  reason: { type: "string", maxLength: 200 },
+  changes: { type: "array", items: { type: "string", minLength: 1, maxLength: 50 }, maxItems: 20 },
+  policy: properties([], {
+    cadenceS: { type: "integer", minimum: 1 },
+    until: {
+      type: "array",
+      items: { type: "string", minLength: 1, maxLength: 50 },
+      maxItems: 10,
+      description: "Terminal states that stop the watch. Omit for source defaults on add; use [] to continue past terminal states."
+    },
+    urgency: { type: "object", additionalProperties: { type: "string", enum: ["immediate", "batched", "low", "passive"] } },
+    expiresAt: { type: "string", description: "ISO timestamp with timezone; watch expiry limits still apply." }
+  })
+};
 var tools = [
   {
     name: "watch_add",
     method: "watch.add",
     description: "Watch a supported source in this session. Updates start a turn when the session is idle.",
-    input: properties(["source"], { source: { type: "string", maxLength: 2e3 }, reason: { type: "string", maxLength: 200 }, changes: { type: "array", items: { type: "string" }, maxItems: 20 } }),
+    input: properties(["source"], { source: { type: "string", maxLength: 2e3 }, ...watchFields }),
     schema: addInput
+  },
+  {
+    name: "watch_update",
+    method: "watch.update",
+    description: "Change a watch's categories, reason or policy using its current revision. This does not resume paused or completed watches.",
+    input: properties(["watch", "expectedRevision"], { ...refFields, ...watchFields }),
+    schema: updateInput
   },
   { name: "watch_list", method: "watch.list", description: "List this session's watches, status and delivery gaps.", input: properties([]) },
   { name: "watch_pending", method: "watch.pending", description: "Inspect delivery state for this session's watches.", input: properties([]) },
