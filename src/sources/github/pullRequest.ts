@@ -250,6 +250,12 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
   }
 
+  /** The session's own commits and merges still matter to it, so they keep their urgency. */
+  keepsOwnUrgency(observation: { category: string; summary: Record<string, string | number> }): boolean {
+    return observation.category === "commits" ||
+      (observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged");
+  }
+
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency {
     // Readiness only feeds the status, which reports the change.
     if (summary["what"] === "merge readiness") return "passive";

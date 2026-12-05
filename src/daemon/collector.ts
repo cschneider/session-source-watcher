@@ -35,12 +35,17 @@ interface Captured {
 /**
  * Changes made with the account the watcher reads with are usually the session's own (or the
  * user's, who shares that account): they are batched unless another change sends them sooner.
- * PR commits and merges, and comments addressing the agent, keep their urgency.
+ * Changes the source declares with `keepsOwnUrgency`, and comments addressing the agent, keep
+ * their urgency.
  */
-export function ownChange(observation: { category: string; actor?: string | undefined; summary: Record<string, string | number> }, account: string, urgency: Urgency, sourceType: string): Urgency {
+export function ownChange(
+  observation: { category: string; kind?: string; actor?: string | undefined; summary: Record<string, string | number> },
+  account: string,
+  urgency: Urgency,
+  adapter: Pick<SourceAdapter, "keepsOwnUrgency">,
+): Urgency {
   if (urgency === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency;
-  if (sourceType === "github.pull_request" && (observation.category === "commits" ||
-    (observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged"))) return urgency;
+  if (adapter.keepsOwnUrgency?.(observation)) return urgency;
   if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency;
   return "low";
 }
@@ -427,7 +432,7 @@ export class Collector {
           if (activePolling) awakened.add(row.id);
           const policy = json<SubscriptionPolicy>(row.policy_json, {});
           const configured = policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
-          const urgency = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, group.source_type);
+          const urgency = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
           if (observation.itemKey === "status" && observation.unit === "status" &&
               observation.kind === "transition" && observation.summary.what === "status") {
             this.store.run(

@@ -9,7 +9,7 @@ ${ENROLLMENT}
 - Once a watch is active, rely on <watch-update> messages instead of repeated provider reads, sleep-and-check loops or forced refreshes just to wait. Continue independent work; when blocked only on the watched resource, end the turn stating what remains pending and resume on an update. Ending that turn does not complete the delegated task.
 - Direct reads are appropriate to establish initial context, investigate an update, diagnose a reported monitoring or delivery gap, satisfy an explicit request for a current check, or verify current state immediately before an authorized action. Use bounded manual waits only when watching is unavailable or confirmed not functioning; an absent or delayed update alone does not establish a failure.
 ${WATCH_SCOPE}
-- PR commits and merges are delivered immediately once observed, including your own. Other changes made with your account are usually delayed and batched; comments mentioning @copilot retain their normal urgency.`;
+- PR commits and merges, and workflow job failures and failed runs, are delivered immediately once observed, including your own. Other changes made with your account are usually delayed and batched; comments mentioning @copilot retain their normal urgency.`;
 
 export function sessionContext(watches: readonly WatchView[]): string {
   const active = watches.filter((watch) => watch.state === "active" || watch.state === "paused");

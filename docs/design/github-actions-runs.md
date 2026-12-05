@@ -1,7 +1,7 @@
 # GitHub Actions workflow-run source
 
-**Status:** Proposed. Nothing in this document is implemented yet; the
-implemented sources are described in [watcher.md](watcher.md).
+**Status:** Implemented in `src/sources/github/workflowRun.ts`, except the
+later phase at the end of this document.
 
 ## Purpose
 
@@ -82,16 +82,20 @@ the run's URL.
   deployments needs more access than reading the run. A `403` or `404` on
   this unit is a `partial` result for `approvals` only, with a gap that names
   the missing access; it is not an `auth` error and does not stop the group.
-  The `waiting` status is still reported from the `run` unit, with the
-  environments unknown.
-- `annotations` (category `jobs`, delta) reads
+  The denial is remembered while the run waits: later reads make no request
+  and report an `approval:unreadable` item, so coverage is complete again and
+  the `waiting` status, which needs complete coverage, is still reported with
+  the environments unknown.
+- `annotations` (category `jobs`) reads
   `GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations?per_page=50`
   once for each job that newly failed, timed out or was cancelled, and keeps
   the first annotation with level `failure` (message and path). A job's
   ID is its check run's ID. At most three failed jobs get an annotation per
   read; the rest are read on the next read. A failed annotation request
-  leaves a gap on `annotations` only; the job failure is still reported,
-  without an annotation.
+  leaves a gap on `annotations` for that read only and is not retried; the
+  job failure is still reported, without an annotation. While a failed job
+  has no annotation yet, `jobs` is read without its ETag, so the annotation
+  reaches the job's item.
 - Logs are not read. The session reads them itself with
   `gh run view --log-failed` when it decides to.
 - The repository's notification feed does not report runs reliably, so the
@@ -261,8 +265,10 @@ status and the failed jobs once, as for other sources.
 - Calls per read: one (`304` or a changed run), plus one per jobs page when
   the run changed, one for pending deployments while the run waits, one for
   the repository after a `404` on the run, and at most three for annotations
-  of newly failed jobs. Budget `callsPerRead` is 6; a read whose allowance is
-  used up returns `partial` for the remaining units.
+  of newly failed jobs, at most 6 without pagination. Like the other GitHub
+  sources, the source declares no call budget of its own: the account's
+  GitHub rate limit, read from response headers, stretches cadences and defers
+  every GitHub source of the account.
 - Expiry: agent-created watches need `expiresAt` like every agent watch. The
   recommended value is the run's expected duration plus a margin; the source's
   expiry maximum is three days. GitHub cancels a job after 6 hours on hosted

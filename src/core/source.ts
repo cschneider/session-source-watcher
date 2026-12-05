@@ -142,6 +142,18 @@ export interface SourceAdapter<L = unknown> {
    * Return undefined when it cannot be determined; the daemon keeps the previous status.
    */
   status?: ((items: ReadonlyMap<string, StatusItem>) => SourceStatus | undefined) | undefined;
+  /**
+   * Changes by the watching account are usually the session's own and are batched as `low`;
+   * return true for those that keep their urgency, such as a pull request's commits and merges.
+   */
+  keepsOwnUrgency?(observation: { category: string; kind?: string; summary: Record<string, string | number> }): boolean;
+  /**
+   * Item keys reported once when a watch is added with `baseline: "current"`, such as the result
+   * of a run that had already finished. The other items stay a silent baseline.
+   */
+  baselineItems?(items: ReadonlyMap<string, StatusItem>): string[];
+  /** Longest expiry, in seconds, of an agent-created watch of this type; the daemon's maximum when omitted. */
+  maxExpiryS?: number;
   /** Default urgency of a change, before subscription policy. */
   urgency(category: string, summary: Record<string, string | number>, kind: string): Urgency;
   /**
