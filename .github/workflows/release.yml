@@ -56,3 +56,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+      # OpenChamber offers updates for Git installs from the package.json at the installed ref,
+      # so each release commits the built extension to the openchamber branch.
+      - name: Publish the OpenChamber branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/openchamber"
+          git clone --quiet --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$out"
+          if git -C "$out" ls-remote --exit-code --heads origin openchamber >/dev/null; then
+            git -C "$out" checkout --quiet openchamber
+          else
+            git -C "$out" checkout --quiet --orphan openchamber
+          fi
+          find "$out" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R dist/openchamber-extension/. "$out"/
+          git -C "$out" add -A
+          if git -C "$out" diff --cached --quiet; then exit 0; fi
+          git -C "$out" -c user.name="github-actions[bot]" -c user.email="41898+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "release: OpenChamber extension $GITHUB_REF_NAME"
+          git -C "$out" push --quiet origin openchamber

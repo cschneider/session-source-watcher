@@ -13,7 +13,13 @@ the watcher daemon must run under the same OS user on the same machine. The
 daemon uses that machine's GitHub CLI credentials and any installed source
 plugins. OpenChamber integration accounts aren't used for collection.
 
-1. Download `openchamber-extension.zip` and `SHA256SUMS` from a
+1. **Updates offered in OpenChamber:** in **Settings → Extensions**, add the Git URL
+   `https://github.com/cschneider/session-source-watcher.git#openchamber` (the part after `#`
+   selects the branch; `main` is not an extension) and approve the OpenCode plugin and panel
+   service. Each release publishes the built extension to that branch, and OpenChamber offers it
+   as an update. A ZIP install is not updated; remove it before adding the Git URL. Watches are
+   kept in the local daemon. Or, for a pinned install:
+   download `openchamber-extension.zip` and `SHA256SUMS` from a
    [release](https://github.com/cschneider/session-source-watcher/releases).
    Compare `shasum -a 256 openchamber-extension.zip` with the matching line in
    `SHA256SUMS`. The archive contains both installation options.
