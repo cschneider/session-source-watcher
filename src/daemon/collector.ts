@@ -483,7 +483,8 @@ export class Collector {
             this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?",
               now + this.app.settings.activeWindowSeconds * 1000, row.id);
           }
-        } else if (row.baselined_at === null) {
+        } else if (row.baselined_at === null &&
+          !(adapter.baselineItems && Object.values(result.units).some((unit) => unit.outcome === "failed"))) {
           this.app.completeBaseline(row.id);
           affected.add(row.binding_id);
         }
