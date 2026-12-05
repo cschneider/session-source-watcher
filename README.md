@@ -26,6 +26,10 @@ Copilot extensions are experimental: start with `copilot --experimental`. `copil
 session-source-watcher` picks up new releases. Details: [OpenCode](docs/integrations/openchamber.md) ·
 [GitHub Copilot](#try-it-with-github-copilot).
 
+**Release candidates:** to get release candidates as well as releases, install from
+`#openchamber-next` in OpenChamber, or `session-source-watcher-next@session-source-watcher` in
+Copilot, instead of the regular channel. Both channels receive every release.
+
 Real work waits on other people and other systems: a reviewer, a CI run, a
 colleague in a chat thread, the reporter of an issue. Today an AI session either
 forgets about them the moment the conversation goes quiet, or spends model turns
