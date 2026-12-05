@@ -313,7 +313,7 @@ The steps behind the [overview diagram](#at-a-glance):
 ## Try it with OpenCode or OpenChamber
 
 Install the opt-in [OpenCode and OpenChamber adapter](docs/integrations/openchamber.md)
-to queue watcher updates for a session's next turn. OpenChamber adds a Watches
+so watcher updates start a turn in the watched session. OpenChamber adds a Watches
 panel to inspect and manage the session's watches.
 
 ## Try it with GitHub Copilot

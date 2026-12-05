@@ -6,7 +6,11 @@ import type { OpenCodeHost } from "./host.js";
 
 const receiptSchema = z.object({ packet: z.string(), state: z.enum(["sending", "admitted", "consumed", "cancelled"]) });
 const locator = z.object({ packet: z.string().min(1).max(200), epoch: z.number().int().nonnegative() });
-export const deliveryPacket = locator.extend({ title: z.string().max(1000), text: z.string().max(65_536) });
+export const deliveryPacket = locator.extend({
+  title: z.string().max(1000),
+  text: z.string().max(65_536),
+  urgency: z.enum(["immediate", "batched", "low", "passive"]).optional(),
+});
 export const reconciliationPacket = locator;
 
 export class SessionDelivery {
@@ -62,8 +66,10 @@ export class SessionDelivery {
       text: packet.text,
       description: "Session source watcher update",
       metadata: { watcherPacket: packet.packet },
-      delivery: "queue",
-      resume: false,
+      // Like a finished background command, an update starts a turn when the session is idle.
+      // Immediate updates steer a running turn; others wait until it finishes.
+      delivery: packet.urgency === "immediate" ? "steer" : "queue",
+      resume: true,
     }, { signal: AbortSignal.timeout(5000) });
     if (item.id !== id || item.sessionID !== this.sessionID || item.type !== "synthetic") return { status: "unknown" };
     await host.storage.set(this.key, { packet: packet.packet, state: "admitted" });

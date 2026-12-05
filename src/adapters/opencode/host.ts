@@ -19,8 +19,8 @@ export interface OpenCodeHost {
       text: string;
       description: string;
       metadata: Record<string, string>;
-      delivery: "queue";
-      resume: false;
+      delivery: "queue" | "steer";
+      resume: boolean;
     }, options?: { signal: AbortSignal }): Promise<{ id: string; sessionID: string; type: string }>;
   };
   storage: {

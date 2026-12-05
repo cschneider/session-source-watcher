@@ -13,7 +13,7 @@ import type { OpenCodeHost } from "./host.js";
 
 const prefix = "session/";
 const client = "session-source-watcher-opencode";
-const guide = `Session source watcher is available. It watches external resources outside the model and queues updates in this session's inbox. Updates arrive on the next turn; they do not start a turn.
+const guide = `Session source watcher is available. It watches external resources outside the model and messages this session when something it waits on changes. An update starts a turn when the session is idle and otherwise arrives after the current work.
 
 ${ENROLLMENT}
 ${WATCH_SCOPE}
@@ -31,7 +31,7 @@ function properties(required: string[], fields: Record<string, unknown> = {}) {
 
 const ref = properties(["watch", "expectedRevision"], { watch: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } });
 const tools = [
-  { name: "watch_add", method: "watch.add", description: "Watch a supported source in this session. Updates arrive on its next turn.",
+  { name: "watch_add", method: "watch.add", description: "Watch a supported source in this session. Updates start a turn when the session is idle.",
     input: properties(["source"], { source: { type: "string", maxLength: 2000 }, reason: { type: "string", maxLength: 200 }, changes: { type: "array", items: { type: "string" }, maxItems: 20 } }), schema: addInput },
   { name: "watch_list", method: "watch.list", description: "List this session's watches, status and delivery gaps.", input: properties([]) },
   { name: "watch_pending", method: "watch.pending", description: "Inspect delivery state for this session's watches.", input: properties([]) },
