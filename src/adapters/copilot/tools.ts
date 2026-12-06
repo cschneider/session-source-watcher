@@ -52,7 +52,9 @@ export const TOOLS: readonly ToolSpec[] = [
     },
     format: (result) => {
       const watch = result as WatchView & { created: boolean };
-      return `${watch.created ? "Watching" : "Already watching"} ${describe(watch)}.`;
+      // The first read tells the agent whether the state shown is current or not read yet.
+      const read = watch.checkedAt ? `first read ${watch.checkedAt}` : "not read yet";
+      return `${watch.created ? "Watching" : "Already watching"} ${describe(watch)} · ${read}.`;
     },
   },
   {
