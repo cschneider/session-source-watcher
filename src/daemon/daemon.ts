@@ -17,6 +17,9 @@ import { IpcServer } from "./server.js";
 import { PluginManager } from "../plugin/manager.js";
 import type { HostTimings } from "../plugin/host.js";
 
+/** A first read usually takes a second or two; past this, `watch.add` returns without it. */
+export const FIRST_READ_WAIT_MS = 8_000;
+
 export interface DaemonOptions {
   paths: Paths;
   sources: SourceRegistry;
@@ -28,6 +31,8 @@ export interface DaemonOptions {
   manual?: boolean;
   /** Load installed source plugins (default), with optional process timings for tests; false disables plugins. */
   plugins?: false | { timings?: Partial<HostTimings> };
+  /** How long `watch.add` waits for a new watch's first read. Defaults to 0 in manual mode. */
+  firstReadWaitMs?: number;
 }
 
 function pidAlive(pid: number): boolean {
@@ -81,6 +86,7 @@ export class Daemon {
     const secret = ensureSecret(options.paths.secret);
     this.store = new Store(options.paths.database);
     this.app = new App(this.store, options.sources, this.clock, settings);
+    this.app.firstReadWaitMs = options.firstReadWaitMs ?? (options.manual ? 0 : FIRST_READ_WAIT_MS);
     this.plugins = new PluginManager(options.paths, options.sources, this.store, this.log,
       (types, account) => this.app.wakeAccount(types, account),
       (types) => this.app.wakeInstalled(types),

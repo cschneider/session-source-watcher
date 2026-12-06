@@ -106,6 +106,9 @@ export class App {
     this.viewChanged();
   }
 
+  /** How long `add` waits for a new chat watch's first read; 0 returns at once. */
+  firstReadWaitMs = 0;
+
   private viewRevision = 0;
   private readonly viewWaiters = new Set<() => void>();
 
@@ -428,7 +431,23 @@ export class App {
     });
     this.emit("watches", binding.id);
     if (result.created) this.emit("events", binding.id);
-    return { ...this.view(result.subscription), created: result.created };
+    // Changes are reported against the first read, so a state that already holds when the watch
+    // starts (checks passed, ready to merge) never becomes an update. Return that read instead.
+    if (result.created && result.subscription.delivery === "chat") await this.awaitFirstRead(result.subscription.id);
+    const subscription = this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", result.subscription.id) ?? result.subscription;
+    return { ...this.view(subscription), created: result.created };
+  }
+
+  /** Wait, up to `firstReadWaitMs` of wall time, until the watch's source has a completed read. */
+  private async awaitFirstRead(subscriptionId: string): Promise<void> {
+    const deadline = Date.now() + this.firstReadWaitMs;
+    for (;;) {
+      const subscription = this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscriptionId);
+      if (!subscription || this.view(subscription).checkedAt !== null) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      await this.waitForViewChange(this.viewRevision, remaining);
+    }
   }
 
   /** Record the baseline of a subscription; with `assess`, existing items become events once. */
