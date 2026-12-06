@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.7" : "dev";
+    RELEASE = true ? "0.6.8" : "dev";
   }
 });
 
@@ -20043,6 +20043,8 @@ var init_app = __esm({
         for (const listener of this.listeners) listener(kind, bindingId);
         this.viewChanged();
       }
+      /** How long `add` waits for a new chat watch's first read; 0 returns at once. */
+      firstReadWaitMs = 0;
       viewRevision = 0;
       viewWaiters = /* @__PURE__ */ new Set();
       /** Something a watch list shows may have changed: wake clients waiting in `watch.changed`. */
@@ -20338,7 +20340,20 @@ var init_app = __esm({
         });
         this.emit("watches", binding.id);
         if (result.created) this.emit("events", binding.id);
-        return { ...this.view(result.subscription), created: result.created };
+        if (result.created && result.subscription.delivery === "chat") await this.awaitFirstRead(result.subscription.id);
+        const subscription = this.store.get("SELECT * FROM subscriptions WHERE id = ?", result.subscription.id) ?? result.subscription;
+        return { ...this.view(subscription), created: result.created };
+      }
+      /** Wait, up to `firstReadWaitMs` of wall time, until the watch's source has a completed read. */
+      async awaitFirstRead(subscriptionId) {
+        const deadline = Date.now() + this.firstReadWaitMs;
+        for (; ; ) {
+          const subscription = this.store.get("SELECT * FROM subscriptions WHERE id = ?", subscriptionId);
+          if (!subscription || this.view(subscription).checkedAt !== null) return;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return;
+          await this.waitForViewChange(this.viewRevision, remaining);
+        }
       }
       /** Record the baseline of a subscription; with `assess`, existing items become events once. */
       completeBaseline(subscriptionId) {
@@ -23086,7 +23101,8 @@ var init_manager = __esm({
 var daemon_exports = {};
 __export(daemon_exports, {
   AlreadyRunning: () => AlreadyRunning,
-  Daemon: () => Daemon
+  Daemon: () => Daemon,
+  FIRST_READ_WAIT_MS: () => FIRST_READ_WAIT_MS
 });
 import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync8, unlinkSync, writeSync } from "node:fs";
 import { connect as connect2 } from "node:net";
@@ -23108,7 +23124,7 @@ function socketInUse(path) {
     socket.once("error", () => resolve2(false));
   });
 }
-var AlreadyRunning, Daemon;
+var FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
 var init_daemon = __esm({
   "src/daemon/daemon.ts"() {
     "use strict";
@@ -23126,6 +23142,7 @@ var init_daemon = __esm({
     init_settings();
     init_server();
     init_manager();
+    FIRST_READ_WAIT_MS = 8e3;
     AlreadyRunning = class extends Error {
     };
     Daemon = class {
@@ -23140,6 +23157,7 @@ var init_daemon = __esm({
         const secret = ensureSecret(options.paths.secret);
         this.store = new Store(options.paths.database);
         this.app = new App(this.store, options.sources, this.clock, settings);
+        this.app.firstReadWaitMs = options.firstReadWaitMs ?? (options.manual ? 0 : FIRST_READ_WAIT_MS);
         this.plugins = new PluginManager(
           options.paths,
           options.sources,
