@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.8" : "dev";
+var RELEASE = true ? "0.6.9" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4441,7 +4441,7 @@ var pluginRef = external_exports.object({ name: external_exports.string().regex(
 // src/adapters/watch-guide.ts
 var ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add before opening, updating or asking about it. First apply any explicit watch policy in the user's request or locally installed session guidance; pass it on watch_add so it is in effect for the first read. Use source defaults otherwise. This includes built-in source types and source types provided by installed plugins. Give a short reason.
 - Also add a watch with watch_add when your work starts waiting on something outside this conversation: after you open or update a pull request, start a build, or ask someone a question.
-- Updates report changes after the watch's first read, never the state that read found. watch_add waits a few seconds for that read and returns it: when checkedAt is set, act on what it shows now (for example checks already passed or the pull request is ready to merge). When checkedAt is null, read the source once yourself.
+- Updates report changes after the watch's first read, never the state that read found. watch_add waits a few seconds for that read and returns it. When the result shows the first read (checkedAt set, or "first read" in the text), act on the status it shows now, for example checks already passed or the pull request is ready to merge. When it shows no read yet (checkedAt null, or "not read yet"), read the source once yourself.
 - For a GitHub Actions run without a pull request (after gh workflow run, pushing a release tag, or gh run rerun), watch the run URL (https://github.com/owner/repo/actions/runs/<id>). gh workflow run prints it; after a tag push, list it once with gh run list --workflow <file> --commit <sha> --event push, retrying at most twice about 10 seconds apart, and tell the user if no run appears. A pull request's checks are covered by its pull request watch. After re-running a finished run, add its URL again; after pushing a fix, watch the new run.`;
 var WATCH_SCOPE = `- Apart from links directly supplied in the first user message, do not watch resources you only read or mention, or things the user did not delegate to you. Links in fetched content or watcher updates are not first-message links. Follow the user's instructions about watching, including requests not to watch.
 - Remove watches you no longer need with watch_remove. Watches on pull requests end by themselves when they merge or close; issue watches end when the issue closes; run watches end when the run completes. They stay in the watch list as a record; do not remove them.
