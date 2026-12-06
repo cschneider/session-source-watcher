@@ -175,6 +175,12 @@ force-push. Polling observes head states, not every push between reads.
 Deletion does not end the watch: it can also report recreation. Branch watches
 use chat delivery and the usual pause, resume, removal and expiry controls.
 
+Updates report what changes after a watch's first read, not the state that read
+found. `watch.add` (and `watch_add`) waits up to eight seconds for the first read of
+a new chat watch and returns its result: `checkedAt`, coverage and status show,
+for example, that checks already passed. When the read takes longer, `checkedAt`
+is null and the watch continues as usual.
+
 New GitHub watches check every 30 seconds for 10 minutes.
 Any observed change in a watch's selected categories restarts its active window.
 After 10 minutes without a change it sleeps and checks every 5 minutes. Click

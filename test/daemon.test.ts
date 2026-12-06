@@ -36,6 +36,32 @@ afterEach(async () => {
   await h.cleanup();
 });
 
+describe("first read on watch.add", () => {
+  it("returns the source's state from its first read, or returns unread after the wait", async () => {
+    const own = await startHarness(undefined, [], { firstReadWaitMs: 2_000 });
+    const client = await FakeAdapter.connect(own.paths);
+    try {
+      const adding = client.request<WatchView & { created: boolean }>("watch.add", { source: "test://ready", reason: "merge when green" });
+      await flush();
+      await own.daemon.collect();
+      const watch = await adding;
+      assert.equal(watch.created, true);
+      assert.notEqual(watch.checkedAt, null, "the first read completed before watch.add returned");
+      assert.match(watch.coverage, /complete/);
+
+      own.daemon.app.firstReadWaitMs = 50;
+      const unread = await client.request<WatchView>("watch.add", { source: "test://slow", reason: "no read in time" });
+      assert.equal(unread.checkedAt, null, "watch.add does not wait past its limit");
+
+      const again = await client.request<WatchView & { created: boolean }>("watch.add", { source: "test://slow", reason: "repeat" });
+      assert.equal(again.created, false, "an existing watch returns at once");
+    } finally {
+      client.close();
+      await own.cleanup();
+    }
+  });
+});
+
 describe("daemon", () => {
   it("shows a thread's opening message from the baseline independently of newer replies", async () => {
     h.source.evidenceKind = { kind: "thread", kindVersion: 1 };

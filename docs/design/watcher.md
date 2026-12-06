@@ -155,7 +155,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `session.bind` | adapter | Claim a session binding; idempotent per harness, host and native session ID |
 | `session.lifecycle` | adapter | `connected`, `busy`, `idle`, `disconnected`, `archived`, `resumed` |
-| `watch.add`, `watch.update`, `watch.pause`, `watch.resume`, `watch.remove`, `watch.list`, `watch.pending` | adapter, cli, ui | Subscription management; adapters are limited to their binding |
+| `watch.add` (waits up to eight seconds for a new chat watch's first read and returns it), `watch.update`, `watch.pause`, `watch.resume`, `watch.remove`, `watch.list`, `watch.pending` | adapter, cli, ui | Subscription management; adapters are limited to their binding |
 | `watch.ack` | adapter | Assess exact event IDs: outcome, optional `deferUntil` and note |
 | `packet.deliver` | daemon to adapter | Request: send this packet into the session; the reply is the admission result |
 | `packet.progress` | adapter | `admitted` with receipt, `not-admitted`, `unknown`, `consumed`, `completed` |
