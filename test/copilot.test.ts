@@ -84,6 +84,16 @@ describe("sessionContext", () => {
   });
 });
 
+describe("watch_add result", () => {
+  it("says whether the first read is done so the agent knows the status is current", () => {
+    const tool = TOOLS.find((spec) => spec.name === "watch_add")!;
+    const watch = { created: true, label: "w-abc123", source: { type: "github.pull_request", key: "github.com/octo/app#7", url: "https://github.com/octo/app/pull/7" },
+      changes: ["checks"], state: "active", until: [], delivery: "chat", status: { label: "Ready to merge" } };
+    assert.match(tool.format({ ...watch, checkedAt: "2026-01-02T03:04:05.000Z" }), /\[Ready to merge\].* · first read 2026-01-02T03:04:05.000Z\.$/);
+    assert.match(tool.format({ ...watch, checkedAt: null, status: undefined }), / · not read yet\.$/);
+  });
+});
+
 describe("watch_pending result", () => {
   it("lists changes that need an answer and only counts passive ones", () => {
     const tool = TOOLS.find((spec) => spec.name === "watch_pending")!;
