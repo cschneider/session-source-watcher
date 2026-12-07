@@ -790,14 +790,14 @@ function promiseAllObject(promisesObj) {
 }
 function randomString(length = 10) {
   const chars = "abcdefghijklmnopqrstuvwxyz";
-  let str3 = "";
+  let str4 = "";
   for (let i = 0; i < length; i++) {
-    str3 += chars[Math.floor(Math.random() * chars.length)];
+    str4 += chars[Math.floor(Math.random() * chars.length)];
   }
-  return str3;
+  return str4;
 }
-function esc(str3) {
-  return JSON.stringify(str3);
+function esc(str4) {
+  return JSON.stringify(str4);
 }
 function isObject(data) {
   return typeof data === "object" && data !== null && !Array.isArray(data);
@@ -825,8 +825,8 @@ function numKeys(data) {
   }
   return keyCount;
 }
-function escapeRegex(str3) {
-  return str3.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function escapeRegex(str4) {
+  return str4.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function clone(inst, def2, params) {
   const cl = new inst._zod.constr(def2 ?? inst._zod.def);
@@ -19553,6 +19553,261 @@ var init_workflowRun = __esm({
   }
 });
 
+// src/sources/github/commit.ts
+function str3(value) {
+  return typeof value === "string" ? value : "";
+}
+function commitUrl({ host: host2, owner, repo, sha: sha2 }) {
+  return `https://${host2}/${owner}/${repo}/commit/${sha2}`;
+}
+function errorOf2(error40) {
+  const message = error40 instanceof Error ? error40.message : String(error40);
+  return {
+    kind: error40 instanceof GitHubError ? error40.kind : "server",
+    message,
+    ...error40 instanceof GitHubError && error40.retryAfterS !== void 0 ? { retryAfterS: error40.retryAfterS } : {}
+  };
+}
+function outcomeOf(projection) {
+  if ("state" in projection) {
+    const state = str3(projection["state"]);
+    return state === "pending" ? "pending" : FAILING2.has(state) ? "failure" : "success";
+  }
+  if (projection["status"] !== "completed") return "pending";
+  return FAILING2.has(str3(projection["conclusion"])) ? "failure" : "success";
+}
+var STATUSES, CHECKS, COMBINED, MAX_PAGES3, FAILING2, statusEntry, statusPage, checkRun, checkPage, ICON2, GitHubCommitSource;
+var init_commit = __esm({
+  "src/sources/github/commit.ts"() {
+    "use strict";
+    init_zod();
+    init_api();
+    STATUSES = "statuses";
+    CHECKS = "checks";
+    COMBINED = "combined";
+    MAX_PAGES3 = 5;
+    FAILING2 = /* @__PURE__ */ new Set(["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"]);
+    statusEntry = external_exports2.object({
+      context: external_exports2.string(),
+      state: external_exports2.string(),
+      description: external_exports2.string().nullish(),
+      target_url: external_exports2.string().nullish(),
+      updated_at: external_exports2.string().nullish(),
+      creator: external_exports2.object({ login: external_exports2.string() }).nullish()
+    });
+    statusPage = external_exports2.object({ total_count: external_exports2.number().int().nonnegative(), statuses: external_exports2.array(statusEntry) });
+    checkRun = external_exports2.object({
+      id: external_exports2.number(),
+      name: external_exports2.string(),
+      status: external_exports2.string(),
+      conclusion: external_exports2.string().nullish(),
+      html_url: external_exports2.string().nullish(),
+      details_url: external_exports2.string().nullish(),
+      started_at: external_exports2.string().nullish(),
+      completed_at: external_exports2.string().nullish(),
+      app: external_exports2.object({ id: external_exports2.number().nullish(), slug: external_exports2.string().nullish() }).nullish()
+    });
+    checkPage = external_exports2.object({ total_count: external_exports2.number().int().nonnegative(), check_runs: external_exports2.array(checkRun) });
+    ICON2 = [
+      { shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } },
+      { shape: "line", attrs: { x1: 1, y1: 8, x2: 5, y2: 8 } },
+      { shape: "line", attrs: { x1: 11, y1: 8, x2: 15, y2: 8 } }
+    ];
+    GitHubCommitSource = class {
+      constructor(api = new GitHubApi()) {
+        this.api = api;
+      }
+      type = "github.commit";
+      categories = ["state", "checks"];
+      units = [
+        { name: STATUSES, category: "checks", model: "snapshot" },
+        { name: CHECKS, category: "checks", model: "snapshot" },
+        { name: COMBINED, category: "state", model: "snapshot" }
+      ];
+      defaults = { cadenceS: 60, minCadenceS: 30, until: ["completed"] };
+      maxExpiryS = 3 * 24 * 3600;
+      hosts = ["https://github.com"];
+      icon = ICON2;
+      canonicalize(input) {
+        const raw = typeof input === "string" ? input : str3(input?.url);
+        const match = /^(?:https:\/\/)?([a-z0-9.-]+\.[a-z]{2,})\/([\w.-]+)\/([\w.-]+)\/commit\/([a-f0-9]{40})\/?(?:[?#].*)?$/i.exec(raw);
+        if (!match || [".", ".."].some((dot) => match[2] === dot || match[3] === dot)) {
+          throw new Error("Expected an HTTPS GitHub commit URL with a full SHA (/owner/repo/commit/<sha>).");
+        }
+        const locator = { host: match[1].toLowerCase(), owner: match[2], repo: match[3], sha: match[4].toLowerCase() };
+        return {
+          key: `${locator.host}/${locator.owner.toLowerCase()}/${locator.repo.toLowerCase()}/commit/${locator.sha}`,
+          locator,
+          url: commitUrl(locator)
+        };
+      }
+      resolveAccount({ host: host2, owner, repo }) {
+        return this.api.login(host2, `${owner}/${repo}`);
+      }
+      status(items2) {
+        const combined = items2.get(COMBINED)?.projection;
+        if (!combined) return void 0;
+        const checks = [...items2.entries()].filter(([key]) => key !== COMBINED).map(([, item]) => item);
+        const outcomes = checks.map((item) => outcomeOf(item.projection));
+        const done = outcomes.filter((o) => o !== "pending").length;
+        const failed = checks.filter((_, i) => outcomes[i] === "failure");
+        const names = failed.slice(0, 3).map((item) => str3(item.summary["name"])).filter(Boolean);
+        const summary2 = checks.length ? [`checks ${done}/${checks.length} done${failed.length ? `, ${failed.length} failed` : ""}`, names.length ? `failing: ${names.join(", ")}` : ""].filter(Boolean).join(" \xB7 ") : "no statuses or checks reported yet";
+        const make = (state, label, turn, tone, urgency3) => ({ state, label, summary: summary2, turn, tone, icon: ICON2, ...urgency3 ? { urgency: urgency3 } : {} });
+        switch (combined["state"]) {
+          case "none":
+            return make("waiting", "Waiting for checks", "others", "active");
+          case "pending":
+            return failed.length ? make("failing", "Failing", "session", "attention", "passive") : make("running", "Running", "others", "active");
+          case "success":
+            return make("succeeded", "Succeeded", "none", "done", "passive");
+          case "failure":
+            return make("failed", "Failed", "none", "closed", "passive");
+          default:
+            return void 0;
+        }
+      }
+      urgency(category2, summary2, kind) {
+        if (kind === "removed") return "passive";
+        if (category2 === "checks") return summary2["failing"] === 1 ? "immediate" : "passive";
+        if (summary2["completed"] === 1) return summary2["failing"] === 1 ? "immediate" : "batched";
+        return "passive";
+      }
+      /** Results matter whoever reported them; CI often reports with the watching account's token. */
+      keepsOwnUrgency(observation) {
+        return observation.summary["failing"] === 1 || observation.summary["completed"] === 1;
+      }
+      /** A commit whose checks already completed when the watch is added is reported once. */
+      baselineItems(items2) {
+        const state = items2.get(COMBINED)?.projection["state"];
+        return state === "success" || state === "failure" ? [COMBINED] : [];
+      }
+      async read(input) {
+        const { locator } = input;
+        const cache = { ...input.cache };
+        const scope = `${locator.owner}/${locator.repo}`;
+        const base = `/repos/${scope}/commits/${locator.sha}`;
+        const result = { units: {}, cache, calls: 0 };
+        const statuses = await this.readStatuses(input, base, scope, result);
+        const checks = await this.readChecks(input, base, scope, result);
+        result.units[STATUSES] = statuses;
+        result.units[CHECKS] = checks;
+        const complete2 = statuses.outcome === "full" && checks.outcome === "full";
+        if (!complete2) {
+          result.units[COMBINED] = { outcome: "unchanged" };
+        } else {
+          const items2 = [...statuses.items, ...checks.items];
+          const outcomes = items2.map((item) => outcomeOf(item.projection));
+          const done = outcomes.filter((o) => o !== "pending").length;
+          const failing = outcomes.filter((o) => o === "failure").length;
+          const state = !items2.length ? "none" : done < items2.length ? "pending" : failing ? "failure" : "success";
+          const completed = state === "success" || state === "failure";
+          result.units[COMBINED] = { outcome: "full", items: [{
+            key: COMBINED,
+            category: "state",
+            version: `${state}:${done}/${items2.length}:${failing}`,
+            projection: { state },
+            summary: {
+              what: "commit checks",
+              detail: state === "none" ? "no statuses or checks yet" : `${state} \xB7 ${done}/${items2.length} done${failing ? `, ${failing} failed` : ""}`,
+              sha: locator.sha.slice(0, 7),
+              completed: completed ? 1 : 0,
+              failing: state === "failure" ? 1 : 0,
+              url: commitUrl(locator)
+            }
+          }] };
+          if (completed) result.terminal = "completed";
+        }
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        return result;
+      }
+      async pages(input, first, scope, result, parse4) {
+        const entries = [];
+        let url2 = first;
+        let total = 0;
+        let pages = 0;
+        while (url2) {
+          if (pages >= MAX_PAGES3) return { entries, complete: false };
+          result.calls += 1;
+          const response = await this.api.get(input.locator.host, url2, { scope, signal: input.signal });
+          const page = parse4(response.body);
+          if (!page) return { entries, complete: false };
+          if (pages === 0) total = page.total;
+          entries.push(...page.entries);
+          pages++;
+          url2 = response.next;
+        }
+        return { entries, complete: entries.length >= total };
+      }
+      async readStatuses(input, base, scope, result) {
+        try {
+          const read = await this.pages(input, `${base}/status?per_page=100`, scope, result, (body2) => {
+            const parsed = statusPage.safeParse(body2);
+            return parsed.success ? { total: parsed.data.total_count, entries: parsed.data.statuses } : void 0;
+          });
+          const items2 = read.entries.map((status) => {
+            const failing = FAILING2.has(status.state);
+            return {
+              key: `status:${status.context}`,
+              category: "checks",
+              version: str3(status.updated_at) || void 0,
+              projection: { state: status.state, description: str3(status.description).slice(0, 200) },
+              ...status.creator?.login ? { actor: status.creator.login } : {},
+              summary: {
+                what: `status ${status.context}`,
+                name: status.context,
+                detail: status.state,
+                ...status.description ? { quote: status.description.slice(0, 200) } : {},
+                failing: failing ? 1 : 0,
+                url: str3(status.target_url) || commitUrl(input.locator)
+              }
+            };
+          });
+          return { outcome: read.complete ? "full" : "partial", items: items2 };
+        } catch (error40) {
+          result.error = errorOf2(error40);
+          return { outcome: "failed", error: result.error.message, items: [] };
+        }
+      }
+      async readChecks(input, base, scope, result) {
+        try {
+          const read = await this.pages(input, `${base}/check-runs?per_page=100`, scope, result, (body2) => {
+            const parsed = checkPage.safeParse(body2);
+            return parsed.success ? { total: parsed.data.total_count, entries: parsed.data.check_runs } : void 0;
+          });
+          const latest = /* @__PURE__ */ new Map();
+          for (const run2 of read.entries) {
+            const id4 = `${run2.app?.id ?? run2.app?.slug ?? "app"}:${run2.name}`;
+            const current = latest.get(id4);
+            if (!current || str3(run2.started_at) > str3(current.started_at) || str3(run2.started_at) === str3(current.started_at) && run2.id > current.id) latest.set(id4, run2);
+          }
+          const items2 = [...latest.entries()].map(([id4, run2]) => {
+            const conclusion = run2.conclusion ?? null;
+            const failing = run2.status === "completed" && FAILING2.has(conclusion ?? "");
+            return {
+              key: `check:${id4}`,
+              category: "checks",
+              version: `${run2.id}:${run2.status}:${conclusion ?? ""}`,
+              projection: { id: run2.id, status: run2.status, conclusion },
+              summary: {
+                what: `check ${run2.name}`,
+                name: run2.name,
+                detail: run2.status === "completed" ? conclusion ?? "completed" : run2.status,
+                failing: failing ? 1 : 0,
+                url: str3(run2.html_url) || str3(run2.details_url) || commitUrl(input.locator)
+              }
+            };
+          });
+          return { outcome: read.complete ? "full" : "partial", items: items2 };
+        } catch (error40) {
+          result.error = errorOf2(error40);
+          return { outcome: "failed", error: result.error.message, items: [] };
+        }
+      }
+    };
+  }
+});
+
 // src/cli/sources.ts
 var sources_exports = {};
 __export(sources_exports, {
@@ -19564,6 +19819,7 @@ function defaultSources() {
   registry3.register(new GitHubIssueSource());
   registry3.register(new GitHubBranchSource());
   registry3.register(new GitHubWorkflowRunSource());
+  registry3.register(new GitHubCommitSource());
   return registry3;
 }
 var init_sources = __esm({
@@ -19574,6 +19830,7 @@ var init_sources = __esm({
     init_issue();
     init_branch();
     init_workflowRun();
+    init_commit();
   }
 });
 

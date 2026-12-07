@@ -1,6 +1,6 @@
 # Session interaction
 
-**Status:** Implemented for GitHub pull requests, issues, branches and Actions runs, sources of
+**Status:** Implemented for GitHub pull requests, issues, branches, commits and Actions runs, sources of
 installed [plugins](plugin-api.md) and GitHub Copilot. Delivery tiers other
 than the message tier are designed but not yet built for chat. Structured
 delivery is negotiated independently of the chat tier; see the

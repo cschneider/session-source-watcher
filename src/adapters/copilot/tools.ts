@@ -35,7 +35,7 @@ export const TOOLS: readonly ToolSpec[] = [
     parameters: {
       type: "object",
       properties: {
-        source: { type: "string", description: "GitHub pull request, issue, branch or Actions run URL (e.g. https://github.com/owner/repo/tree/main or https://github.com/owner/repo/actions/runs/123), or a URL of a source type an installed plugin provides" },
+        source: { type: "string", description: "GitHub pull request, issue, branch, commit or Actions run URL (e.g. https://github.com/owner/repo/tree/main, https://github.com/owner/repo/commit/<sha> or https://github.com/owner/repo/actions/runs/123), or a URL of a source type an installed plugin provides" },
         changes: changesArg,
         reason: { type: "string", description: "Why you are watching, shown to the user" },
         baseline: { type: "string", enum: ["current", "assess"], description: "assess: report collected existing content once; large GitHub issue histories may be omitted" },
