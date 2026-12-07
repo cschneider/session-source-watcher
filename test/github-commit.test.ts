@@ -12,7 +12,7 @@ const root = `/repos/example/project/commits/${sha}`;
 const url = `https://github.com/example/project/commit/${sha}`;
 
 interface Status { context: string; state: string; description?: string }
-interface Check { id: number; name: string; status: string; conclusion: string | null; started?: string }
+interface Check { id: number; name: string; status: string; conclusion: string | null; started?: string; suite?: number }
 
 /** A fake GitHub API for one commit's combined status and check runs, with synthetic payloads. */
 class FakeCommit {
@@ -43,6 +43,7 @@ class FakeCommit {
         check_runs: this.checks.map((c) => ({
           id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, started_at: c.started ?? "2026-01-01T00:00:00Z",
           html_url: `https://github.com/example/project/runs/${c.id}`, app: { id: 1, slug: "actions" },
+          check_suite: { id: c.suite ?? 1 },
         })),
       }, { status: this.checksCode });
     }
@@ -206,6 +207,30 @@ it("reports a commit whose checks had already completed when the watch is added 
     assert.deepEqual(events.map((e) => e.summary.what), ["commit checks"]);
     assert.equal(events[0]?.urgency, "batched");
     assert.equal((await watch(added.id)).state, "completed");
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
+it("keeps same-named check runs of different check suites apart", async () => {
+  const commit = new FakeCommit();
+  commit.checks = [
+    { id: 1, name: "build", status: "completed", conclusion: "success", suite: 1, started: "2026-01-01T00:05:00Z" },
+    { id: 2, name: "build", status: "in_progress", conclusion: null, suite: 2 },
+  ];
+  const { h, client, poll, watch } = await setup(commit);
+  try {
+    const added = await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    await poll();
+    await poll();
+    assert.equal((await watch(added.id)).state, "active");
+    assert.equal((await watch(added.id)).status?.state, "running");
+    commit.checks[1] = { id: 2, name: "build", status: "completed", conclusion: "failure", suite: 2 };
+    await poll();
+    await poll();
+    assert.equal((await watch(added.id)).status?.state, "failed");
   } finally {
     client.close();
     await h.cleanup();

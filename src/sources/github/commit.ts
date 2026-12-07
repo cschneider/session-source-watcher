@@ -39,6 +39,7 @@ const checkRun = z.object({
   started_at: z.string().nullish(),
   completed_at: z.string().nullish(),
   app: z.object({ id: z.number().nullish(), slug: z.string().nullish() }).nullish(),
+  check_suite: z.object({ id: z.number() }).nullish(),
 });
 const checkPage = z.object({ total_count: z.number().int().nonnegative(), check_runs: z.array(checkRun) });
 
@@ -261,10 +262,11 @@ export class GitHubCommitSource implements SourceAdapter<CommitLocator> {
         const parsed = checkPage.safeParse(body);
         return parsed.success ? { total: parsed.data.total_count, entries: parsed.data.check_runs } : undefined;
       });
-      // Re-runs create new check runs with the same app and name; only the latest counts.
+      // Re-runs add check runs with the same name to the same suite; only the latest counts. Runs
+      // in different suites, such as same-named jobs of two workflows, are separate checks.
       const latest = new Map<string, z.infer<typeof checkRun>>();
       for (const run of read.entries) {
-        const id = `${run.app?.id ?? run.app?.slug ?? "app"}:${run.name}`;
+        const id = `${run.check_suite?.id ?? `app-${run.app?.id ?? run.app?.slug ?? "unknown"}`}:${run.name}`;
         const current = latest.get(id);
         if (!current || str(run.started_at) > str(current.started_at) || (str(run.started_at) === str(current.started_at) && run.id > current.id)) latest.set(id, run);
       }
