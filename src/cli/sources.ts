@@ -4,6 +4,7 @@ import { GitHubPullRequestSource } from "../sources/github/pullRequest.js";
 import { GitHubIssueSource } from "../sources/github/issue.js";
 import { GitHubBranchSource } from "../sources/github/branch.js";
 import { GitHubWorkflowRunSource } from "../sources/github/workflowRun.js";
+import { GitHubCommitSource } from "../sources/github/commit.js";
 
 export function defaultSources(): SourceRegistry {
   const registry = new SourceRegistry();
@@ -11,5 +12,6 @@ export function defaultSources(): SourceRegistry {
   registry.register(new GitHubIssueSource());
   registry.register(new GitHubBranchSource());
   registry.register(new GitHubWorkflowRunSource());
+  registry.register(new GitHubCommitSource());
   return registry;
 }

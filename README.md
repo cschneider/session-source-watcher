@@ -107,7 +107,7 @@ model tokens.
 The model wakes up only when the watcher sends it a message worth reading, and
 that message is already reduced to the changes that matter.
 
-**Status:** The daemon, GitHub pull-request, issue, branch and Actions-run watching, the `ssw`
+**Status:** The daemon, GitHub pull-request, issue, branch, commit and Actions-run watching, the `ssw`
 command line and the GitHub Copilot extension are implemented. Other sources,
 the MCP server and further harness adapters are designed but not built yet.
 
@@ -146,12 +146,13 @@ And the decision to fix the code came from your request, not from the watcher.
 | GitHub Actions run | job failures, approvals, final conclusion | Waiting for a release, dispatched or scheduled run without a pull request |
 | Other build or deployment run | stage results, final status | Waiting for a long pipeline without polling |
 | GitHub issue | comments, issue changes, activity | Waiting for a reporter's answer |
+| GitHub commit | commit statuses and check runs, final result | Waiting for a CI build reported on a merge commit, such as Jenkins |
 | GitHub branch | head changes, non-fast-forward updates, deletion and recreation | Waiting for upstream changes without a PR |
 | Chat thread | new replies | A question asked to a colleague |
 | Local file or log | appended lines, content changes | A long-running local job |
 | Saved query | new matching items | Triage of newly filed issues, without auto-subscribing to each |
 
-GitHub pull requests, issues, branches and Actions runs are built in. Other resources come from
+GitHub pull requests, issues, branches, commits and Actions runs are built in. Other resources come from
 [source plugins](#source-plugins).
 
 To watch a GitHub Actions run, pass its URL
@@ -164,6 +165,19 @@ run needs the URL added again; `/attempts/<n>` watches that one attempt only. A 
 that already finished when the watch is added is reported once. Agent watches of
 runs expire after at most three days. Pull-request checks are covered by the pull
 request watch.
+
+To watch the CI results of one commit, pass its URL with the full SHA
+(`https://github.com/owner/repo/commit/<sha>`, also on GitHub Enterprise Server
+hosts) to `ssw add` or `watch_add`. The watch reads the commit's combined commit
+status, one entry per context such as `continuous-integration/jenkins/branch` with
+its target URL, and its check runs, of which only the latest run per name counts.
+A failing status or check is reported at once; when every status and check has
+completed, a failed result is reported at once and a successful one within the
+batch wait, and the watch ends. A commit with no statuses or checks yet keeps
+waiting. Pass `policy.until: []` to keep following the commit after completion,
+for example for a later deployment status. A commit whose checks had already
+completed when the watch is added is reported once. Agent watches of commits
+expire after at most three days.
 
 To watch a branch, use its repository and exact, case-sensitive branch name in
 `ssw add https://github.com/owner/repo/tree/release/next` or pass that URL to
@@ -348,7 +362,7 @@ panel to inspect and manage the session's watches.
 
 Requirements: Node.js 22.13 or later on `PATH`, and the GitHub CLI signed in
 (`gh auth login`, plus `gh auth login --hostname <host>` for GitHub Enterprise
-Server), whose credentials the watcher uses to read pull requests, issues, branches and Actions runs.
+Server), whose credentials the watcher uses to read pull requests, issues, branches, commits and Actions runs.
 
 Install it from the plugin marketplace (see [Quick install](#quick-install)), or download `extension.mjs` and `ssw.mjs` from the
 [latest release](https://github.com/cschneider/session-source-watcher/releases/latest),
