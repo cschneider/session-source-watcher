@@ -57,6 +57,21 @@ export function safeLink(value: unknown, host: string): string | undefined {
   }
 }
 
+/**
+ * An https link on any host, such as a CI server's build page, shown as labeled external evidence
+ * next to the source's own link rather than in its place.
+ */
+export function externalLink(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    return sanitize(url.toString(), 300);
+  } catch {
+    return undefined;
+  }
+}
+
 function time(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms)) return "";
   return `${new Date(ms).toISOString().slice(11, 16)}Z`;
@@ -80,6 +95,8 @@ function eventLine(index: number, event: RenderEvent): string[] {
   if (quoteParts.length) lines.push(`   ${quoteParts.join(" ")}`);
   const link = safeLink(s["url"], event.sourceHost);
   if (link) lines.push(`   ${link}`);
+  const target = externalLink(s["target"]);
+  if (target && target !== link) lines.push(`   target (external): ${target}`);
   return lines;
 }
 

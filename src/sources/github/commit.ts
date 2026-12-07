@@ -240,7 +240,9 @@ export class GitHubCommitSource implements SourceAdapter<CommitLocator> {
             detail: status.state,
             ...(status.description ? { quote: status.description.slice(0, 200) } : {}),
             failing: failing ? 1 : 0,
-            url: str(status.target_url) || commitUrl(input.locator),
+            // The packet links only the watched host; the CI build page travels as an external target.
+            url: commitUrl(input.locator),
+            ...(status.target_url ? { target: status.target_url } : {}),
           },
         };
       });
