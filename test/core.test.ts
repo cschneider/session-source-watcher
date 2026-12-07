@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { diffRead, type KnownItemState } from "../src/core/diff.js";
 import { olderRelease } from "../src/core/version.js";
 import { ulid } from "../src/core/ids.js";
-import { renderPacket, safeLink, sanitize, type RenderEvent } from "../src/core/render.js";
+import { externalLink, renderPacket, safeLink, sanitize, type RenderEvent } from "../src/core/render.js";
 import { safeIcon, safeStatus } from "../src/core/source.js";
 import type { ObservedItem } from "../src/core/source.js";
 
@@ -132,6 +132,13 @@ describe("render", () => {
     assert.ok(safeLink("https://github.com/o/r/pull/1", "github.com"));
     assert.equal(safeLink("https://evil.example/x", "github.com"), undefined);
     assert.equal(safeLink("javascript:alert(1)", "github.com"), undefined);
+  });
+
+  it("keeps external targets only as https links without credentials", () => {
+    assert.equal(externalLink("https://ci.example.test/job/1/"), "https://ci.example.test/job/1/");
+    assert.equal(externalLink("http://ci.example.test/job/1/"), undefined);
+    assert.equal(externalLink("https://user:secret@ci.example.test/"), undefined);
+    assert.equal(externalLink("javascript:alert(1)"), undefined);
   });
 
   it("renders a bounded packet and keeps transitions", () => {

@@ -96,7 +96,11 @@ it("reports a failing status at once with its context and target URL, then the f
     const status = events.find((e) => e.summary.what === "status continuous-integration/jenkins/branch");
     assert.equal(status?.urgency, "immediate");
     assert.equal(status?.summary.detail, "failure");
-    assert.equal(status?.summary.url, "https://ci.example.test/job/continuous-integration%2Fjenkins%2Fbranch/1/");
+    assert.equal(status?.summary.url, url);
+    assert.equal(status?.summary.target, "https://ci.example.test/job/continuous-integration%2Fjenkins%2Fbranch/1/");
+    h.clock.advance(31_000);
+    await h.daemon.deliver();
+    assert.ok(client.last().text.includes("target (external): https://ci.example.test/job/continuous-integration%2Fjenkins%2Fbranch/1/"));
     const combined = events.find((e) => e.summary.what === "commit checks");
     assert.equal(combined?.urgency, "immediate");
     assert.equal((await watch(added.id)).state, "completed");
