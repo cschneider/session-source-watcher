@@ -170,7 +170,7 @@ To watch the CI results of one commit, pass its URL with the full SHA
 (`https://github.com/owner/repo/commit/<sha>`, also on GitHub Enterprise Server
 hosts) to `ssw add` or `watch_add`. The watch reads the commit's combined commit
 status, one entry per context such as `continuous-integration/jenkins/branch` with
-its target URL (shown as a labeled external link), and its check runs, of which only the latest run per name counts.
+its target URL (shown as a labeled external link), and its check runs, of which only the latest run per name in each check suite counts.
 A failing status or check is reported at once; when every status and check has
 completed, a failed result is reported at once and a successful one within the
 batch wait, and the watch ends. A commit with no statuses or checks yet keeps
