@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.11" : "dev";
+    RELEASE = true ? "0.6.12" : "dev";
   }
 });
 
@@ -19605,7 +19605,8 @@ var init_commit = __esm({
       details_url: external_exports2.string().nullish(),
       started_at: external_exports2.string().nullish(),
       completed_at: external_exports2.string().nullish(),
-      app: external_exports2.object({ id: external_exports2.number().nullish(), slug: external_exports2.string().nullish() }).nullish()
+      app: external_exports2.object({ id: external_exports2.number().nullish(), slug: external_exports2.string().nullish() }).nullish(),
+      check_suite: external_exports2.object({ id: external_exports2.number() }).nullish()
     });
     checkPage = external_exports2.object({ total_count: external_exports2.number().int().nonnegative(), check_runs: external_exports2.array(checkRun) });
     ICON2 = [
@@ -19779,7 +19780,7 @@ var init_commit = __esm({
           });
           const latest = /* @__PURE__ */ new Map();
           for (const run2 of read.entries) {
-            const id4 = `${run2.app?.id ?? run2.app?.slug ?? "app"}:${run2.name}`;
+            const id4 = `${run2.check_suite?.id ?? `app-${run2.app?.id ?? run2.app?.slug ?? "unknown"}`}:${run2.name}`;
             const current = latest.get(id4);
             if (!current || str3(run2.started_at) > str3(current.started_at) || str3(run2.started_at) === str3(current.started_at) && run2.id > current.id) latest.set(id4, run2);
           }
