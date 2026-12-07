@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.10" : "dev";
+    RELEASE = true ? "0.6.11" : "dev";
   }
 });
 
@@ -19759,7 +19759,9 @@ var init_commit = __esm({
                 detail: status.state,
                 ...status.description ? { quote: status.description.slice(0, 200) } : {},
                 failing: failing ? 1 : 0,
-                url: str3(status.target_url) || commitUrl(input.locator)
+                // The packet links only the watched host; the CI build page travels as an external target.
+                url: commitUrl(input.locator),
+                ...status.target_url ? { target: status.target_url } : {}
               }
             };
           });
@@ -21882,6 +21884,16 @@ function safeLink(value, host2) {
     return void 0;
   }
 }
+function externalLink(value) {
+  if (typeof value !== "string" || !value) return void 0;
+  try {
+    const url2 = new URL(value);
+    if (url2.protocol !== "https:" || url2.username || url2.password) return void 0;
+    return sanitize(url2.toString(), 300);
+  } catch {
+    return void 0;
+  }
+}
 function time4(ms) {
   if (ms === void 0 || !Number.isFinite(ms)) return "";
   return `${new Date(ms).toISOString().slice(11, 16)}Z`;
@@ -21904,6 +21916,8 @@ function eventLine(index, event) {
   if (quoteParts.length) lines.push(`   ${quoteParts.join(" ")}`);
   const link = safeLink(s["url"], event.sourceHost);
   if (link) lines.push(`   ${link}`);
+  const target = externalLink(s["target"]);
+  if (target && target !== link) lines.push(`   target (external): ${target}`);
   return lines;
 }
 function priority(event) {
