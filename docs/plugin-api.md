@@ -249,8 +249,8 @@ result [`ReadResult`](../schemas/plugin/v1/defs.schema.json).
 | `checkpoints` | Per previously read unit: `{coverage, cursor?, lastFullAt?}`. Use `cursor` for `delta` units and `lastFullAt` to schedule full reconciles. |
 | `cache` | String map the plugin returned last time, such as ETags, last `updated` values or a scan position. The returned map replaces it entirely. |
 | `final` | The source reached a terminal state; this is the last read, and every unit is due. |
-| `structured` | At least one structured subscription exists; return evidence. |
-| `snapshotRequired` | A structured subscription has no snapshot yet, such as a new watch joining a source that is already read, or a resumed one. Every unit is due; return complete evidence and do not answer from a cache shortcut. |
+| `structured` | A structured watch or a one-time evidence read requests a snapshot. |
+| `snapshotRequired` | A new or resumed structured watch needs a snapshot, or the daemon is making a one-time evidence read. Every unit is due; return complete evidence and do not answer from a cache shortcut. |
 | `startedAt` | Creation time of the earliest active subscription, for sources that look back in time. |
 | `cadenceS` | Current polling interval, to size windows and budgets. |
 

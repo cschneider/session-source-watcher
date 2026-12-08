@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { IconPart, SourceStatus } from "../core/source.js";
+import type { IconPart, ReadResult, SourceStatus } from "../core/source.js";
 import type { PullRequestEvidence } from "../core/evidence.js";
 import type { KindSnapshot } from "../core/evidenceKinds.js";
 import { z } from "zod";
@@ -57,6 +57,16 @@ export const sourceInput = z.union([
   z.string().min(1).max(2000),
   z.object({ type: z.string().max(100).optional(), url: z.string().min(1).max(2000) }),
 ]);
+
+export const sourceReadParams = z.object({ source: sourceInput }).strict();
+export const sourceObservationParams = z.object({ type: id, key: z.string().min(1).max(2000) }).strict();
+
+export interface SourceEvidence {
+  source: { type: string; key: string; url: string };
+  /** Null means this read has no usable typed evidence. Never infer absence from null. */
+  snapshot: PullRequestEvidence | KindSnapshot | null;
+  error?: NonNullable<ReadResult["error"]>;
+}
 
 export const watchAddParams = sessionScope.extend({
   source: sourceInput,

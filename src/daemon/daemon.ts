@@ -101,7 +101,7 @@ export class Daemon {
     this.collector = new Collector(this.app, this.store, this.clock, this.log);
     this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
-    this.server = new IpcServer(this.app, this.delivery, secret, this.log);
+    this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
     this.server.plugins = this.plugins;
     this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
     this.idleSince = this.clock.now();

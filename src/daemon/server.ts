@@ -4,7 +4,7 @@ import type { ZodType } from "zod";
 import { ulid } from "../core/ids.js";
 import { RELEASE } from "../core/version.js";
 import { newNonce, PROTOCOL_VERSION, verifyProof, type Role } from "../protocol/auth.js";
-import { Connection, ERR, RemoteError } from "../protocol/connection.js";
+import { Connection, ERR, MAX_FRAME_BYTES, RemoteError } from "../protocol/connection.js";
 import {
   ackParams,
   bindParams,
@@ -12,12 +12,15 @@ import {
   lifecycleParams,
   progressParams,
   sessionScope,
+  sourceObservationParams,
+  sourceReadParams,
   watchAddParams,
   watchRef,
   watchUpdateParams,
   type DeliverParams,
   type ProgressReply,
   type ReconcileParams,
+  type SourceEvidence,
   type StructuredDelivery,
   type StructuredDeliveryV2,
   type StructuredReconcile,
@@ -30,6 +33,7 @@ import { z } from "zod";
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
 import type { PluginManager } from "../plugin/manager.js";
 import type { Actor, App } from "./app.js";
+import { evidenceView, type Collector } from "./collector.js";
 import type { AdapterLink, Delivery } from "./delivery.js";
 import type { Logger } from "./log.js";
 
@@ -41,6 +45,7 @@ interface Peer {
   bindingId?: string;
   epoch?: number;
   link?: AdapterLink;
+  observedSources: Set<string>;
 }
 
 function parse<T>(schema: ZodType<T>, params: unknown): T {
@@ -61,12 +66,26 @@ export class IpcServer {
 
   constructor(
     private readonly app: App,
+    private readonly collector: Collector,
     private readonly delivery: Delivery,
     private readonly secret: Buffer,
     private readonly log: Logger,
   ) {
     this.app.structuredAvailable = (bindingId) => this.delivery.supportsStructured(bindingId);
     this.app.structuredSupport = (bindingId) => this.delivery.structuredSupport(bindingId);
+    this.collector.onEvidence = (source, result) => {
+      const key = observationKey(source);
+      let evidence: SourceEvidence | undefined;
+      for (const peer of this.peers) {
+        if (!peer.observedSources.has(key)) continue;
+        if (peer.connection.socket.writableLength > MAX_FRAME_BYTES) {
+          // No unbounded queue or undetectable gaps for a client that stops reading.
+          peer.connection.socket.destroy();
+          continue;
+        }
+        peer.connection.notify("source.evidence", evidence ??= evidenceView(source, result));
+      }
+    };
   }
 
   listen(path: string): Promise<void> {
@@ -83,7 +102,7 @@ export class IpcServer {
   }
 
   private accept(socket: Socket): void {
-    const peer: Peer = { id: ulid(), connection: new Connection(socket) };
+    const peer: Peer = { id: ulid(), connection: new Connection(socket), observedSources: new Set() };
     this.peers.add(peer);
     const nonce = newNonce();
     const helloTimer = setTimeout(() => {
@@ -184,6 +203,21 @@ export class IpcServer {
       case "sessions.list":
         this.user(peer);
         return this.app.sessions();
+      case "source.read":
+        this.user(peer);
+        return this.collector.readEvidence(parse(sourceReadParams, params).source);
+      case "source.observe": {
+        this.user(peer);
+        const key = observationKey(parse(sourceObservationParams, params));
+        if (!peer.observedSources.has(key) && peer.observedSources.size >= 200) {
+          throw new RemoteError(ERR.refused, "This connection already observes 200 sources");
+        }
+        peer.observedSources.add(key);
+        return { ok: true };
+      }
+      case "source.unobserve":
+        this.user(peer);
+        return { removed: peer.observedSources.delete(observationKey(parse(sourceObservationParams, params))) };
       case "watch.add":
         return this.app.add(peer.role === "adapter" ? this.currentAgent(peer) : this.actor(peer), parse(watchAddParams, params));
       case "watch.update":
@@ -241,6 +275,10 @@ export class IpcServer {
         throw new RemoteError(ERR.method, `Unknown method ${method}`);
     }
   }
+}
+
+function observationKey(source: Pick<SourceEvidence["source"], "type" | "key">): string {
+  return JSON.stringify([source.type, source.key]);
 }
 
 /**
