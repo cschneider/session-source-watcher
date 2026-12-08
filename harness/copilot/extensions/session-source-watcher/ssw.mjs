@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.12" : "dev";
+    RELEASE = true ? "0.6.13" : "dev";
   }
 });
 
@@ -20465,17 +20465,27 @@ var init_app = __esm({
           throw new RemoteError(ERR.conflict, `Watch changed since revision ${expected}; current revision is ${subscription.revision}.`, this.view(subscription));
         }
       }
-      async add(actor, params) {
-        const binding = this.resolveBinding(actor, params.session);
-        const raw = typeof params.source === "string" ? params.source : params.source.url;
-        const type = typeof params.source === "string" ? void 0 : params.source.type;
+      async resolveSource(source) {
+        const raw = typeof source === "string" ? source : source.url;
+        const type = typeof source === "string" ? void 0 : source.type;
         const controller = new AbortController();
-        let resolved;
         try {
-          resolved = await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
+          return await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
         } catch (error40) {
           throw refuse(error40 instanceof Error ? error40.message : String(error40), ERR.params);
         }
+      }
+      async resolveAccount({ adapter, locator, url: url2 }) {
+        const controller = new AbortController();
+        try {
+          return accountRef(adapter, await withDeadline(adapter.resolveAccount(locator, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
+        } catch (error40) {
+          throw refuse(`Cannot read ${url2}: ${error40 instanceof Error ? error40.message : String(error40)}`);
+        }
+      }
+      async add(actor, params) {
+        const binding = this.resolveBinding(actor, params.session);
+        const resolved = await this.resolveSource(params.source);
         const { adapter, key, locator, url: url2 } = resolved;
         const delivery = params.delivery ?? "chat";
         const support = delivery === "structured" && actor.role === "agent" ? this.structuredSupport(binding.id) : void 0;
@@ -20487,13 +20497,7 @@ var init_app = __esm({
           const gap = structuredGap(adapter.type, adapter.evidenceKind, support);
           if (gap) throw refuse(gap);
         }
-        let ref;
-        try {
-          ref = accountRef(adapter, await withDeadline(adapter.resolveAccount(locator, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
-        } catch (error40) {
-          throw refuse(`Cannot read ${url2}: ${error40 instanceof Error ? error40.message : String(error40)}`);
-        }
-        const { account, budgetKey } = ref;
+        const { account, budgetKey } = await this.resolveAccount(resolved);
         const changes = params.changes ?? [...adapter.categories];
         const unknown2 = changes.filter((change) => !adapter.categories.includes(change));
         if (unknown2.length) throw refuse(`Unknown change categories: ${unknown2.join(", ")}. Use ${adapter.categories.join(", ")}.`, ERR.params);
@@ -21263,6 +21267,15 @@ function ownChange(observation, account, urgency3, adapter) {
   if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency3;
   return "low";
 }
+function evidenceView(source, result) {
+  const view = { source, snapshot: result.evidence ?? null };
+  if (result.error) view.error = { ...result.error, message: result.error.message.slice(0, 500) };
+  if (Buffer.byteLength(JSON.stringify(view)) <= MAX_FRAME_BYTES - 1024) return view;
+  return { source, snapshot: null, error: { kind: "server", message: "Typed evidence exceeds the IPC size limit" } };
+}
+function deferredEvidence(source, kind, message, retryAt, now) {
+  return { source, snapshot: null, error: { kind, message, retryAfterS: Math.ceil((retryAt - now) / 1e3) } };
+}
 function jitter(ms) {
   return Math.round(ms * (0.9 + Math.random() * 0.2));
 }
@@ -21285,7 +21298,7 @@ function itemPayload(observation, projection) {
     ...truncated ? { projectionTruncated: true } : {}
   };
 }
-var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, AUTH_RETRY_MS, STATUS_CONFIRM_MS, Collector;
+var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, STATUS_CONFIRM_MS, Collector;
 var init_collector = __esm({
   "src/daemon/collector.ts"() {
     "use strict";
@@ -21294,6 +21307,7 @@ var init_collector = __esm({
     init_evidenceKinds();
     init_ids();
     init_source();
+    init_connection();
     init_store();
     init_budget();
     init_registry();
@@ -21303,7 +21317,10 @@ var init_collector = __esm({
     ITEM_OPS = { created: "added", updated: "changed", transition: "changed", removed: "removed" };
     MAX_BACKOFF_MS = 30 * 6e4;
     MAX_READS_PER_ACCOUNT = 4;
+    MAX_DIRECT_READS = 16;
+    MAX_AUTH_DEFERRALS = 1024;
     AUTH_RETRY_MS = 24 * 36e5;
+    DEFAULT_RATE_RETRY_S = 60;
     STATUS_CONFIRM_MS = 2e4;
     Collector = class _Collector {
       constructor(app, store, clock, log) {
@@ -21313,8 +21330,88 @@ var init_collector = __esm({
         this.log = log;
       }
       inFlight = /* @__PURE__ */ new Map();
+      directReads = 0;
+      directAuthDeferrals = /* @__PURE__ */ new Map();
       owner = ulid3();
       budgets = new CallBudgets();
+      onEvidence = () => {
+      };
+      /** Resolve and read without a group, checkpoints, watch state or delivery. */
+      async readEvidence(input) {
+        if (this.directReads >= MAX_DIRECT_READS) throw new RemoteError(ERR.refused, "Too many concurrent source reads");
+        this.directReads++;
+        try {
+          const resolved = await this.app.resolveSource(input);
+          const { adapter, key, url: url2, locator } = resolved;
+          const source = { type: adapter.type, key, url: url2 };
+          if (!adapter.evidenceKind) throw new RemoteError(ERR.refused, `Source type ${adapter.type} produces no typed evidence`);
+          const { account, budgetKey } = await this.app.resolveAccount(resolved);
+          const authKey = JSON.stringify([adapter.type, key, account]);
+          const group = this.store.get(
+            "SELECT last_error, next_run_at FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?",
+            adapter.type,
+            key,
+            account
+          );
+          const now = this.clock.now();
+          const watchAuthUntil = group?.last_error?.startsWith("auth:") ? group.next_run_at : 0;
+          const authUntil = Math.max(this.directAuthDeferrals.get(authKey) ?? 0, watchAuthUntil);
+          if (authUntil > now) {
+            const gap = this.app.accountGap(adapter.type, account);
+            const message = gap ? `Source authentication is in backoff: ${gap.hint}` : "Source authentication is in backoff";
+            return deferredEvidence(source, "auth", message, authUntil, now);
+          }
+          this.directAuthDeferrals.delete(authKey);
+          if (group?.last_error?.startsWith("rate-limit:") && group.next_run_at > now) {
+            return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff", group.next_run_at, now);
+          }
+          const running = this.inFlight.get(account) ?? 0;
+          if (running >= MAX_READS_PER_ACCOUNT) throw new RemoteError(ERR.refused, "Too many concurrent reads for this account");
+          this.inFlight.set(account, running + 1);
+          const controller = new AbortController();
+          const deadlineMs = readDeadlineMs(adapter);
+          const read = this.readWithBudget(adapter, budgetKey, {
+            key,
+            locator,
+            account,
+            now,
+            signal: controller.signal,
+            deadline: now + deadlineMs,
+            dueUnits: adapter.units.map((unit) => unit.name),
+            categories: adapter.categories,
+            items: /* @__PURE__ */ new Map(),
+            checkpoints: /* @__PURE__ */ new Map(),
+            cache: {},
+            final: false,
+            structured: true,
+            snapshotRequired: true,
+            cadenceS: adapter.defaults.cadenceS,
+            startedAt: now
+          }, true).finally(() => this.releaseAccount(account));
+          let result;
+          try {
+            result = await withDeadline(read, deadlineMs, controller, "Reading source evidence");
+          } catch {
+            return { source, snapshot: null, error: { kind: "network", message: "Source evidence read timed out" } };
+          }
+          if ("retryAt" in result) return deferredEvidence(source, "rate-limit", "Source call budget is deferred or exhausted", result.retryAt, now);
+          if (!adapter.plugin && result.error?.kind === "auth") {
+            if (this.directAuthDeferrals.size >= MAX_AUTH_DEFERRALS) {
+              const oldest = this.directAuthDeferrals.keys().next().value;
+              if (oldest !== void 0) this.directAuthDeferrals.delete(oldest);
+            }
+            this.directAuthDeferrals.set(authKey, this.clock.now() + AUTH_RETRY_MS);
+          }
+          return evidenceView(source, result);
+        } finally {
+          this.directReads--;
+        }
+      }
+      releaseAccount(account) {
+        const running = this.inFlight.get(account) ?? 1;
+        if (running === 1) this.inFlight.delete(account);
+        else this.inFlight.set(account, running - 1);
+      }
       /** Run every due collection group once; resolves when their reads committed. */
       async tick() {
         const now = this.clock.now();
@@ -21341,9 +21438,7 @@ var init_collector = __esm({
           if (!leased) continue;
           this.inFlight.set(group.account, running + 1);
           reads.push(
-            this.read(group).finally(() => {
-              this.inFlight.set(group.account, (this.inFlight.get(group.account) ?? 1) - 1);
-            })
+            this.read(group).finally(() => this.releaseAccount(group.account))
           );
         }
         await Promise.all(reads);
@@ -21418,49 +21513,30 @@ var init_collector = __esm({
           const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
           return this.postpone(group, Math.max(now + 1e3, next));
         }
-        const budgetKey = _Collector.budgetKey(group);
-        const deferred = this.budgets.deferredUntil(budgetKey, now);
-        if (deferred) return this.postpone(group, deferred);
-        let allowance;
-        if (adapter.budget) {
-          const reservation = this.budgets.reserve(budgetKey, adapter.budget, now);
-          if (!reservation.allowance) return this.postpone(group, reservation.resetAt);
-          allowance = reservation.allowance;
-        }
         const items2 = this.loadItems(group.id);
         let cadenceS = this.cadence(group, adapter, subscriptions, now);
         if (!this.app.usesActivePolling(group.source_type) && group.terminal && group.state === "active") cadenceS *= 10;
         const deadlineMs = readDeadlineMs(adapter);
-        let result;
-        try {
-          result = await adapter.read({
-            key: group.source_key,
-            locator: json3(group.locator_json, {}),
-            account: group.account,
-            dueUnits,
-            categories,
-            items: items2,
-            checkpoints,
-            cache: json3(group.cache_json, {}),
-            final: group.state === "final-sweep",
-            structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
-            snapshotRequired,
-            cadenceS,
-            now,
-            startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
-            signal: AbortSignal.timeout(deadlineMs),
-            deadline: now + deadlineMs,
-            ...allowance !== void 0 ? { callAllowance: allowance } : {}
-          });
-        } catch (error40) {
-          result = { units: {}, cache: json3(group.cache_json, {}), error: { kind: "server", message: error40 instanceof Error ? error40.message : String(error40) } };
-        }
-        if (allowance !== void 0) {
-          this.budgets.settle(budgetKey, allowance, result.calls, this.clock.now());
-        }
-        if (result.error?.kind === "rate-limit" && result.error.retryAfterS) {
-          this.budgets.defer(budgetKey, this.clock.now() + result.error.retryAfterS * 1e3, this.clock.now());
-        }
+        const result = await this.readWithBudget(adapter, _Collector.budgetKey(group), {
+          key: group.source_key,
+          locator: json3(group.locator_json, {}),
+          account: group.account,
+          dueUnits,
+          categories,
+          items: items2,
+          checkpoints,
+          cache: json3(group.cache_json, {}),
+          final: group.state === "final-sweep",
+          structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
+          snapshotRequired,
+          cadenceS,
+          now,
+          startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
+          signal: AbortSignal.timeout(deadlineMs),
+          deadline: now + deadlineMs
+        });
+        if ("retryAt" in result) return this.postpone(group, result.retryAt);
+        if (!result.error) this.directAuthDeferrals.delete(JSON.stringify([group.source_type, group.source_key, group.account]));
         try {
           const affected = this.commit(group, adapter, captured, result, cadenceS);
           for (const bindingId of affected) this.app.emit("events", bindingId);
@@ -21468,6 +21544,31 @@ var init_collector = __esm({
           this.log.error(`commit failed for ${group.source_key}: ${error40 instanceof Error ? error40.message : String(error40)}`);
           this.store.run("UPDATE collection_groups SET lease_owner = NULL, lease_until = NULL WHERE id = ?", group.id);
         }
+      }
+      async readWithBudget(adapter, budgetKey, input, direct = false) {
+        const deferred = this.budgets.deferredUntil(budgetKey, input.now);
+        if (deferred) return { retryAt: deferred };
+        let allowance;
+        if (adapter.budget) {
+          const reservation = this.budgets.reserve(budgetKey, adapter.budget, input.now);
+          if (!reservation.allowance) return { retryAt: reservation.resetAt };
+          allowance = reservation.allowance;
+        }
+        let result;
+        try {
+          result = await adapter.read({ ...input, ...allowance !== void 0 ? { callAllowance: allowance } : {} });
+        } catch (error40) {
+          result = { units: {}, cache: input.cache, error: { kind: "server", message: error40 instanceof Error ? error40.message : String(error40) } };
+        }
+        if (allowance !== void 0) {
+          this.budgets.settle(budgetKey, allowance, result.calls, this.clock.now());
+        }
+        if (result.error?.kind === "rate-limit") {
+          const retryAfterS = result.error.retryAfterS ?? (direct ? DEFAULT_RATE_RETRY_S : 0);
+          const now = this.clock.now();
+          if (retryAfterS > 0) this.budgets.defer(budgetKey, now + retryAfterS * 1e3, now);
+        }
+        return result;
       }
       cadence(group, adapter, subscriptions, now) {
         const active = this.app.usesActivePolling(group.source_type) && subscriptions.some((subscription) => subscription.active_until !== null && subscription.active_until > now);
@@ -21546,7 +21647,7 @@ var init_collector = __esm({
       commit(group, adapter, captured, result, cadenceS) {
         const now = this.clock.now();
         const affected = /* @__PURE__ */ new Set();
-        this.store.tx(() => {
+        const observed = this.store.tx(() => {
           const current = this.store.get("SELECT * FROM collection_groups WHERE id = ?", group.id);
           const known = this.loadItems(group.id);
           const completedUnits = new Set(
@@ -21767,7 +21868,11 @@ var init_collector = __esm({
               result.rateLimit.resetAt
             );
           }
+          return subscriptions.length > 0;
         });
+        if (observed && result.evidence) {
+          this.onEvidence({ type: group.source_type, key: group.source_key, url: group.source_url }, result);
+        }
         if (result.error) this.log.warn(`read ${group.source_key}: ${result.error.kind} ${result.error.message}`);
         this.app.viewChanged();
         return affected;
@@ -22611,7 +22716,7 @@ var init_settings = __esm({
 });
 
 // src/protocol/methods.ts
-var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, watchAddParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef;
+var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, sourceReadParams, sourceObservationParams, watchAddParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef;
 var init_methods = __esm({
   "src/protocol/methods.ts"() {
     "use strict";
@@ -22655,6 +22760,8 @@ var init_methods = __esm({
       external_exports2.string().min(1).max(2e3),
       external_exports2.object({ type: external_exports2.string().max(100).optional(), url: external_exports2.string().min(1).max(2e3) })
     ]);
+    sourceReadParams = external_exports2.object({ source: sourceInput }).strict();
+    sourceObservationParams = external_exports2.object({ type: id3, key: external_exports2.string().min(1).max(2e3) }).strict();
     watchAddParams = sessionScope.extend({
       source: sourceInput,
       changes: external_exports2.array(external_exports2.string().min(1).max(50)).max(20).optional(),
@@ -22703,6 +22810,9 @@ function parse3(schema, params) {
   }
   return result.data;
 }
+function observationKey(source) {
+  return JSON.stringify([source.type, source.key]);
+}
 function negotiate(capabilities) {
   if (capabilities?.structuredPackets === 1) return { version: 1, accepts: {} };
   if (capabilities?.structuredPackets !== 2) return void 0;
@@ -22726,15 +22836,29 @@ var init_server = __esm({
     init_evidenceKinds();
     init_methods();
     init_zod();
+    init_collector();
     changedParams = external_exports2.object({ after: external_exports2.number().int().min(-1), timeoutMs: external_exports2.number().int().min(0).max(25e3).optional() }).strict();
     IpcServer = class {
-      constructor(app, delivery, secret, log) {
+      constructor(app, collector, delivery, secret, log) {
         this.app = app;
+        this.collector = collector;
         this.delivery = delivery;
         this.secret = secret;
         this.log = log;
         this.app.structuredAvailable = (bindingId) => this.delivery.supportsStructured(bindingId);
         this.app.structuredSupport = (bindingId) => this.delivery.structuredSupport(bindingId);
+        this.collector.onEvidence = (source, result) => {
+          const key = observationKey(source);
+          let evidence2;
+          for (const peer of this.peers) {
+            if (!peer.observedSources.has(key)) continue;
+            if (peer.connection.socket.writableLength > MAX_FRAME_BYTES) {
+              peer.connection.socket.destroy();
+              continue;
+            }
+            peer.connection.notify("source.evidence", evidence2 ??= evidenceView(source, result));
+          }
+        };
       }
       server;
       peers = /* @__PURE__ */ new Set();
@@ -22754,7 +22878,7 @@ var init_server = __esm({
         return new Promise((resolve2) => this.server ? this.server.close(() => resolve2()) : resolve2());
       }
       accept(socket) {
-        const peer = { id: ulid3(), connection: new Connection(socket) };
+        const peer = { id: ulid3(), connection: new Connection(socket), observedSources: /* @__PURE__ */ new Set() };
         this.peers.add(peer);
         const nonce = newNonce();
         const helloTimer = setTimeout(() => {
@@ -22850,6 +22974,21 @@ var init_server = __esm({
           case "sessions.list":
             this.user(peer);
             return this.app.sessions();
+          case "source.read":
+            this.user(peer);
+            return this.collector.readEvidence(parse3(sourceReadParams, params).source);
+          case "source.observe": {
+            this.user(peer);
+            const key = observationKey(parse3(sourceObservationParams, params));
+            if (!peer.observedSources.has(key) && peer.observedSources.size >= 200) {
+              throw new RemoteError(ERR.refused, "This connection already observes 200 sources");
+            }
+            peer.observedSources.add(key);
+            return { ok: true };
+          }
+          case "source.unobserve":
+            this.user(peer);
+            return { removed: peer.observedSources.delete(observationKey(parse3(sourceObservationParams, params))) };
           case "watch.add":
             return this.app.add(peer.role === "adapter" ? this.currentAgent(peer) : this.actor(peer), parse3(watchAddParams, params));
           case "watch.update":
@@ -23450,7 +23589,7 @@ var init_daemon = __esm({
         this.collector = new Collector(this.app, this.store, this.clock, this.log);
         this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
         this.hints = new Hints(this.app, this.store, this.clock, this.log);
-        this.server = new IpcServer(this.app, this.delivery, secret, this.log);
+        this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
         this.server.plugins = this.plugins;
         this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
         this.idleSince = this.clock.now();
@@ -24240,6 +24379,7 @@ Commands:
   status                               Daemon, collectors and budgets
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
+  read <url> [--json]                  Read typed evidence without adding a watch
   add <url> [--session <id>] [--changes a,b] [--reason <text>]
   pause <watch> [--session <id>]       Pause a watch
   resume <watch> [--session <id>]      Resume a watch
@@ -24515,6 +24655,12 @@ async function main(argv) {
       case "list":
         out(await connection.request("watch.list", { session }), printWatches);
         break;
+      case "read": {
+        if (!argument || positionals.length !== 2) throw new Error("Usage: ssw read <url> [--json]");
+        const evidence2 = await connection.request("source.read", { source: argument }, 185e3);
+        out(evidence2, (result) => console.log(JSON.stringify(result, null, 2)));
+        break;
+      }
       case "pending":
         out(await connection.request("watch.pending", { session }), printPending);
         break;

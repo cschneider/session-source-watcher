@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.12" : "dev";
+var RELEASE = true ? "0.6.13" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4402,6 +4402,8 @@ var sourceInput = external_exports.union([
   external_exports.string().min(1).max(2e3),
   external_exports.object({ type: external_exports.string().max(100).optional(), url: external_exports.string().min(1).max(2e3) })
 ]);
+var sourceReadParams = external_exports.object({ source: sourceInput }).strict();
+var sourceObservationParams = external_exports.object({ type: id, key: external_exports.string().min(1).max(2e3) }).strict();
 var watchAddParams = sessionScope.extend({
   source: sourceInput,
   changes: external_exports.array(external_exports.string().min(1).max(50)).max(20).optional(),
