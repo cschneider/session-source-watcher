@@ -283,18 +283,30 @@ export class App {
     }
   }
 
-  async add(actor: Actor, params: WatchAddParams): Promise<WatchView & { created: boolean }> {
-    const binding = this.resolveBinding(actor, params.session);
-    const raw = typeof params.source === "string" ? params.source : params.source.url;
-    const type = typeof params.source === "string" ? undefined : params.source.type;
+  async resolveSource(source: WatchAddParams["source"]) {
+    const raw = typeof source === "string" ? source : source.url;
+    const type = typeof source === "string" ? undefined : source.type;
     // Canonicalization of a plugin source runs in another process and may read the provider.
     const controller = new AbortController();
-    let resolved: Awaited<ReturnType<SourceRegistry["resolve"]>>;
     try {
-      resolved = await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
+      return await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
     } catch (error) {
       throw refuse(error instanceof Error ? error.message : String(error), ERR.params);
     }
+  }
+
+  async resolveAccount({ adapter, locator, url }: Awaited<ReturnType<SourceRegistry["resolve"]>>): Promise<AccountRef> {
+    const controller = new AbortController();
+    try {
+      return accountRef(adapter, await withDeadline(adapter.resolveAccount(locator, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
+    } catch (error) {
+      throw refuse(`Cannot read ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async add(actor: Actor, params: WatchAddParams): Promise<WatchView & { created: boolean }> {
+    const binding = this.resolveBinding(actor, params.session);
+    const resolved = await this.resolveSource(params.source);
     const { adapter, key, locator, url } = resolved;
     const delivery = params.delivery ?? "chat";
     const support = delivery === "structured" && actor.role === "agent" ? this.structuredSupport(binding.id) : undefined;
@@ -306,13 +318,7 @@ export class App {
       const gap = structuredGap(adapter.type, adapter.evidenceKind, support);
       if (gap) throw refuse(gap);
     }
-    let ref: AccountRef;
-    try {
-      ref = accountRef(adapter, await withDeadline(adapter.resolveAccount(locator, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
-    } catch (error) {
-      throw refuse(`Cannot read ${url}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const { account, budgetKey } = ref;
+    const { account, budgetKey } = await this.resolveAccount(resolved);
 
     const changes = params.changes ?? [...adapter.categories];
     const unknown = changes.filter((change) => !adapter.categories.includes(change));

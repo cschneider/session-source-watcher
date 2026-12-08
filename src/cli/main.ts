@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { connectDaemon } from "../protocol/client.js";
 import type { Connection } from "../protocol/connection.js";
-import type { PendingView, WatchView } from "../protocol/methods.js";
+import type { PendingView, SourceEvidence, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
@@ -23,6 +23,7 @@ Commands:
   status                               Daemon, collectors and budgets
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
+  read <url> [--json]                  Read typed evidence without adding a watch
   add <url> [--session <id>] [--changes a,b] [--reason <text>]
   pause <watch> [--session <id>]       Pause a watch
   resume <watch> [--session <id>]      Resume a watch
@@ -315,6 +316,13 @@ async function main(argv: string[]): Promise<void> {
       case "list":
         out(await connection.request("watch.list", { session }), printWatches);
         break;
+      case "read": {
+        if (!argument || positionals.length !== 2) throw new Error("Usage: ssw read <url> [--json]");
+        // Two 30 s resolution phases, a provider read of up to 120 s, and IPC overhead.
+        const evidence = await connection.request<SourceEvidence>("source.read", { source: argument }, 185_000);
+        out(evidence, (result: SourceEvidence) => console.log(JSON.stringify(result, null, 2)));
+        break;
+      }
       case "pending":
         out(await connection.request("watch.pending", { session }), printPending);
         break;

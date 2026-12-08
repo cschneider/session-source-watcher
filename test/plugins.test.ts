@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { promisify } from "node:util";
 import type { KindSnapshot } from "../src/core/evidenceKinds.js";
 import type { ReadInput } from "../src/core/source.js";
 import { silentLogger } from "../src/daemon/log.js";
 import { RemoteError } from "../src/protocol/connection.js";
-import type { PendingView, WatchView } from "../src/protocol/methods.js";
+import type { PendingView, SourceEvidence, WatchView } from "../src/protocol/methods.js";
 import { resolvePaths } from "../src/protocol/paths.js";
 import { PluginSource, type AccountGap, type AccountStates } from "../src/plugin/adapter.js";
 import { runConformance } from "../src/plugin/conformance.js";
@@ -476,6 +477,23 @@ describe("plugin sources in the daemon", () => {
     edit(records.one);
     writeFileSync(join(stateDir, "records.json"), JSON.stringify(records));
   }
+
+  it("reads a plugin's typed extension through the CLI without a bound session", async () => {
+    installSample();
+    await h.daemon.plugins.reload();
+    const { stdout } = await promisify(execFile)(process.execPath,
+      [join(root, ".test-build/src/cli/main.js"), "read", "sample://records/one", "--json"],
+      { env: { ...process.env, SSW_STATE_DIR: h.paths.stateDir } });
+    const evidence = JSON.parse(stdout) as SourceEvidence;
+    assert.equal(evidence.source.type, "sample-record");
+    assert.ok(evidence.snapshot && "kind" in evidence.snapshot);
+    assert.equal(evidence.snapshot.kind, "issue");
+    assert.deepEqual(evidence.snapshot.extension, {
+      type: "sample.record", version: 1, priorityScore: { coverage: "complete", value: 7 },
+    });
+    assert.deepEqual(h.daemon.app.sessions(), []);
+    assert.deepEqual(h.daemon.store.all("SELECT * FROM collection_groups"), []);
+  });
 
   it("supports active polling and immediate own changes for opted-in plugin sources", async () => {
     const stateDir = installSample(copyPlugin(sample, (manifest) => {

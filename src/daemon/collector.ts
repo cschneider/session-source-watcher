@@ -5,13 +5,14 @@ import { PR_EVIDENCE_UNITS, unavailablePullRequestEvidence, type PullRequestEvid
 import { coreFields, isKindSnapshot, settled, snapshotFingerprintInput, type KindSnapshot } from "../core/evidenceKinds.js";
 import { ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
-import { safeStatus, type Checkpoint, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
-import type { StructuredDelivery, StructuredItem } from "../protocol/methods.js";
+import { safeStatus, type Checkpoint, type ReadInput, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
+import { ERR, MAX_FRAME_BYTES, RemoteError } from "../protocol/connection.js";
+import type { SourceEvidence, StructuredDelivery, StructuredItem, WatchAddParams } from "../protocol/methods.js";
 import { json, type Store } from "../store/store.js";
 import type { App } from "./app.js";
 import type { Logger } from "./log.js";
 import { CallBudgets } from "./budget.js";
-import { readDeadlineMs } from "./registry.js";
+import { readDeadlineMs, withDeadline } from "./registry.js";
 import type { CheckpointRow, GroupRow, ItemRow, SubscriptionRow } from "./rows.js";
 
 /** A lease outlives the longest read deadline (120 s) with time to commit. */
@@ -22,7 +23,10 @@ export const MAX_ITEM_PROJECTION_BYTES = 64 * 1024;
 const ITEM_OPS: Record<string, StructuredItem["op"] | undefined> = { created: "added", updated: "changed", transition: "changed", removed: "removed" };
 const MAX_BACKOFF_MS = 30 * 60_000;
 const MAX_READS_PER_ACCOUNT = 4;
+const MAX_DIRECT_READS = 16;
+const MAX_AUTH_DEFERRALS = 1024;
 const AUTH_RETRY_MS = 24 * 3_600_000;
+const DEFAULT_RATE_RETRY_S = 60;
 /** A candidate status is confirmed by a read this soon, not after a full cadence. */
 export const STATUS_CONFIRM_MS = 20_000;
 
@@ -52,8 +56,11 @@ export function ownChange(
 
 export class Collector {
   private readonly inFlight = new Map<string, number>();
+  private directReads = 0;
+  private readonly directAuthDeferrals = new Map<string, number>();
   readonly owner = ulid();
   readonly budgets = new CallBudgets();
+  onEvidence: (source: SourceEvidence["source"], result: ReadResult) => void = () => {};
 
   constructor(
     private readonly app: App,
@@ -61,6 +68,71 @@ export class Collector {
     private readonly clock: Clock,
     private readonly log: Logger,
   ) {}
+
+  /** Resolve and read without a group, checkpoints, watch state or delivery. */
+  async readEvidence(input: WatchAddParams["source"]): Promise<SourceEvidence> {
+    if (this.directReads >= MAX_DIRECT_READS) throw new RemoteError(ERR.refused, "Too many concurrent source reads");
+    this.directReads++;
+    try {
+      const resolved = await this.app.resolveSource(input);
+      const { adapter, key, url, locator } = resolved;
+      const source = { type: adapter.type, key, url };
+      if (!adapter.evidenceKind) throw new RemoteError(ERR.refused, `Source type ${adapter.type} produces no typed evidence`);
+      const { account, budgetKey } = await this.app.resolveAccount(resolved);
+      const authKey = JSON.stringify([adapter.type, key, account]);
+      const group = this.store.get<Pick<GroupRow, "last_error" | "next_run_at">>(
+        "SELECT last_error, next_run_at FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?", adapter.type, key, account,
+      );
+      const now = this.clock.now();
+      const watchAuthUntil = group?.last_error?.startsWith("auth:") ? group.next_run_at : 0;
+      const authUntil = Math.max(this.directAuthDeferrals.get(authKey) ?? 0, watchAuthUntil);
+      if (authUntil > now) {
+        const gap = this.app.accountGap(adapter.type, account);
+        const message = gap ? `Source authentication is in backoff: ${gap.hint}` : "Source authentication is in backoff";
+        return deferredEvidence(source, "auth", message, authUntil, now);
+      }
+      this.directAuthDeferrals.delete(authKey);
+      if (group?.last_error?.startsWith("rate-limit:") && group.next_run_at > now) {
+        return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff", group.next_run_at, now);
+      }
+
+      const running = this.inFlight.get(account) ?? 0;
+      if (running >= MAX_READS_PER_ACCOUNT) throw new RemoteError(ERR.refused, "Too many concurrent reads for this account");
+      this.inFlight.set(account, running + 1);
+      const controller = new AbortController();
+      const deadlineMs = readDeadlineMs(adapter);
+      const read = this.readWithBudget(adapter, budgetKey, {
+        key, locator, account, now, signal: controller.signal, deadline: now + deadlineMs,
+        dueUnits: adapter.units.map((unit) => unit.name), categories: adapter.categories,
+        items: new Map(), checkpoints: new Map(), cache: {}, final: false,
+        structured: true, snapshotRequired: true, cadenceS: adapter.defaults.cadenceS, startedAt: now,
+      }, true).finally(() => this.releaseAccount(account));
+      let result: Awaited<typeof read>;
+      try {
+        result = await withDeadline(read, deadlineMs, controller, "Reading source evidence");
+      } catch {
+        return { source, snapshot: null, error: { kind: "network", message: "Source evidence read timed out" } };
+      }
+      if ("retryAt" in result) return deferredEvidence(source, "rate-limit", "Source call budget is deferred or exhausted", result.retryAt, now);
+      // Plugin auth state is already tracked by the plugin manager and cleared on sign-in.
+      if (!adapter.plugin && result.error?.kind === "auth") {
+        if (this.directAuthDeferrals.size >= MAX_AUTH_DEFERRALS) {
+          const oldest = this.directAuthDeferrals.keys().next().value;
+          if (oldest !== undefined) this.directAuthDeferrals.delete(oldest);
+        }
+        this.directAuthDeferrals.set(authKey, this.clock.now() + AUTH_RETRY_MS);
+      }
+      return evidenceView(source, result);
+    } finally {
+      this.directReads--;
+    }
+  }
+
+  private releaseAccount(account: string): void {
+    const running = this.inFlight.get(account) ?? 1;
+    if (running === 1) this.inFlight.delete(account);
+    else this.inFlight.set(account, running - 1);
+  }
 
   /** Run every due collection group once; resolves when their reads committed. */
   async tick(): Promise<number> {
@@ -88,9 +160,7 @@ export class Collector {
       if (!leased) continue;
       this.inFlight.set(group.account, running + 1);
       reads.push(
-        this.read(group).finally(() => {
-          this.inFlight.set(group.account, (this.inFlight.get(group.account) ?? 1) - 1);
-        }),
+        this.read(group).finally(() => this.releaseAccount(group.account)),
       );
     }
     await Promise.all(reads);
@@ -172,51 +242,31 @@ export class Collector {
       const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
       return this.postpone(group, Math.max(now + 1000, next));
     }
-    const budgetKey = Collector.budgetKey(group);
-    const deferred = this.budgets.deferredUntil(budgetKey, now);
-    if (deferred) return this.postpone(group, deferred);
-    let allowance: number | undefined;
-    if (adapter.budget) {
-      const reservation = this.budgets.reserve(budgetKey, adapter.budget, now);
-      if (!reservation.allowance) return this.postpone(group, reservation.resetAt);
-      allowance = reservation.allowance;
-    }
     const items = this.loadItems(group.id);
     let cadenceS = this.cadence(group, adapter, subscriptions, now);
     if (!this.app.usesActivePolling(group.source_type) && group.terminal && group.state === "active") cadenceS *= 10;
 
     const deadlineMs = readDeadlineMs(adapter);
-    let result: ReadResult;
-    try {
-      result = await adapter.read({
-        key: group.source_key,
-        locator: json(group.locator_json, {}),
-        account: group.account,
-        dueUnits,
-        categories,
-        items,
-        checkpoints,
-        cache: json<Record<string, string>>(group.cache_json, {}),
-        final: group.state === "final-sweep",
-        structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
-        snapshotRequired,
-        cadenceS,
-        now,
-        startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
-        signal: AbortSignal.timeout(deadlineMs),
-        deadline: now + deadlineMs,
-        ...(allowance !== undefined ? { callAllowance: allowance } : {}),
-      });
-    } catch (error) {
-      result = { units: {}, cache: json(group.cache_json, {}), error: { kind: "server", message: error instanceof Error ? error.message : String(error) } };
-    }
-    if (allowance !== undefined) {
-      // A read that failed without a count keeps its whole reservation for the hour.
-      this.budgets.settle(budgetKey, allowance, result.calls, this.clock.now());
-    }
-    if (result.error?.kind === "rate-limit" && result.error.retryAfterS) {
-      this.budgets.defer(budgetKey, this.clock.now() + result.error.retryAfterS * 1000, this.clock.now());
-    }
+    const result = await this.readWithBudget(adapter, Collector.budgetKey(group), {
+      key: group.source_key,
+      locator: json(group.locator_json, {}),
+      account: group.account,
+      dueUnits,
+      categories,
+      items,
+      checkpoints,
+      cache: json<Record<string, string>>(group.cache_json, {}),
+      final: group.state === "final-sweep",
+      structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
+      snapshotRequired,
+      cadenceS,
+      now,
+      startedAt: subscriptions.length ? Math.min(...subscriptions.map((subscription) => subscription.created_at)) : now,
+      signal: AbortSignal.timeout(deadlineMs),
+      deadline: now + deadlineMs,
+    });
+    if ("retryAt" in result) return this.postpone(group, result.retryAt);
+    if (!result.error) this.directAuthDeferrals.delete(JSON.stringify([group.source_type, group.source_key, group.account]));
     try {
       const affected = this.commit(group, adapter, captured, result, cadenceS);
       for (const bindingId of affected) this.app.emit("events", bindingId);
@@ -224,6 +274,33 @@ export class Collector {
       this.log.error(`commit failed for ${group.source_key}: ${error instanceof Error ? error.message : String(error)}`);
       this.store.run("UPDATE collection_groups SET lease_owner = NULL, lease_until = NULL WHERE id = ?", group.id);
     }
+  }
+
+  private async readWithBudget(adapter: SourceAdapter, budgetKey: string, input: ReadInput<unknown>, direct = false): Promise<ReadResult | { retryAt: number }> {
+    const deferred = this.budgets.deferredUntil(budgetKey, input.now);
+    if (deferred) return { retryAt: deferred };
+    let allowance: number | undefined;
+    if (adapter.budget) {
+      const reservation = this.budgets.reserve(budgetKey, adapter.budget, input.now);
+      if (!reservation.allowance) return { retryAt: reservation.resetAt };
+      allowance = reservation.allowance;
+    }
+    let result: ReadResult;
+    try {
+      result = await adapter.read({ ...input, ...(allowance !== undefined ? { callAllowance: allowance } : {}) });
+    } catch (error) {
+      result = { units: {}, cache: input.cache, error: { kind: "server", message: error instanceof Error ? error.message : String(error) } };
+    }
+    if (allowance !== undefined) {
+      // A read that failed without a count keeps its whole reservation for the hour.
+      this.budgets.settle(budgetKey, allowance, result.calls, this.clock.now());
+    }
+    if (result.error?.kind === "rate-limit") {
+      const retryAfterS = result.error.retryAfterS ?? (direct ? DEFAULT_RATE_RETRY_S : 0);
+      const now = this.clock.now();
+      if (retryAfterS > 0) this.budgets.defer(budgetKey, now + retryAfterS * 1000, now);
+    }
+    return result;
   }
 
   private cadence(group: GroupRow, adapter: SourceAdapter, subscriptions: SubscriptionRow[], now: number): number {
@@ -308,7 +385,7 @@ export class Collector {
   commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number): Set<string> {
     const now = this.clock.now();
     const affected = new Set<string>();
-    this.store.tx(() => {
+    const observed = this.store.tx(() => {
       const current = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
       const known = this.loadItems(group.id);
       // A unit stays a baseline until one of its reads has completed.
@@ -545,7 +622,11 @@ export class Collector {
           result.rateLimit.resetAt,
         );
       }
+      return subscriptions.length > 0;
     });
+    if (observed && result.evidence) {
+      this.onEvidence({ type: group.source_type, key: group.source_key, url: group.source_url }, result);
+    }
     if (result.error) this.log.warn(`read ${group.source_key}: ${result.error.kind} ${result.error.message}`);
     this.app.viewChanged();
     return affected;
@@ -634,6 +715,17 @@ export class Collector {
     this.store.run("UPDATE collection_groups SET state = ? WHERE id = ?", remaining ? "active" : "completed", group.id);
     this.app.refreshCadence(group.id);
   }
+}
+
+export function evidenceView(source: SourceEvidence["source"], result: ReadResult): SourceEvidence {
+  const view: SourceEvidence = { source, snapshot: result.evidence ?? null };
+  if (result.error) view.error = { ...result.error, message: result.error.message.slice(0, 500) };
+  if (Buffer.byteLength(JSON.stringify(view)) <= MAX_FRAME_BYTES - 1024) return view;
+  return { source, snapshot: null, error: { kind: "server", message: "Typed evidence exceeds the IPC size limit" } };
+}
+
+function deferredEvidence(source: SourceEvidence["source"], kind: "auth" | "rate-limit", message: string, retryAt: number, now: number): SourceEvidence {
+  return { source, snapshot: null, error: { kind, message, retryAfterS: Math.ceil((retryAt - now) / 1000) } };
 }
 
 function jitter(ms: number): number {

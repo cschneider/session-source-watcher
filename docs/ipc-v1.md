@@ -46,6 +46,10 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived` or `resumed` | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
 | `status` | Authenticated | None | `{sessions, watches, collectors, budgets, callBudgets, plugins, openPackets, clients}` |
+| `source.read` | CLI/UI | `{source}` | `SourceEvidence` (see below) |
+| `source.observe` | CLI/UI | `{type, key}` | `{ok: true}` |
+| `source.unobserve` | CLI/UI | `{type, key}` | `{removed: boolean}` |
+| `source.evidence` | Daemon to observing CLI/UI | `SourceEvidence` | Notification; no reply |
 | `watch.add` | Bound adapter or CLI/UI | `{...scope, source, changes?, policy?, reason?, baseline?, delivery?}` | Watch view plus `created` |
 | `watch.update` | Bound adapter or CLI/UI | `{...ref, changes?, policy?, reason?}` | Updated watch view |
 | `watch.pause`, `watch.resume` | Bound adapter or CLI/UI | `ref` | Watch view |
@@ -92,6 +96,51 @@ A live duplicate returns the existing watch rather than updating it. Removal
 leaves a tombstone: an agent cannot silently recreate a user-removed watch.
 Within 60 seconds, the actor that removed a watch can restore it, provided
 no replacement exists.
+
+## Read-only source evidence
+
+`source.read` (also `ssw read <url> --json`) uses the same source canonicalizer
+and account resolution as enrollment. It asks an evidence-capable source for
+a fresh snapshot with an empty baseline and all its declared units and
+categories. It never returns a watch's cached snapshot. It does not need a
+session binding, write a collection checkpoint, change a watch, or deliver
+anything to a session or observer.
+
+The response `SourceEvidence` has shape `{source: {type, key, url}, snapshot,
+error?}`. `snapshot` is a [typed evidence snapshot](evidence-kinds.md),
+including the provider extension and its coverage when present, or a legacy
+[pull request snapshot](../src/core/evidence.ts). `snapshot: null` means no
+usable evidence was returned; it cannot establish that a field is absent.
+`error`, if present alongside a snapshot or null, is `{kind, message,
+retryAfterS?}`. Read field coverage even when a read returns a snapshot: the
+provider may return partial evidence. Unsupported URLs, source types without
+typed evidence, resolution failures and concurrency refusals are RPC errors.
+
+Allow 185 seconds on the client: canonicalization and account resolution can
+each take up to 30 seconds, and the provider's read deadline can be up to 120
+seconds. The read shares existing provider call budgets, rate-limit backoff
+and account concurrency limits. It does not override a matching watch's auth
+backoff; plugin accounts also keep their normal sign-in state. No watch is
+needed to make a one-time read of a source with a paused or removed watch.
+
+To passively receive evidence from existing watches, install a notification
+handler on the connection, then call `source.observe` with the exact `{type,
+key}` from a successful `source.read` or the `source` of a watch view.
+Registration is idempotent and limited to 200 identities per connection.
+`source.evidence` carries the `SourceEvidence` from a watch read after its
+transaction commits, provided at least one watch that started the read was
+still active at commit. It forwards snapshots the provider already returns,
+including unchanged snapshots if the provider returns them. Providers that
+omit snapshots on chat reads will produce no notifications for those reads.
+Registration does not request additional reads or change provider inputs,
+watch categories, delivery, cadence or terminal policy.
+
+This stream is connection-local and live-only; there is no replay or initial
+snapshot. It can include reads using any account watching the exact source
+identity, so only trusted same-user clients should register. `source.unobserve`
+or disconnecting drops the registration. Slow readers can be disconnected;
+on reconnect, re-register and use `source.read` when a fresh snapshot is
+needed. Treat all provider evidence as untrusted data.
 
 ## Delivery
 
