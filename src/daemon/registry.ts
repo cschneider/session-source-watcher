@@ -5,6 +5,12 @@ export const DEFAULT_READ_DEADLINE_S = 30;
 /** How long enrollment may wait for canonicalization and account resolution. */
 export const RESOLVE_DEADLINE_MS = 30_000;
 
+function isSlackUrl(input: string): boolean {
+  const url = URL.parse(input.includes("://") ? input : `https://${input}`);
+  return url !== null && (url.protocol === "https:" || url.protocol === "http:") &&
+    (url.hostname === "slack.com" || url.hostname.endsWith(".slack.com"));
+}
+
 export class SourceRegistry {
   private readonly adapters = new Map<string, SourceAdapter>();
 
@@ -35,15 +41,16 @@ export class SourceRegistry {
   }
 
   /**
-   * Find the adapter for a URL, or the named type. Built-in sources are tried first; a plugin
-   * source is asked only when its URL patterns match, because its canonicalization runs in
-   * another process and may read the provider.
+   * Find the adapter for a URL, or the named type. Untyped Slack URLs go only to matching
+   * plugins; other URLs try built-in sources first. A plugin is asked only on a pattern match
+   * or explicit selection because canonicalization may read the provider.
    */
   async resolve(input: string, type?: string, signal?: AbortSignal): Promise<{ adapter: SourceAdapter } & Canonical> {
-    const all = [...this.adapters.values()];
+    const slack = !type && isSlackUrl(input);
+    const all = this.all();
     const candidates = type
       ? [this.get(type)]
-      : [...all.filter((adapter) => !adapter.plugin), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
+      : [...(slack ? [] : this.builtIn()), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
     let failure: string | undefined;
     for (const adapter of candidates) {
       try {
@@ -54,6 +61,9 @@ export class SourceRegistry {
         if (adapter.plugin) throw new Error(message);
         failure ??= message;
       }
+    }
+    if (slack) {
+      throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
     }
     throw new Error(failure ?? `Unsupported source: ${input}`);
   }
