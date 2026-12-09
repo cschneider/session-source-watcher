@@ -52,6 +52,30 @@ describe("source registry", () => {
     await assert.rejects(registry.resolve("other://one"), /Not a test resource/);
     await assert.rejects(registry.resolve("remote://bad.url"), /Unsupported remote URL/);
   });
+
+  it("routes Slack URLs only to matching connectors and retains their failures", async () => {
+    const registry = new SourceRegistry();
+    const builtIn = new FakeSource();
+    const remote = new RemoteSource();
+    const message = "https://example.slack.com/archives/CEXAMPLE/p1700000000000001";
+    remote.matches = (url) => url === message;
+    registry.register(remote);
+    registry.register(builtIn);
+
+    for (const url of ["https://other.slack.com/archives/CEXAMPLE/p1700000000000001",
+      "https://example.enterprise.slack.com/archives/CEXAMPLE", "example.slack.com/one/two/pull/1"]) {
+      await assert.rejects(registry.resolve(url), /Unsupported Slack link: no installed, enabled connector matches/);
+    }
+    for (const error of ["Slack sign-in required", "Slack request timed out"]) {
+      remote.canonicalize = async () => { throw new Error(error); };
+      await assert.rejects(registry.resolve(message), { message: error });
+    }
+    remote.canonicalize = async () => ({ key: "sample-thread", locator: { name: "sample-thread" }, url: message });
+    assert.equal((await registry.resolve(message)).adapter, remote);
+    assert.equal((await registry.resolve("test://one")).adapter, builtIn);
+    await assert.rejects(registry.resolve("https://example.slack.com.example.org/archives/CEXAMPLE"), /Not a test resource/);
+    await assert.rejects(registry.resolve(message, builtIn.type), /Not a test resource/);
+  });
 });
 
 describe("call accounting", () => {

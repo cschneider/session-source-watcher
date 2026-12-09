@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.13" : "dev";
+    RELEASE = true ? "0.6.14" : "dev";
   }
 });
 
@@ -13504,6 +13504,10 @@ var init_install = __esm({
 });
 
 // src/daemon/registry.ts
+function isSlackUrl(input) {
+  const url2 = URL.parse(input.includes("://") ? input : `https://${input}`);
+  return url2 !== null && (url2.protocol === "https:" || url2.protocol === "http:") && (url2.hostname === "slack.com" || url2.hostname.endsWith(".slack.com"));
+}
 function accountRef(adapter, resolved) {
   return typeof resolved === "string" ? { account: resolved, budgetKey: `${adapter.type}:${resolved}` } : resolved;
 }
@@ -13558,13 +13562,14 @@ var init_registry = __esm({
         return adapter;
       }
       /**
-       * Find the adapter for a URL, or the named type. Built-in sources are tried first; a plugin
-       * source is asked only when its URL patterns match, because its canonicalization runs in
-       * another process and may read the provider.
+       * Find the adapter for a URL, or the named type. Untyped Slack URLs go only to matching
+       * plugins; other URLs try built-in sources first. A plugin is asked only on a pattern match
+       * or explicit selection because canonicalization may read the provider.
        */
       async resolve(input, type, signal) {
-        const all = [...this.adapters.values()];
-        const candidates = type ? [this.get(type)] : [...all.filter((adapter) => !adapter.plugin), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
+        const slack = !type && isSlackUrl(input);
+        const all = this.all();
+        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
         let failure;
         for (const adapter of candidates) {
           try {
@@ -13574,6 +13579,9 @@ var init_registry = __esm({
             if (adapter.plugin) throw new Error(message);
             failure ??= message;
           }
+        }
+        if (slack) {
+          throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
         }
         throw new Error(failure ?? `Unsupported source: ${input}`);
       }
