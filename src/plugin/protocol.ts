@@ -168,6 +168,7 @@ export const readResult = def("ReadResult", z.object({
   status: sourceStatus.optional(),
   evidence: evidence.optional(),
   terminal: z.string().min(1).max(50).optional(),
+  terminalEvent: z.object({ category, summary }).strict().optional(),
   calls: z.number().int().nonnegative().max(10_000).optional(),
   rateLimit: z.object({ remaining: z.number().int().nonnegative(), limit: z.number().int().positive(), resetAt: epochMs }).strict().optional(),
   error: z.object({

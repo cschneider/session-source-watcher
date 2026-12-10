@@ -428,10 +428,10 @@ export class App {
       );
       // A source that reports items at baseline needs a read made for this watch, not stored
       // items from an earlier one (such as a run's previous attempt before a re-run).
-      if (hasRead && !adapter.baselineItems) this.completeBaseline(id);
+      if (hasRead && !adapter.baselineItems && !adapter.plugin) this.completeBaseline(id);
       this.refreshCadence(group.id);
-      // A structured watch needs its first snapshot now, also when it joins a source already read.
-      if (this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
+      // Plugin and structured watches need a read that actually includes the new subscription.
+      if (adapter.plugin || this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
       this.audit(actor, "watch.add", id, { source: key, changes, reason: params.reason });
       return { subscription: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", id)!, created: true };
     });
@@ -441,7 +441,15 @@ export class App {
     // starts (checks passed, ready to merge) never becomes an update. Return that read instead.
     if (result.created && result.subscription.delivery === "chat") await this.awaitFirstRead(result.subscription.id);
     const subscription = this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", result.subscription.id) ?? result.subscription;
-    return { ...this.view(subscription), created: result.created };
+    const view = this.view(subscription);
+    if (adapter.plugin && result.created && delivery === "chat") {
+      // The shared display status is debounced and may still describe an earlier read.
+      delete view.status;
+      const status = safeStatus(json<SourceStatus | undefined>(subscription.first_read_status_json, undefined));
+      if (status) view.status = status;
+      view.checkedAt = iso(subscription.first_read_at);
+    }
+    return { ...view, created: result.created };
   }
 
   /** Wait, up to `firstReadWaitMs` of wall time, until the watch's source has a completed read. */
@@ -449,7 +457,7 @@ export class App {
     const deadline = Date.now() + this.firstReadWaitMs;
     for (;;) {
       const subscription = this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscriptionId);
-      if (!subscription || this.view(subscription).checkedAt !== null) return;
+      if (!subscription || subscription.state !== "active" || this.view(subscription).checkedAt !== null) return;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return;
       await this.waitForViewChange(this.viewRevision, remaining);
@@ -780,13 +788,16 @@ export class App {
 
   view(subscription: SubscriptionRow): WatchView {
     const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id)!;
+    const firstReadPending = subscription.first_read_at === null && subscription.state === "active" &&
+      this.sources.has(group.source_type) && !!this.sources.get(group.source_type).plugin;
     const changes = json<string[]>(subscription.changes_json, []);
     const latest = changes.length ? this.store.get<Pick<ObservationRow, "observed_at" | "kind" | "category" | "summary_json">>(
       `SELECT observed_at, kind, category, summary_json FROM observations
        WHERE group_id = ? AND category IN (${changes.map(() => "?").join(",")})
+         AND (subscription_id IS NULL OR subscription_id = ?)
          AND kind IN ('created', 'updated', 'removed', 'transition')
        ORDER BY observed_at DESC, occurred_at DESC, id DESC LIMIT 1`,
-      group.id, ...changes,
+      group.id, ...changes, subscription.id,
     ) : undefined;
     const latestSummary = latest ? json<Record<string, string | number>>(latest.summary_json, {}) : undefined;
     const threadRoot = this.sources.has(group.source_type) && this.sources.get(group.source_type).evidenceKind?.kind === "thread"
@@ -834,6 +845,7 @@ export class App {
     let coverage = coverageText(checkpoints);
     if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
     else if (!this.sources.has(group.source_type)) coverage = `unavailable: source type ${group.source_type} is not installed`;
+    else if (firstReadPending) coverage = group.health === "degraded" ? `first read pending; ${coverage}` : "first read pending";
     return {
       id: subscription.id,
       label: watchLabel(subscription.id),
@@ -865,12 +877,12 @@ export class App {
       revision: subscription.revision,
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
-      checkedAt: iso(lastRead),
-      ...(rootPreview?.quote ? { threadContext: {
+      checkedAt: iso(firstReadPending ? null : lastRead),
+      ...(!firstReadPending && rootPreview?.quote ? { threadContext: {
         quote: rootPreview.quote,
         ...(rootPreview.actor ? { actor: rootPreview.actor } : {}),
       } } : {}),
-      ...(latest && latestSummary ? { latestUpdate: {
+      ...(!firstReadPending && latest && latestSummary ? { latestUpdate: {
         observedAt: new Date(latest.observed_at).toISOString(),
         kind: latest.kind,
         category: latest.category,
@@ -893,8 +905,8 @@ export class App {
       headRef,
       headRepo,
       ...(typeof commitCount === "number" ? { commitCount } : {}),
-      ...(status ? { status } : {}),
-      icon: status?.icon.length ? [...status.icon] : icon,
+      ...(!firstReadPending && status ? { status } : {}),
+      icon: !firstReadPending && status?.icon.length ? [...status.icon] : icon,
     };
   }
 

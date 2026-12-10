@@ -250,4 +250,11 @@ CREATE TABLE plugin_accounts (
   `
 CREATE INDEX observations_by_latest ON observations (group_id, category, observed_at DESC, occurred_at DESC, id DESC);
 `,
+  `
+-- A shared checkpoint cannot establish that a read included a particular subscription.
+ALTER TABLE subscriptions ADD COLUMN first_read_at INTEGER;
+ALTER TABLE subscriptions ADD COLUMN first_read_status_json TEXT;
+-- A terminal transition is visible only to the subscription it confirmed.
+ALTER TABLE observations ADD COLUMN subscription_id TEXT REFERENCES subscriptions(id);
+`,
 ];

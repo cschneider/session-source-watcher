@@ -50,6 +50,8 @@ export interface SubscriptionRow {
   generation: number;
   revision: number;
   baselined_at: number | null;
+  first_read_at: number | null;
+  first_read_status_json: string | null;
   expires_at: number | null;
   created_at: number;
   active_until: number | null;
