@@ -66,7 +66,8 @@ export class Collector {
   private readonly inFlight = new Map<string, number>();
   private directReads = 0;
   private readonly directAuthDeferrals = new Map<string, { until: number; credentialVersion: string | undefined }>();
-  private readonly evidenceRoutes = new Map<string, { source: SourceEvidence["source"]; adapter: SourceAdapter; account: string; budgetKey: string }>();
+  private readonly evidenceRoutes = new Map<string, { source: SourceEvidence["source"]; adapter: SourceAdapter; locator: unknown; account: string; budgetKey: string }>();
+  private evidenceRouteEpoch = 0;
   readonly owner = ulid();
   readonly budgets = new CallBudgets();
   onEvidence: (source: SourceEvidence["source"], result: ReadResult) => void = () => {};
@@ -83,24 +84,23 @@ export class Collector {
     if (this.directReads >= MAX_DIRECT_READS) throw new RemoteError(ERR.refused, "Too many concurrent source reads");
     this.directReads++;
     try {
-      const deferred = this.preflightEvidence(input, this.clock.now());
+      const routeEpoch = this.evidenceRouteEpoch;
+      const deferred = await this.preflightEvidence(input);
       if (deferred) return deferred;
       const resolved = await this.app.resolveSource(input);
       const { adapter, key, url, locator } = resolved;
       const source = { type: adapter.type, key, url };
       if (!adapter.evidenceKind) throw new RemoteError(ERR.refused, `Source type ${adapter.type} produces no typed evidence`);
       const { account, budgetKey, credentialVersion } = await this.app.resolveAccount(resolved);
-      if (adapter.plugin) {
+      if (adapter.plugin && routeEpoch === this.evidenceRouteEpoch) {
         const key = evidenceRouteKey(input);
         this.evidenceRoutes.delete(key);
-        this.evidenceRoutes.set(key, { source, adapter, account, budgetKey });
+        this.evidenceRoutes.set(key, { source, adapter, locator, account, budgetKey });
         const oldest = this.evidenceRoutes.keys().next().value;
         if (this.evidenceRoutes.size > 512 && oldest !== undefined) this.evidenceRoutes.delete(oldest);
       }
       const authKey = JSON.stringify([adapter.type, key, account]);
-      const group = this.store.get<Pick<GroupRow, "last_error" | "next_run_at">>(
-        "SELECT last_error, next_run_at FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?", adapter.type, key, account,
-      );
+      const group = this.evidenceGroup(source, account);
       const now = this.clock.now();
       const watchAuthUntil = group?.last_error?.startsWith("auth:") ? group.next_run_at : 0;
       const directAuth = this.directAuthDeferrals.get(authKey);
@@ -146,21 +146,29 @@ export class Collector {
     }
   }
 
-  /** Plugin canonicalization can contact the provider. Honor known backoff before resolving again. */
-  private preflightEvidence(input: WatchAddParams["source"], now: number): SourceEvidence | undefined {
+  /** Sign-in can change the resource or account selected by a previously canonicalized URL. */
+  clearEvidenceRoutes(plugin: string): void {
+    this.evidenceRouteEpoch++;
+    for (const [key, route] of this.evidenceRoutes) {
+      if (route.adapter.plugin === plugin) this.evidenceRoutes.delete(key);
+    }
+  }
+
+  /** Plugin canonicalization can contact the provider. Use known locators to check current backoff first. */
+  private async preflightEvidence(input: WatchAddParams["source"]): Promise<SourceEvidence | undefined> {
     const raw = typeof input === "string" ? input : input.url;
     const type = typeof input === "string" ? undefined : input.type;
     const route = this.evidenceRoutes.get(evidenceRouteKey(input));
     const sources = this.app.sources;
+    const now = this.clock.now();
     if (route && sources.has(route.source.type) && sources.get(route.source.type) === route.adapter) {
-      const group = this.store.get<GroupRow>(
-        "SELECT * FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?", route.source.type, route.source.key, route.account,
-      );
-      const retryAt = Math.max(rateLimitedUntil(group), this.budgets.blockedUntil(route.budgetKey, route.adapter.budget, now));
-      if (retryAt > now) return deferredEvidence(route.source, "rate-limit", "Source is in rate-limit backoff or its call budget is exhausted", retryAt, now);
+      const group = this.evidenceGroup(route.source, route.account);
+      if (this.evidenceRetryAt(group, route.adapter, route.budgetKey, now) > now) {
+        return this.confirmEvidenceBackoff(route.source, route.adapter, route.locator);
+      }
     }
     // A canonical URL can be known from a watch even before the first direct read.
-    // With no resolved account, defer only if every matching group backs off.
+    // Its stored locator can help resolve an account; its stored account cannot.
     const groups = this.store.all<GroupRow>("SELECT * FROM collection_groups WHERE source_url = ?", raw).filter((group) => {
       if ((type && type !== group.source_type) || !sources.has(group.source_type)) return false;
       const adapter = sources.get(group.source_type);
@@ -168,10 +176,32 @@ export class Collector {
     });
     const group = groups[0];
     if (!group || groups.some((other) => other.source_type !== group.source_type || other.source_key !== group.source_key)) return undefined;
-    const retryAt = Math.min(...groups.map((entry) => Math.max(rateLimitedUntil(entry),
-      this.budgets.blockedUntil(Collector.budgetKey(entry), sources.get(entry.source_type).budget, now))));
-    if (retryAt <= now) return undefined;
+    const adapter = sources.get(group.source_type);
+    if (!groups.some((entry) => this.evidenceRetryAt(entry, adapter, Collector.budgetKey(entry), now) > now)) return undefined;
     const source = { type: group.source_type, key: group.source_key, url: group.source_url };
+    return this.confirmEvidenceBackoff(source, adapter, json<unknown>(group.locator_json, null));
+  }
+
+  private evidenceGroup(source: SourceEvidence["source"], account: string): Pick<GroupRow, "last_error" | "next_run_at"> | undefined {
+    return this.store.get<Pick<GroupRow, "last_error" | "next_run_at">>(
+      "SELECT last_error, next_run_at FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?", source.type, source.key, account,
+    );
+  }
+
+  private evidenceRetryAt(group: Pick<GroupRow, "last_error" | "next_run_at"> | undefined, adapter: SourceAdapter, budgetKey: string, now: number): number {
+    return Math.max(rateLimitedUntil(group), this.budgets.blockedUntil(budgetKey, adapter.budget, now));
+  }
+
+  private async confirmEvidenceBackoff(source: SourceEvidence["source"], adapter: SourceAdapter, locator: unknown): Promise<SourceEvidence | undefined> {
+    const epoch = this.evidenceRouteEpoch;
+    const identity = await this.app.resolveAccount({ adapter, key: source.key, url: source.url, locator }).catch(() => undefined);
+    const sources = this.app.sources;
+    // A previous locator may be scoped to an old account. Let fresh canonicalization
+    // resolve it if unrecognized, or if sign-in or the plugin changed during lookup.
+    if (!identity || epoch !== this.evidenceRouteEpoch || !sources.has(source.type) || sources.get(source.type) !== adapter) return undefined;
+    const now = this.clock.now();
+    const retryAt = this.evidenceRetryAt(this.evidenceGroup(source, identity.account), adapter, identity.budgetKey, now);
+    if (retryAt <= now) return undefined;
     return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff or its call budget is exhausted", retryAt, now);
   }
 

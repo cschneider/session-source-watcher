@@ -266,7 +266,9 @@ export class IpcServer {
         const { name } = parse(pluginRef, params);
         if (!this.plugins) throw new RemoteError(ERR.notFound, "Plugins are not loaded");
         try {
-          return this.plugins.accountsReload(name);
+          const result = this.plugins.accountsReload(name);
+          this.collector.clearEvidenceRoutes(name);
+          return result;
         } catch (error) {
           throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));
         }
