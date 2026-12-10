@@ -267,11 +267,20 @@ var init_connection = __esm({
 });
 
 // src/core/version.ts
+function olderRelease(a, b) {
+  if (b === "dev") return false;
+  if (!a) return true;
+  if (a === "dev") return false;
+  const parse4 = (value) => value.replace(/^v/, "").split(/[.-]/).slice(0, 3).map((part) => Number(part) || 0);
+  const [x, y] = [parse4(a), parse4(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
 var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.18" : "dev";
+    RELEASE = true ? "0.6.19" : "dev";
   }
 });
 
@@ -13169,9 +13178,9 @@ var init_host = __esm({
       exited(running, code, signal) {
         if (this.running === running) this.running = void 0;
         const failure = running.expectedExit ? new HostError("stopped", `Plugin ${this.name} stopped`) : new HostError("crashed", `Plugin ${this.name} exited unexpectedly (${signal ?? `code ${code}`})`);
-        for (const request of running.outstanding.values()) {
-          clearTimeout(request.timer);
-          if (!request.fenced) request.reject(failure);
+        for (const request2 of running.outstanding.values()) {
+          clearTimeout(request2.timer);
+          if (!request2.fenced) request2.reject(failure);
         }
         running.outstanding.clear();
         for (const wake of this.waiting.splice(0)) wake();
@@ -13193,9 +13202,9 @@ var init_host = __esm({
       /** A protocol violation that cannot be attributed to one request: restart the process. */
       violation(running, reason2) {
         this.writeLog("error", `protocol violation: ${reason2}`);
-        for (const request of running.outstanding.values()) {
-          clearTimeout(request.timer);
-          if (!request.fenced) request.reject(new HostError("protocol", `Plugin ${this.name} violated the protocol: ${reason2}`));
+        for (const request2 of running.outstanding.values()) {
+          clearTimeout(request2.timer);
+          if (!request2.fenced) request2.reject(new HostError("protocol", `Plugin ${this.name} violated the protocol: ${reason2}`));
         }
         running.outstanding.clear();
         void this.terminate(running);
@@ -13234,31 +13243,31 @@ var init_host = __esm({
           return;
         }
         if (typeof message.id !== "string") return this.writeLog("warn", "reply without a known id");
-        const request = running.outstanding.get(message.id);
-        if (!request) return;
+        const request2 = running.outstanding.get(message.id);
+        if (!request2) return;
         running.outstanding.delete(message.id);
-        clearTimeout(request.timer);
+        clearTimeout(request2.timer);
         this.release();
         this.touch();
-        if (request.fenced) return;
+        if (request2.fenced) return;
         if (message.error) {
           const code = typeof message.error.code === "number" ? message.error.code : -32e3;
           const text3 = typeof message.error.message === "string" ? message.error.message.slice(0, 500) : "Plugin error";
-          request.reject(new RemoteError(code, text3, message.error.data));
+          request2.reject(new RemoteError(code, text3, message.error.data));
           return;
         }
-        const definition = method(request.method);
+        const definition = method(request2.method);
         if (definition?.result) {
-          const schema = request.method === "read" ? runtimeReadResult : definition.result;
-          const result = check2(schema, message.result, `${request.method}.result`);
+          const schema = request2.method === "read" ? runtimeReadResult : definition.result;
+          const result = check2(schema, message.result, `${request2.method}.result`);
           if (!result.ok) {
             this.writeLog("error", `invalid reply: ${result.error}`);
-            request.reject(new HostError("protocol", `Invalid ${request.method} reply from ${this.name}: ${result.error}`));
+            request2.reject(new HostError("protocol", `Invalid ${request2.method} reply from ${this.name}: ${result.error}`));
             return;
           }
-          request.resolve(result.value);
+          request2.resolve(result.value);
         } else {
-          request.resolve(message.result);
+          request2.resolve(message.result);
         }
       }
       write(running, message) {
@@ -13279,27 +13288,27 @@ var init_host = __esm({
           if (!valid.ok) return Promise.reject(new HostError("protocol", `Daemon request is invalid: ${valid.error}`));
         }
         return new Promise((resolve2, reject) => {
-          const request = { id: id4, method: name3, resolve: resolve2, reject, fenced: false };
-          running.outstanding.set(id4, request);
+          const request2 = { id: id4, method: name3, resolve: resolve2, reject, fenced: false };
+          running.outstanding.set(id4, request2);
           if (!this.write(running, { jsonrpc: "2.0", id: id4, method: name3, params })) {
             running.outstanding.delete(id4);
             reject(new HostError("too-large", `${name3} request exceeds the 1 MiB message limit`));
             return;
           }
-          request.timer = setTimeout(() => this.expire(running, request), Math.max(0, timeoutMs));
-          request.timer.unref?.();
+          request2.timer = setTimeout(() => this.expire(running, request2), Math.max(0, timeoutMs));
+          request2.timer.unref?.();
         });
       }
       /** Deadline passed: answer the caller now, ask the plugin to cancel and fence the request ID. */
-      expire(running, request) {
-        if (request.fenced || !running.outstanding.has(request.id)) return;
-        request.fenced = true;
-        request.reject(new HostError("timeout", `${request.method} timed out`));
-        this.write(running, { jsonrpc: "2.0", method: "cancel", params: { requestId: request.id } });
-        this.writeLog("warn", `${request.method} ${request.id} timed out; cancel sent`);
-        request.timer = setTimeout(() => {
-          if (!running.outstanding.has(request.id) || this.running !== running) return;
-          this.writeLog("error", `${request.method} ${request.id} unanswered after cancel; restarting`);
+      expire(running, request2) {
+        if (request2.fenced || !running.outstanding.has(request2.id)) return;
+        request2.fenced = true;
+        request2.reject(new HostError("timeout", `${request2.method} timed out`));
+        this.write(running, { jsonrpc: "2.0", method: "cancel", params: { requestId: request2.id } });
+        this.writeLog("warn", `${request2.method} ${request2.id} timed out; cancel sent`);
+        request2.timer = setTimeout(() => {
+          if (!running.outstanding.has(request2.id) || this.running !== running) return;
+          this.writeLog("error", `${request2.method} ${request2.id} unanswered after cancel; restarting`);
           for (const other of running.outstanding.values()) {
             clearTimeout(other.timer);
             if (!other.fenced) other.reject(new HostError("timeout", `Plugin ${this.name} restarted after an unanswered cancellation`));
@@ -13307,7 +13316,7 @@ var init_host = __esm({
           running.outstanding.clear();
           void this.terminate(running);
         }, this.timings.cancelGraceMs);
-        request.timer.unref?.();
+        request2.timer.unref?.();
       }
       inFlight(running) {
         return running.outstanding.size;
@@ -13536,1376 +13545,6 @@ var init_install = __esm({
     "use strict";
     init_manifest();
     IGNORED = /* @__PURE__ */ new Set([".git", ".DS_Store"]);
-  }
-});
-
-// src/daemon/registry.ts
-function isSlackUrl(input) {
-  const url2 = URL.parse(input.includes("://") ? input : `https://${input}`);
-  return url2 !== null && (url2.protocol === "https:" || url2.protocol === "http:") && (url2.hostname === "slack.com" || url2.hostname.endsWith(".slack.com"));
-}
-function accountRef(adapter, resolved) {
-  return typeof resolved === "string" ? { account: resolved, budgetKey: `${adapter.type}:${resolved}` } : resolved;
-}
-function readDeadlineMs(adapter) {
-  return (adapter.readDeadlineS ?? DEFAULT_READ_DEADLINE_S) * 1e3;
-}
-function withDeadline(promise2, ms, controller, what) {
-  return new Promise((resolve2, reject) => {
-    const timer = setTimeout(() => {
-      controller.abort();
-      reject(new Error(`${what} timed out after ${Math.round(ms / 1e3)} s`));
-    }, ms);
-    timer.unref?.();
-    promise2.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve2(value);
-      },
-      (error40) => {
-        clearTimeout(timer);
-        reject(error40 instanceof Error ? error40 : new Error(String(error40)));
-      }
-    );
-  });
-}
-var DEFAULT_READ_DEADLINE_S, RESOLVE_DEADLINE_MS, SourceRegistry;
-var init_registry = __esm({
-  "src/daemon/registry.ts"() {
-    "use strict";
-    DEFAULT_READ_DEADLINE_S = 30;
-    RESOLVE_DEADLINE_MS = 3e4;
-    SourceRegistry = class {
-      adapters = /* @__PURE__ */ new Map();
-      register(adapter) {
-        this.adapters.set(adapter.type, adapter);
-      }
-      unregister(type) {
-        this.adapters.delete(type);
-      }
-      all() {
-        return [...this.adapters.values()];
-      }
-      builtIn() {
-        return this.all().filter((adapter) => !adapter.plugin);
-      }
-      has(type) {
-        return this.adapters.has(type);
-      }
-      get(type) {
-        const adapter = this.adapters.get(type);
-        if (!adapter) throw new Error(`Unknown source type ${type}`);
-        return adapter;
-      }
-      /**
-       * Find the adapter for a URL, or the named type. Untyped Slack URLs go only to matching
-       * plugins; other URLs try built-in sources first. A plugin is asked only on a pattern match
-       * or explicit selection because canonicalization may read the provider.
-       */
-      async resolve(input, type, signal) {
-        const slack = !type && isSlackUrl(input);
-        const all = this.all();
-        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
-        let failure;
-        for (const adapter of candidates) {
-          try {
-            return { adapter, ...await adapter.canonicalize(input, signal) };
-          } catch (error40) {
-            const message = error40 instanceof Error ? error40.message : String(error40);
-            if (adapter.plugin) throw new Error(message);
-            failure ??= message;
-          }
-        }
-        if (slack) {
-          throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
-        }
-        throw new Error(failure ?? `Unsupported source: ${input}`);
-      }
-    };
-  }
-});
-
-// src/core/evidence.ts
-function unavailablePullRequestEvidence(observedAt) {
-  const gap = { coverage: "unavailable", reason: "state-read-failed" };
-  return { type: "github.pull_request", observedAt, state: gap, draft: gap, headSha: gap, reviewDecision: gap, mergeability: gap, mergedAt: gap };
-}
-var PR_EVIDENCE_UNITS;
-var init_evidence = __esm({
-  "src/core/evidence.ts"() {
-    "use strict";
-    PR_EVIDENCE_UNITS = ["state", "draft", "headSha", "reviewDecision", "mergeability", "mergedAt"];
-  }
-});
-
-// src/sources/github/pullRequest.ts
-import { createHash as createHash4 } from "node:crypto";
-function complete(value) {
-  return { coverage: "complete", value };
-}
-function unavailable(reason2) {
-  return { coverage: "unavailable", reason: reason2 };
-}
-function str(value) {
-  return typeof value === "string" ? value : value === null || value === void 0 ? "" : String(value);
-}
-function time3(value) {
-  const ms = Date.parse(str(value));
-  return Number.isFinite(ms) ? ms : void 0;
-}
-function login(value) {
-  return str(value?.["login"]);
-}
-function body(value) {
-  const full = str(value);
-  return { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash4("sha256").update(full).digest("hex") };
-}
-function text2(value) {
-  return str(value).slice(0, TEXT_LIMIT);
-}
-function parsePullRequestUrl(input) {
-  let url2;
-  try {
-    url2 = new URL(input.includes("://") ? input : `https://${input}`);
-  } catch {
-    throw new Error(`Not a pull request URL: ${input}`);
-  }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/.exec(url2.pathname);
-  if (url2.protocol !== "https:" || !match) throw new Error(`Not a pull request URL: ${input}`);
-  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
-}
-var MAX_PAGES, OVERLAP_MS, FULL_COMMENTS_EVERY_MS, TEXT_LIMIT, FAILING, UNITS, REVIEW_STATES, REVIEW_DECISION, circle, PR_ICONS, NOTIFICATION_POLL_S, NOTIFICATION_WINDOW_MS, NOTIFICATION_PAGES, GitHubPullRequestSource;
-var init_pullRequest = __esm({
-  "src/sources/github/pullRequest.ts"() {
-    "use strict";
-    init_evidence();
-    init_api();
-    MAX_PAGES = 10;
-    OVERLAP_MS = 6e4;
-    FULL_COMMENTS_EVERY_MS = 36e5;
-    TEXT_LIMIT = 2e3;
-    FAILING = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"]);
-    UNITS = [
-      { name: "state", category: "state", model: "snapshot" },
-      { name: "reviews", category: "reviews", model: "snapshot" },
-      { name: "comments.issue", category: "comments", model: "delta" },
-      { name: "comments.review", category: "comments", model: "delta" },
-      { name: "checks", category: "checks", model: "snapshot" },
-      { name: "statuses", category: "checks", model: "snapshot" }
-    ];
-    REVIEW_STATES = {
-      APPROVED: "approved",
-      CHANGES_REQUESTED: "changes requested",
-      COMMENTED: "commented",
-      DISMISSED: "dismissed",
-      PENDING: "pending"
-    };
-    REVIEW_DECISION = `query PullRequestDecision($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid reviewDecision } }
-}`;
-    circle = (cx, cy) => ({ shape: "circle", attrs: { cx, cy, r: 1.6 } });
-    PR_ICONS = {
-      open: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" } }],
-      merged: [circle(4, 3.5), circle(4, 12.5), circle(12, 8), { shape: "path", attrs: { d: "M4 5.1v5.8M4 5.1c0 2.5 2.5 2.9 6.4 2.9" } }],
-      closed: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M10.2 3l3.6 3.6M13.8 3l-3.6 3.6" } }]
-    };
-    NOTIFICATION_POLL_S = 60;
-    NOTIFICATION_WINDOW_MS = 60 * 6e4;
-    NOTIFICATION_PAGES = 5;
-    GitHubPullRequestSource = class {
-      constructor(api = new GitHubApi()) {
-        this.api = api;
-      }
-      type = "github.pull_request";
-      categories = ["state", "commits", "reviews", "comments", "checks"];
-      units = UNITS;
-      defaults = { cadenceS: 120, minCadenceS: 30, until: ["merged", "closed"] };
-      evidenceKind = { kind: "change", kindVersion: 1 };
-      hosts = ["https://github.com"];
-      /** Accounts whose notification feed is unavailable (for example a token without access), until a time. */
-      hintsOff = /* @__PURE__ */ new Map();
-      /**
-       * Reads each account's notification feed (read-only; nothing is marked as read) and returns the
-       * watched pull requests with a notification newer than their last read. Covers pull requests
-       * the account participates in or watches; others are found by regular polling.
-       */
-      async hints(groups, signal, now) {
-        const byAccount = /* @__PURE__ */ new Map();
-        for (const group of groups) {
-          const id4 = `${group.locator.host}|${group.account}`;
-          byAccount.set(id4, [...byAccount.get(id4) ?? [], group]);
-        }
-        const due = [];
-        let wait = NOTIFICATION_POLL_S;
-        for (const [id4, members] of byAccount) {
-          if ((this.hintsOff.get(id4) ?? 0) > now) continue;
-          const first = members[0].locator;
-          const oldest = Math.min(...members.map((member) => member.lastReadAt || now - NOTIFICATION_WINDOW_MS));
-          const since = new Date(Math.max(oldest - 6e4, now - NOTIFICATION_WINDOW_MS)).toISOString();
-          try {
-            const threads = [];
-            let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
-            for (let page = 0; next && page < NOTIFICATION_PAGES; page++) {
-              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
-              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
-              threads.push(...response.body ?? []);
-              next = response.next;
-            }
-            const updated = /* @__PURE__ */ new Map();
-            for (const thread of threads) {
-              const subject = thread["subject"];
-              if (str(subject?.["type"]) !== "PullRequest") continue;
-              const match = /\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(str(subject?.["url"]));
-              if (!match) continue;
-              const key = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
-              updated.set(key, Math.max(updated.get(key) ?? 0, Date.parse(str(thread["updated_at"])) || 0));
-            }
-            for (const member of members) {
-              const at = updated.get(member.key.toLowerCase());
-              if (at !== void 0 && at > member.lastReadAt) due.push(member.key);
-            }
-          } catch (error40) {
-            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) this.hintsOff.set(id4, now + 36e5);
-            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(id4, now + (error40.retryAfterS ?? 600) * 1e3);
-            else throw error40;
-          }
-        }
-        return { due, nextAt: now + wait * 1e3 };
-      }
-      canonicalize(input) {
-        const raw = typeof input === "string" ? input : str(input?.["url"]);
-        const locator = parsePullRequestUrl(raw);
-        return {
-          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
-          locator,
-          url: `https://${locator.host}/${locator.owner}/${locator.repo}/pull/${locator.number}`
-        };
-      }
-      async resolveAccount(locator) {
-        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
-      }
-      icon = PR_ICONS.open;
-      status(items2) {
-        const pr = items2.get("pr")?.projection;
-        const state = typeof pr?.["state"] === "string" ? pr["state"] : void 0;
-        if (!pr || !state) return void 0;
-        const merged = (summary2) => ({ state: "merged", label: "Merged", summary: summary2, turn: "none", tone: "done", icon: PR_ICONS.merged });
-        if (state === "merged") return merged(items2.get("pr")?.summary["actor"] ? `merged by @${items2.get("pr").summary["actor"]}` : "merged");
-        if (state === "closed") return { state: "closed", label: "Closed", summary: "closed without merging", turn: "none", tone: "closed", icon: PR_ICONS.closed };
-        const reviews = /* @__PURE__ */ new Map();
-        for (const [key, item] of items2) {
-          if (!key.startsWith("review:")) continue;
-          const decision = String(item.projection["state"] ?? "");
-          const actor = String(item.summary["actor"] ?? "");
-          if (actor && (decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "DISMISSED")) reviews.set(actor, decision);
-        }
-        const approvals = [...reviews.values()].filter((d) => d === "APPROVED").length;
-        const requesters = [...reviews].filter(([, d]) => d === "CHANGES_REQUESTED").map(([actor]) => `@${actor}`);
-        const sha2 = String(items2.get("head")?.projection["sha"] ?? "");
-        let total = 0;
-        let done = 0;
-        const failing = [];
-        for (const [key, item] of items2) {
-          if (!sha2 || !(key.startsWith(`check:${sha2}:`) || key.startsWith(`status:${sha2}:`))) continue;
-          total++;
-          const name3 = String(item.summary["what"] ?? "").replace(/^(check|status) /, "");
-          if (key.startsWith("check:")) {
-            if (item.projection["status"] === "completed") done++;
-            if (FAILING.has(String(item.projection["conclusion"] ?? ""))) failing.push(name3);
-          } else {
-            const s = String(item.projection["state"] ?? "");
-            if (s !== "pending") done++;
-            if (s === "failure" || s === "error") failing.push(name3);
-          }
-        }
-        const checks = !total ? "" : failing.length ? `${failing.length} check${failing.length > 1 ? "s" : ""} failing (${failing.slice(0, 3).join(", ")})` : done < total ? `checks ${done}/${total} done` : `${total}/${total} checks passed`;
-        const parts = (...values) => values.filter(Boolean).join(" \xB7 ");
-        const reviewText = requesters.length ? `${requesters.slice(0, 3).join(", ")} requested changes` : approvals ? `${approvals} approval${approvals > 1 ? "s" : ""}` : "no reviews yet";
-        const readiness = items2.get("merge")?.projection["readiness"];
-        const open = (status, label, turn, tone, summary2) => ({
-          state: status,
-          label,
-          summary: summary2,
-          turn,
-          tone,
-          icon: PR_ICONS.open
-        });
-        if (pr["draft"] === true) return open("draft", "Draft", "session", "draft", parts(checks, reviewText));
-        if (readiness === "conflicts") return open("conflicts", "Merge conflicts", "session", "attention", parts("conflicts with the base branch", checks));
-        if (failing.length) return open("checks-failing", "Checks failing", "session", "attention", parts(checks, reviewText));
-        if (requesters.length) return open("changes-requested", "Changes requested", "session", "attention", parts(reviewText, checks));
-        if (total && done < total) return open("checks-running", "Checks running", "others", "active", parts(checks, reviewText));
-        if (readiness === "ready") return open("ready", "Ready to merge", "session", "active", parts(reviewText, checks));
-        if (readiness === "behind") return open("behind", "Behind base", "session", "attention", parts("the base branch has newer commits", checks));
-        if (readiness === "pending") return void 0;
-        return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
-      }
-      /** The session's own commits and merges still matter to it, so they keep their urgency. */
-      keepsOwnUrgency(observation) {
-        return observation.category === "commits" || observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged";
-      }
-      urgency(category2, summary2, kind) {
-        if (summary2["what"] === "merge readiness") return "passive";
-        if (kind === "transition" || kind === "removed" && category2 === "reviews") return "immediate";
-        if (kind === "removed" && category2 === "comments") return "passive";
-        switch (category2) {
-          case "commits":
-            return "immediate";
-          case "reviews":
-            if (summary2["detail"] === "commented" && !summary2["quote"]) return "passive";
-            return "immediate";
-          case "checks":
-            if (summary2["failing"] === 1) return "immediate";
-            return "passive";
-          case "state":
-            return "batched";
-          default:
-            return "batched";
-        }
-      }
-      async read(input) {
-        const { locator } = input;
-        const base = `/repos/${locator.owner}/${locator.repo}`;
-        const units = {};
-        const cache = { ...input.cache };
-        const nextDueS = {};
-        const wanted = (unit) => {
-          const category2 = UNITS.find((u) => u.name === unit)?.category;
-          return unit === "state" || category2 !== void 0 && input.categories.includes(category2);
-        };
-        const due = (unit) => wanted(unit) && (input.final || input.dueUnits.includes(unit));
-        const result = { units, cache, nextDueS };
-        const signal = input.signal;
-        let stop;
-        let pr;
-        let updatedHint = false;
-        let headChanged = false;
-        let headSha = str(input.items.get("head")?.projection["sha"]);
-        try {
-          const response = await this.api.get(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? void 0 : cache["state.v2"], signal });
-          if (response.status === 304) {
-            units["state"] = { outcome: "unchanged" };
-          } else {
-            pr = response.body;
-            if (response.etag) cache["state.v2"] = response.etag;
-            const updatedAt = str(pr["updated_at"]);
-            updatedHint = cache["state.updatedAt"] !== updatedAt;
-            cache["state.updatedAt"] = updatedAt;
-            const previousHead = headSha;
-            headSha = str(pr["head"]?.["sha"]);
-            headChanged = !!previousHead && !!headSha && headSha !== previousHead;
-            delete cache["head.activeUntil"];
-            const items2 = this.stateItems(pr, input.items.get("merge"));
-            const headRef = str(pr["head"]?.["ref"]);
-            const headRepo = str(pr["head"]?.["repo"]?.["full_name"]);
-            if (headSha && headSha !== previousHead && headRef && headRepo) {
-              try {
-                const activity = await this.api.get(
-                  locator.host,
-                  `/repos/${headRepo}/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}&activity_type=push&per_page=10`,
-                  { signal }
-                );
-                const push = (activity.body ?? []).find((entry) => str(entry["after"]) === headSha);
-                const pusher = login(push?.["actor"]);
-                const head = items2.find((item) => item.key === "head");
-                if (head && pusher) {
-                  head.actor = pusher;
-                  head.summary = { ...head.summary, actor: pusher };
-                }
-              } catch {
-              }
-            }
-            units["state"] = { outcome: "full", items: items2 };
-          }
-          nextDueS["state"] = input.cadenceS;
-        } catch (error40) {
-          if (input.structured) result.evidence = unavailablePullRequestEvidence(input.now);
-          return this.fail(result, error40, "state");
-        }
-        const prState = pr ?? input.items.get("pr")?.projection;
-        const merged = pr ? pr["merged"] === true : prState?.["state"] === "merged";
-        const state = pr ? str(pr["state"]) : str(prState?.["state"]);
-        result.terminal = merged ? "merged" : state === "closed" ? "closed" : void 0;
-        const nearlyDue = (unit) => {
-          const next = input.checkpoints.get(unit)?.nextDueAt;
-          return next !== void 0 && next <= input.now + 1e4;
-        };
-        const hinted = (unit) => wanted(unit) && (updatedHint || due(unit) || nearlyDue(unit) || headChanged);
-        const run2 = async (unit, fn, nextS) => {
-          if (stop) return;
-          try {
-            units[unit] = await fn();
-          } catch (error40) {
-            const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
-            units[unit] = { outcome: "failed", error: gh.message };
-            if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
-          }
-          nextDueS[unit] = nextS;
-        };
-        if (hinted("reviews")) {
-          await run2("reviews", () => this.reviews(input, base, cache), input.cadenceS);
-        }
-        if (hinted("comments.issue")) {
-          await run2("comments.issue", () => this.comments(input, `${base}/issues/${locator.number}/comments`, "comment", "comments.issue"), input.cadenceS);
-        }
-        if (hinted("comments.review")) {
-          await run2(
-            "comments.review",
-            () => this.comments(input, `${base}/pulls/${locator.number}/comments`, "review-comment", "comments.review", "&sort=updated&direction=asc"),
-            input.cadenceS
-          );
-        }
-        if (headSha && (due("checks") || due("statuses") || nearlyDue("checks") || nearlyDue("statuses") || headChanged)) {
-          if (wanted("checks")) {
-            await run2("checks", async () => {
-              const items2 = await this.checks(input, base, headSha, cache);
-              if (items2 === "unchanged") return { outcome: "unchanged" };
-              return { outcome: "full", items: items2, scope: `check:${headSha}:` };
-            }, input.cadenceS);
-            await run2("statuses", async () => {
-              const items2 = await this.statuses(input, base, headSha, cache);
-              if (items2 === "unchanged") return { outcome: "unchanged" };
-              return { outcome: "full", items: items2, scope: `status:${headSha}:` };
-            }, input.cadenceS);
-          }
-        }
-        if (input.structured) {
-          if (pr) {
-            const { snapshot, rateLimitError: rateLimitError2 } = await this.evidence(pr, input, stop);
-            result.evidence = snapshot;
-            stop ??= rateLimitError2;
-          } else {
-            result.evidence = unavailablePullRequestEvidence(input.now);
-          }
-        }
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
-        return result;
-      }
-      async evidence(pr, input, stopped) {
-        const snapshot = unavailablePullRequestEvidence(input.now);
-        const { host: host2, owner, repo, number: number4 } = input.locator;
-        const state = pr["state"];
-        const merged = pr["merged"];
-        const rawSha = pr["head"]?.["sha"];
-        const mergeability = pr["mergeable_state"];
-        const mergedAt = pr["merged_at"];
-        const draft = pr["draft"];
-        snapshot.state = typeof merged === "boolean" && (state === "closed" || state === "open" && !merged) ? complete(merged ? "merged" : state) : unavailable("invalid-state");
-        snapshot.draft = typeof draft === "boolean" ? complete(draft) : unavailable("invalid-draft");
-        snapshot.headSha = typeof rawSha === "string" && /^[0-9a-f]{40}$/i.test(rawSha) ? complete(rawSha.toLowerCase()) : unavailable("invalid-head");
-        snapshot.mergeability = snapshot.state.coverage === "complete" && snapshot.state.value !== "open" ? complete(null) : mergeability === "unknown" ? { coverage: "unknown", reason: "provider-computing" } : typeof mergeability === "string" && /^(behind|blocked|clean|dirty|draft|has_hooks|unstable)$/.test(mergeability) ? complete(mergeability) : unavailable("invalid-mergeability");
-        const mergeTime = typeof mergedAt === "string" ? Date.parse(mergedAt) : NaN;
-        snapshot.mergedAt = snapshot.state.coverage === "complete" && snapshot.state.value !== "merged" && mergedAt === null ? complete(null) : merged === true && Number.isFinite(mergeTime) ? complete(new Date(mergeTime).toISOString()) : unavailable("invalid-merge-time");
-        snapshot.reviewDecision = unavailable("review-decision-not-read");
-        if (snapshot.headSha.coverage !== "complete" || stopped) return { snapshot };
-        try {
-          const data = await this.api.graphql(
-            host2,
-            REVIEW_DECISION,
-            { owner, repo, number: number4 },
-            { signal: input.signal, scope: `${owner}/${repo}` }
-          );
-          const review = data.repository?.pullRequest;
-          const decision = review?.reviewDecision;
-          snapshot.reviewDecision = typeof review?.headRefOid !== "string" ? unavailable("invalid-review-head") : review.headRefOid.toLowerCase() !== snapshot.headSha.value ? { coverage: "unknown", reason: "head-changed-during-read" } : decision === null || decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "REVIEW_REQUIRED" ? complete(decision) : unavailable("invalid-review-decision");
-        } catch (error40) {
-          snapshot.reviewDecision = unavailable(error40 instanceof GitHubError ? `review-decision-${error40.kind}` : "review-decision-failed");
-          if (error40 instanceof GitHubError && error40.kind === "rate-limit") return { snapshot, rateLimitError: error40 };
-        }
-        return { snapshot };
-      }
-      fail(result, error40, unit) {
-        const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
-        result.units[unit] = { outcome: "failed", error: gh.message };
-        result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        return result;
-      }
-      stateItems(pr, previous) {
-        const head = pr["head"];
-        const base = pr["base"];
-        const merged = pr["merged"] === true;
-        const state = merged ? "merged" : str(pr["state"]);
-        const htmlUrl = str(pr["html_url"]);
-        const sha2 = str(head?.["sha"]);
-        const commitCount = pr["commits"];
-        return [
-          {
-            key: "pr",
-            category: "state",
-            version: str(pr["updated_at"]),
-            projection: {
-              state,
-              draft: pr["draft"] === true,
-              title: text2(pr["title"]).slice(0, 200),
-              baseRef: str(base?.["ref"]),
-              headRef: str(head?.["ref"])
-            },
-            transitionFields: ["state", "draft"],
-            actor: merged ? login(pr["merged_by"]) : void 0,
-            occurredAt: time3(pr["merged_at"] ?? pr["closed_at"] ?? pr["updated_at"]),
-            summary: {
-              what: "pull request",
-              detail: pr["draft"] === true && state === "open" ? "draft" : state,
-              actor: merged ? login(pr["merged_by"]) : "",
-              url: htmlUrl,
-              settled: 1,
-              ...typeof commitCount === "number" && Number.isSafeInteger(commitCount) && commitCount >= 0 ? { commitCount } : {},
-              // Repository of the head branch (a fork for cross-repository pull requests), for own-push matching.
-              headRepo: str(head?.["repo"]?.["full_name"])
-            }
-          },
-          this.readinessItem(pr, state, htmlUrl, previous),
-          {
-            key: "head",
-            category: "commits",
-            version: sha2,
-            projection: { sha: sha2 },
-            summary: { what: "new commit", detail: sha2.slice(0, 7), url: `${htmlUrl}/commits/${sha2}` }
-          }
-        ];
-      }
-      /**
-       * Whether the pull request can be merged, from GitHub's mergeable_state. GitHub computes it
-       * asynchronously and reports "unknown" meanwhile; the previous value is kept then.
-       */
-      readinessItem(pr, state, htmlUrl, previous) {
-        const known = {
-          clean: "ready",
-          dirty: "conflicts",
-          behind: "behind",
-          blocked: "not-ready",
-          unstable: "not-ready",
-          has_hooks: "not-ready",
-          draft: "draft"
-        };
-        const prior = typeof previous?.projection["readiness"] === "string" ? previous.projection["readiness"] : "pending";
-        const readiness = state !== "open" ? "closed" : pr["draft"] === true ? "draft" : known[str(pr["mergeable_state"])] ?? prior;
-        const detail = {
-          ready: "ready to merge",
-          conflicts: "has merge conflicts",
-          behind: "behind its base branch",
-          "not-ready": "not ready to merge yet",
-          draft: "draft",
-          closed: state,
-          pending: "readiness not computed yet"
-        };
-        return {
-          key: "merge",
-          category: "state",
-          projection: { readiness },
-          summary: { what: "merge readiness", detail: detail[readiness] ?? readiness, url: htmlUrl }
-        };
-      }
-      async pages(input, path, etag) {
-        const items2 = [];
-        let next = path;
-        let firstEtag;
-        for (let page = 0; next && page < MAX_PAGES; page++) {
-          const response = await this.api.get(input.locator.host, next, {
-            etag: page === 0 ? etag : void 0,
-            signal: input.signal
-          });
-          if (response.status === 304) return { items: items2, complete: true, unchanged: true };
-          if (page === 0) firstEtag = response.etag;
-          items2.push(...response.body ?? []);
-          next = response.next;
-        }
-        return { items: items2, complete: next === void 0, etag: firstEtag, unchanged: false };
-      }
-      async reviews(input, base, cache) {
-        const read = await this.pages(input, `${base}/pulls/${input.locator.number}/reviews?per_page=100`, cache["reviews"]);
-        if (read.unchanged) return { outcome: "unchanged" };
-        const items2 = read.items.map((review) => {
-          const state = str(review["state"]);
-          return {
-            key: `review:${str(review["id"])}`,
-            category: "reviews",
-            version: str(review["id"]),
-            projection: { state, submittedAt: str(review["submitted_at"]), ...body(review["body"]) },
-            actor: login(review["user"]),
-            occurredAt: time3(review["submitted_at"]),
-            summary: {
-              what: "review",
-              detail: REVIEW_STATES[state] ?? state.toLowerCase(),
-              actor: login(review["user"]),
-              quote: str(review["body"]),
-              url: str(review["html_url"]),
-              settled: 1
-            }
-          };
-        });
-        if (!read.complete) return { outcome: "partial", items: items2 };
-        if (read.etag) cache["reviews"] = read.etag;
-        return { outcome: "full", items: items2 };
-      }
-      async comments(input, path, prefix, unit, extra = "") {
-        const checkpoint2 = input.checkpoints.get(unit);
-        const full = input.final || !checkpoint2?.cursor || !checkpoint2.lastFullAt || input.now - checkpoint2.lastFullAt >= FULL_COMMENTS_EVERY_MS;
-        const sinceMs = !full && checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) - OVERLAP_MS : void 0;
-        const since = sinceMs !== void 0 && Number.isFinite(sinceMs) ? `&since=${new Date(sinceMs).toISOString()}` : "";
-        const read = await this.pages(input, `${path}?per_page=100${extra}${since}`);
-        let cursor2 = checkpoint2?.cursor ?? "";
-        const items2 = read.items.map((comment) => {
-          const updatedAt = str(comment["updated_at"]);
-          if (updatedAt > cursor2) cursor2 = updatedAt;
-          const line2 = comment["line"] ?? comment["original_line"];
-          const filePath = str(comment["path"]);
-          return {
-            key: `${prefix}:${str(comment["id"])}`,
-            category: "comments",
-            version: updatedAt,
-            // The line moves with later commits; it is shown, but a move is not a change of the comment.
-            projection: { ...body(comment["body"]), author: login(comment["user"]), path: filePath },
-            actor: login(comment["user"]),
-            occurredAt: time3(updatedAt),
-            summary: {
-              what: prefix === "comment" ? "comment" : "review comment",
-              actor: login(comment["user"]),
-              path: filePath ? `${filePath}${line2 ? `:${String(line2)}` : ""}` : "",
-              quote: str(comment["body"]),
-              url: str(comment["html_url"])
-            }
-          };
-        });
-        const watermark = cursor2 || new Date(input.now).toISOString();
-        if (!read.complete) return checkpoint2?.cursor ? { outcome: "partial", items: items2 } : { outcome: "partial", items: items2, cursor: new Date(input.now).toISOString() };
-        if (full) return { outcome: "full", items: items2, cursor: watermark };
-        return { outcome: "delta", items: items2, cursor: watermark };
-      }
-      async checks(input, base, sha2, cache) {
-        const key = `checks:${sha2}`;
-        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/check-runs?per_page=100`, {
-          etag: cache[key],
-          signal: input.signal
-        });
-        if (response.status === 304) return "unchanged";
-        for (const k of Object.keys(cache)) if (k.startsWith("checks:") && k !== key) delete cache[k];
-        if (response.etag) cache[key] = response.etag;
-        const latest = /* @__PURE__ */ new Map();
-        for (const run2 of response.body?.check_runs ?? []) {
-          const app = str(run2["app"]?.["id"]) || "app";
-          const id4 = `${app}:${str(run2["name"])}`;
-          const current = latest.get(id4);
-          if (!current || str(run2["started_at"]) >= str(current["started_at"])) latest.set(id4, run2);
-        }
-        return [...latest.entries()].map(([id4, run2]) => {
-          const status = str(run2["status"]);
-          const conclusion = str(run2["conclusion"]);
-          const detail = status === "completed" ? conclusion || "completed" : status;
-          return {
-            key: `check:${sha2}:${id4}`,
-            category: "checks",
-            projection: { id: str(run2["id"]), status, conclusion },
-            occurredAt: time3(run2["completed_at"] ?? run2["started_at"]),
-            summary: {
-              what: `check ${str(run2["name"])}`,
-              detail,
-              url: str(run2["html_url"]),
-              failing: FAILING.has(conclusion) ? 1 : 0,
-              intermediate: status === "completed" ? 0 : 1
-            }
-          };
-        });
-      }
-      async statuses(input, base, sha2, cache) {
-        const key = `statuses:${sha2}`;
-        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/status`, {
-          etag: cache[key],
-          signal: input.signal
-        });
-        if (response.status === 304) return "unchanged";
-        for (const k of Object.keys(cache)) if (k.startsWith("statuses:") && k !== key) delete cache[k];
-        if (response.etag) cache[key] = response.etag;
-        return (response.body?.statuses ?? []).map((status) => {
-          const state = str(status["state"]);
-          return {
-            key: `status:${sha2}:${str(status["context"])}`,
-            category: "checks",
-            projection: { state, description: text2(status["description"]).slice(0, 200) },
-            occurredAt: time3(status["updated_at"]),
-            summary: {
-              what: `status ${str(status["context"])}`,
-              detail: state,
-              url: str(status["target_url"]),
-              failing: FAILING.has(state) ? 1 : 0,
-              intermediate: state === "pending" ? 1 : 0
-            }
-          };
-        });
-      }
-    };
-  }
-});
-
-// src/sources/github/issue.ts
-import { createHash as createHash5 } from "node:crypto";
-function issueGap(observedAt, coverage, reason2) {
-  const snapshot = unavailableSnapshot("issue", 1, observedAt, reason2);
-  for (const field of Object.keys(snapshot)) {
-    if (field === "priority" || field === "dueDate") snapshot[field] = { coverage: "unavailable", reason: "unsupported" };
-    else if (!["kind", "kindVersion", "observedAt"].includes(field)) snapshot[field] = { coverage, reason: reason2 };
-  }
-  return snapshot;
-}
-function pagePath(next, endpoint) {
-  try {
-    const url2 = new URL(next);
-    const issueEndpoint = /^\/repos\/[^/]+\/[^/]+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(endpoint);
-    const repositoryEndpoint = /^(?:\/api\/v3)?\/repositories\/\d+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(url2.pathname);
-    const matchesRepositoryEndpoint = issueEndpoint && repositoryEndpoint && issueEndpoint[1] === repositoryEndpoint[1] && issueEndpoint[2] === repositoryEndpoint[2];
-    if (!url2.pathname.endsWith(endpoint) && !matchesRepositoryEndpoint || !url2.search || url2.username || url2.password) return void 0;
-    return endpoint + url2.search;
-  } catch {
-    return void 0;
-  }
-}
-function parseIssueUrl(input) {
-  let url2;
-  try {
-    url2 = new URL(input.includes("://") ? input : `https://${input}`);
-  } catch {
-    throw new Error(`Not an issue URL: ${input}`);
-  }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/issues\/([1-9]\d*)\/?$/.exec(url2.pathname);
-  if (url2.protocol !== "https:" || !match || url2.username || url2.password || !Number.isSafeInteger(Number(match[3]))) {
-    throw new Error(`Not an issue URL: ${input}`);
-  }
-  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
-}
-function stateItems(value) {
-  const issue2 = object2(value);
-  if (!issue2 || Object.hasOwn(issue2, "pull_request") || !["open", "closed"].includes(string4(issue2["state"])) || typeof issue2["title"] !== "string" || !(issue2["body"] === null || typeof issue2["body"] === "string") || !timestamp(issue2["updated_at"]) || typeof issue2["html_url"] !== "string" || !Array.isArray(issue2["labels"]) || !Array.isArray(issue2["assignees"]) || !(issue2["milestone"] === null || object2(issue2["milestone"]))) return void 0;
-  const labels = issue2["labels"].map((item) => string4(object2(item)?.["name"]));
-  const assignees = issue2["assignees"].map(login2);
-  const milestone = object2(issue2["milestone"]);
-  if (labels.some((v) => !v) || assignees.some((v) => !v) || milestone && (typeof milestone["title"] !== "string" || !id2(milestone["number"])) || !(issue2["state_reason"] === null || typeof issue2["state_reason"] === "string")) return void 0;
-  const reason2 = string4(issue2["state_reason"]);
-  const url2 = string4(issue2["html_url"]);
-  const version2 = string4(issue2["updated_at"]);
-  const occurredAt = timestamp(issue2["updated_at"]);
-  const title = string4(issue2["title"]);
-  const body2 = string4(issue2["body"]);
-  labels.sort();
-  assignees.sort();
-  const common = { category: "state", version: version2, occurredAt };
-  return [{
-    key: "issue",
-    category: "state",
-    version: string4(issue2["updated_at"]),
-    projection: { state: issue2["state"], reason: reason2 },
-    transitionFields: ["state", "reason"],
-    occurredAt,
-    summary: { what: "issue", detail: `${issue2["state"]}${reason2 ? ` (${reason2})` : ""}`, title: title.slice(0, 200), url: url2 }
-  }, {
-    ...common,
-    key: "issue:title",
-    projection: { title: title.slice(0, LIMIT), titleHash: hash(title) },
-    summary: { what: "issue title", detail: title.slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:body",
-    projection: bounded(body2),
-    summary: { what: "issue description", quote: body2.slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:labels",
-    projection: { labels },
-    summary: { what: "issue labels", detail: (labels.join(", ") || "none").slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:assignees",
-    projection: { assignees },
-    summary: { what: "issue assignees", detail: (assignees.map((name3) => `@${name3}`).join(", ") || "none").slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:milestone",
-    projection: { milestone: milestone ? { number: milestone["number"], title: milestone["title"] } : null },
-    summary: { what: "issue milestone", detail: milestone ? string4(milestone["title"]).slice(0, LIMIT) : "none", url: url2 }
-  }];
-}
-function commentItem(value) {
-  const item = object2(value);
-  if (!item || !id2(item["id"]) || typeof item["body"] !== "string" || !timestamp(item["created_at"]) || !timestamp(item["updated_at"]) || typeof item["html_url"] !== "string" || !(item["user"] === null || login2(item["user"]))) return void 0;
-  const actor = item["created_at"] === item["updated_at"] ? login2(item["user"]) : "";
-  return {
-    key: `comment:${id2(item["id"])}`,
-    category: "comments",
-    version: string4(item["updated_at"]),
-    projection: bounded(item["body"]),
-    ...actor ? { actor } : {},
-    occurredAt: timestamp(item["updated_at"]),
-    summary: {
-      what: "comment",
-      quote: item["body"].slice(0, LIMIT),
-      url: string4(item["html_url"]),
-      ...actor ? { actor } : {},
-      ...login2(item["user"]) ? { author: login2(item["user"]) } : {}
-    }
-  };
-}
-function latestOf(items2, base) {
-  let latest = base;
-  for (const item of items2) {
-    const updated = timestamp(item.version);
-    if (updated === void 0 || !item.key.startsWith("comment:")) continue;
-    if (!latest || updated > latest.updated || updated === latest.updated && item.key.slice(8) > latest.id) {
-      latest = { id: item.key.slice("comment:".length), author: typeof item.summary["author"] === "string" ? item.summary["author"] : null, updated };
-    }
-  }
-  return latest;
-}
-function issueEvidence(issue2, latestComment, observedAt) {
-  const complete2 = (value) => ({ coverage: "complete", value });
-  const unsupported = { coverage: "unavailable", reason: "unsupported" };
-  const state = string4(issue2["state"]);
-  const reason2 = string4(issue2["state_reason"]);
-  return {
-    kind: "issue",
-    kindVersion: 1,
-    observedAt,
-    state: complete2(state),
-    resolution: complete2(state === "open" ? null : RESOLUTIONS[reason2] ?? "other"),
-    statusName: complete2(state),
-    title: complete2(string4(issue2["title"]).slice(0, LIMIT)),
-    assignees: complete2(issue2["assignees"].map(login2).sort()),
-    labels: complete2(issue2["labels"].map((label) => string4(object2(label)?.["name"])).sort()),
-    priority: unsupported,
-    dueDate: unsupported,
-    updated: complete2(timestamp(issue2["updated_at"])),
-    latestComment
-  };
-}
-function activityItem(value, fallbackUrl) {
-  const event = object2(value);
-  if (!event) return { partial: true };
-  const kind = string4(event["event"]);
-  if (kind === "commented") return { partial: false };
-  if (!kind || !timestamp(event["created_at"])) return { partial: true };
-  const actor = login2(event["actor"]);
-  const source = object2(object2(event["source"])?.["issue"]);
-  const sourceUrl = string4(source?.["html_url"]);
-  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(event["created_at"])]))}` : string4(event["node_id"]) ? `graphql:${string4(event["node_id"])}` : id2(event["id"]);
-  if (!eventId) return { partial: true };
-  const label = string4(object2(event["label"])?.["name"]);
-  const assignee = login2(event["assignee"]);
-  const milestone = string4(object2(event["milestone"])?.["title"]);
-  const rename = object2(event["rename"]);
-  const projection = {
-    event: kind,
-    label,
-    assignee,
-    milestone,
-    from: string4(rename?.["from"]),
-    to: string4(rename?.["to"]),
-    sourceUrl: string4(source?.["html_url"]),
-    sourceTitle: string4(source?.["title"]).slice(0, 200)
-  };
-  if (!KNOWN_EVENTS.has(kind)) {
-    const raw = stableStringify(event);
-    projection["unknown"] = raw.slice(0, LIMIT);
-    projection["unknownHash"] = hash(raw);
-  }
-  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
-  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (!rename || typeof rename["from"] !== "string" || typeof rename["to"] !== "string") || kind === "cross-referenced" && (!source || !string4(source["html_url"]));
-  return { partial: missingDetail, item: {
-    key: `activity:${eventId}`,
-    category: "activity",
-    version: string4(event["created_at"]),
-    projection,
-    ...actor ? { actor } : {},
-    occurredAt: timestamp(event["created_at"]),
-    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(source?.["html_url"]) || fallbackUrl, ...actor ? { actor } : {} }
-  } };
-}
-function graphActivity(value, fallbackUrl) {
-  const node = object2(value);
-  if (!node) return { partial: true };
-  const type = string4(node["__typename"]);
-  if (type === "IssueComment") return { partial: false };
-  const kind = TIMELINE_TYPES[type];
-  if (!type || !string4(node["id"])) return { partial: true };
-  if (!kind) {
-    const generic = type.replace(/Event$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-    return { partial: false, item: {
-      key: `activity:graphql:${string4(node["id"])}`,
-      category: "activity",
-      projection: { event: generic },
-      summary: { what: "issue activity", detail: generic, url: fallbackUrl }
-    } };
-  }
-  if (!timestamp(node["createdAt"])) return { partial: true };
-  const actor = login2(node["actor"]);
-  const label = string4(object2(node["label"])?.["name"]);
-  const assignee = login2(node["assignee"]);
-  const milestone = string4(node["milestoneTitle"]);
-  const source = object2(node["source"]);
-  const sourceUrl = string4(source?.["url"]);
-  const projection = {
-    event: kind,
-    label,
-    assignee,
-    milestone,
-    from: string4(node["previousTitle"]),
-    to: string4(node["currentTitle"]),
-    sourceUrl,
-    sourceTitle: string4(source?.["title"]).slice(0, 200)
-  };
-  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (typeof node["previousTitle"] !== "string" || typeof node["currentTitle"] !== "string") || kind === "cross-referenced" && !sourceUrl;
-  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
-  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(node["createdAt"])]))}` : `graphql:${string4(node["id"])}`;
-  return { partial: missingDetail, item: {
-    key: `activity:${eventId}`,
-    category: "activity",
-    version: string4(node["createdAt"]),
-    projection,
-    ...actor ? { actor } : {},
-    occurredAt: timestamp(node["createdAt"]),
-    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(node["url"]) || sourceUrl || fallbackUrl, ...actor ? { actor } : {} }
-  } };
-}
-var LIMIT, MAX_PAGES2, OVERLAP_MS2, FULL_RECONCILE_MS, TIMELINE_TYPES, TIMELINE_QUERY, UNITS2, ISSUE_ICONS, object2, string4, timestamp, hash, bounded, login2, id2, RESOLUTIONS, KNOWN_EVENTS, GitHubIssueSource;
-var init_issue = __esm({
-  "src/sources/github/issue.ts"() {
-    "use strict";
-    init_diff();
-    init_api();
-    init_evidenceKinds();
-    LIMIT = 2e3;
-    MAX_PAGES2 = 10;
-    OVERLAP_MS2 = 6e4;
-    FULL_RECONCILE_MS = 24 * 60 * 6e4;
-    TIMELINE_TYPES = {
-      AssignedEvent: "assigned",
-      UnassignedEvent: "unassigned",
-      LabeledEvent: "labeled",
-      UnlabeledEvent: "unlabeled",
-      MilestonedEvent: "milestoned",
-      DemilestonedEvent: "demilestoned",
-      ClosedEvent: "closed",
-      ReopenedEvent: "reopened",
-      RenamedTitleEvent: "renamed",
-      CrossReferencedEvent: "cross-referenced",
-      ReferencedEvent: "referenced",
-      MentionedEvent: "mentioned",
-      SubscribedEvent: "subscribed",
-      UnsubscribedEvent: "unsubscribed",
-      LockedEvent: "locked",
-      UnlockedEvent: "unlocked",
-      PinnedEvent: "pinned",
-      UnpinnedEvent: "unpinned",
-      TransferredEvent: "transferred",
-      ConnectedEvent: "connected",
-      DisconnectedEvent: "disconnected",
-      MarkedAsDuplicateEvent: "marked_as_duplicate",
-      UnmarkedAsDuplicateEvent: "unmarked_as_duplicate"
-    };
-    TIMELINE_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $since: DateTime!, $after: String) {
-  repository(owner: $owner, name: $repo) { issue(number: $number) {
-    timelineItems(first: 100, since: $since, after: $after) {
-      nodes {
-        __typename
-        ... on Node { id }
-        ... on UniformResourceLocatable { url }
-        ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
-        ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
-        ... on LabeledEvent { createdAt actor { login } label { name } }
-        ... on UnlabeledEvent { createdAt actor { login } label { name } }
-        ... on MilestonedEvent { createdAt actor { login } milestoneTitle }
-        ... on DemilestonedEvent { createdAt actor { login } milestoneTitle }
-        ... on ClosedEvent { createdAt actor { login } }
-        ... on ReopenedEvent { createdAt actor { login } }
-        ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
-        ... on CrossReferencedEvent { createdAt actor { login } source { ... on Issue { title url } ... on PullRequest { title url } } }
-        ... on ReferencedEvent { createdAt actor { login } }
-        ... on MentionedEvent { createdAt actor { login } }
-        ... on SubscribedEvent { createdAt actor { login } }
-        ... on UnsubscribedEvent { createdAt actor { login } }
-        ... on LockedEvent { createdAt actor { login } }
-        ... on UnlockedEvent { createdAt actor { login } }
-        ... on PinnedEvent { createdAt actor { login } }
-        ... on UnpinnedEvent { createdAt actor { login } }
-        ... on TransferredEvent { createdAt actor { login } }
-        ... on ConnectedEvent { createdAt actor { login } }
-        ... on DisconnectedEvent { createdAt actor { login } }
-        ... on MarkedAsDuplicateEvent { createdAt actor { login } }
-        ... on UnmarkedAsDuplicateEvent { createdAt actor { login } }
-      }
-      pageInfo { endCursor hasNextPage }
-    }
-  } }
-}`;
-    UNITS2 = [
-      { name: "state", category: "state", model: "snapshot" },
-      { name: "comments", category: "comments", model: "snapshot" },
-      { name: "activity", category: "activity", model: "snapshot" }
-    ];
-    ISSUE_ICONS = {
-      open: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-        { shape: "line", attrs: { x1: 8, y1: 4.5, x2: 8, y2: 8.5 } },
-        { shape: "line", attrs: { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 } }
-      ],
-      closed: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } }
-      ],
-      completed: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-        { shape: "path", attrs: { d: "M5 8l2 2 4-4" } }
-      ],
-      notPlanned: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-        { shape: "line", attrs: { x1: 4, y1: 12, x2: 12, y2: 4 } }
-      ]
-    };
-    object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
-    string4 = (value) => typeof value === "string" ? value : "";
-    timestamp = (value) => {
-      const parsed = Date.parse(string4(value));
-      return Number.isFinite(parsed) ? parsed : void 0;
-    };
-    hash = (value) => createHash5("sha256").update(value).digest("hex");
-    bounded = (value) => ({ body: value.slice(0, LIMIT), bodyHash: hash(value) });
-    login2 = (value) => string4(object2(value)?.["login"]);
-    id2 = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : "";
-    RESOLUTIONS = { completed: "completed", not_planned: "not_planned", duplicate: "duplicate" };
-    KNOWN_EVENTS = /* @__PURE__ */ new Set([
-      "assigned",
-      "unassigned",
-      "labeled",
-      "unlabeled",
-      "milestoned",
-      "demilestoned",
-      "closed",
-      "reopened",
-      "renamed",
-      "cross-referenced",
-      "referenced",
-      "mentioned",
-      "subscribed",
-      "unsubscribed",
-      "locked",
-      "unlocked",
-      "pinned",
-      "unpinned",
-      "transferred",
-      "connected",
-      "disconnected",
-      "marked_as_duplicate",
-      "unmarked_as_duplicate"
-    ]);
-    GitHubIssueSource = class {
-      constructor(api = new GitHubApi()) {
-        this.api = api;
-      }
-      type = "github.issue";
-      categories = ["state", "comments", "activity"];
-      units = UNITS2;
-      defaults = { cadenceS: 120, minCadenceS: 30, until: ["closed"] };
-      evidenceKind = { kind: "issue", kindVersion: 1 };
-      hosts = ["https://github.com"];
-      icon = ISSUE_ICONS.open;
-      hintsOff = /* @__PURE__ */ new Map();
-      canonicalize(input) {
-        const locator = parseIssueUrl(typeof input === "string" ? input : string4(object2(input)?.["url"]));
-        return {
-          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
-          locator,
-          url: `https://${locator.host}/${locator.owner}/${locator.repo}/issues/${locator.number}`
-        };
-      }
-      async resolveAccount(locator) {
-        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
-      }
-      status(items2) {
-        const issue2 = items2.get("issue")?.projection;
-        if (!issue2 || issue2["state"] !== "open" && issue2["state"] !== "closed") return void 0;
-        const closed = issue2["state"] === "closed";
-        const reason2 = string4(issue2["reason"]);
-        const presentation = !closed ? { label: "Open", tone: "active", icon: ISSUE_ICONS.open } : reason2 === "completed" ? { label: "Done", tone: "done", icon: ISSUE_ICONS.completed } : reason2 === "not_planned" ? { label: "Not planned", tone: "closed", icon: ISSUE_ICONS.notPlanned } : { label: "Closed", tone: "closed", icon: ISSUE_ICONS.closed };
-        return {
-          state: closed ? "closed" : "open",
-          ...!closed ? { summary: "open" } : reason2 !== "completed" && reason2 !== "not_planned" && reason2 ? { summary: `closed (${reason2})` } : {},
-          turn: closed ? "none" : "others",
-          ...presentation
-        };
-      }
-      urgency(category2, summary2, kind) {
-        if (kind === "removed") return "passive";
-        if (category2 === "state" && kind === "transition") return "immediate";
-        if (category2 === "activity") {
-          const detail = string4(summary2["detail"]);
-          if (detail === "mentioned") return "immediate";
-          if (detail.startsWith("cross-referenced")) return "batched";
-          return "passive";
-        }
-        return "batched";
-      }
-      async read(input) {
-        const { locator } = input;
-        const base = `/repos/${locator.owner}/${locator.repo}/issues/${locator.number}`;
-        const scope = `${locator.owner}/${locator.repo}`;
-        const signal = AbortSignal.any([input.signal, AbortSignal.timeout(3e4)]);
-        const result = { units: {}, cache: { ...input.cache }, nextDueS: {} };
-        const recordError = (unit, error40) => {
-          const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", error40 instanceof Error ? error40.message : String(error40));
-          result.units[unit] = { outcome: "failed", error: gh.message };
-          result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
-        };
-        let updated = false;
-        let initializing = false;
-        let terminal;
-        let issueJson;
-        try {
-          const response = await this.api.get(locator.host, base, { etag: input.snapshotRequired ? void 0 : input.cache["state"], signal, scope });
-          if (response.status === 304) result.units["state"] = { outcome: "unchanged" };
-          else {
-            const value = object2(response.body);
-            if (value && Object.hasOwn(value, "pull_request")) throw new GitHubError("not-found", "The URL identifies a pull request, not an issue");
-            const items2 = stateItems(value);
-            if (!items2) {
-              result.units["state"] = { outcome: "partial", items: [] };
-              if (input.structured) result.evidence = issueGap(input.now, "unknown", "unexpected-response");
-            } else {
-              const item = items2[0];
-              issueJson = value;
-              result.units["state"] = { outcome: "full", items: items2 };
-              updated = input.cache["state.updatedAt"] !== item.version;
-              if (response.etag) result.cache["state"] = response.etag;
-              else delete result.cache["state"];
-              result.cache["state.updatedAt"] = item.version;
-              if (item.projection["state"] === "closed") terminal = "closed";
-            }
-          }
-          if (response.status === 304 && input.items.get("issue")?.projection["state"] === "closed") terminal = "closed";
-        } catch (error40) {
-          recordError("state", error40);
-          if (input.structured) result.evidence = issueGap(input.now, "unavailable", "state-read-failed");
-          return result;
-        }
-        result.nextDueS["state"] = input.cadenceS;
-        for (const unit of ["comments", "activity"]) {
-          const forEvidence = !!input.structured && unit === "comments" && issueJson !== void 0;
-          if (!(input.categories.includes(unit) || forEvidence) || !(updated || input.final || input.dueUnits.includes(unit) || forEvidence)) continue;
-          try {
-            const mode = `issue.${unit}.from-start`;
-            const checkpoint2 = input.checkpoints.get(unit);
-            const oversized = input.cache[`issue.${unit}.oversized`];
-            const reconcile = !oversized && !input.cache[`issue.${unit}.scan.next`] && (checkpoint2?.lastFullAt !== void 0 && input.now - checkpoint2.lastFullAt >= FULL_RECONCILE_MS || forEvidence && !!input.snapshotRequired && input.cache["evidence.latestComment"] === void 0);
-            if (input.cache[mode] && !reconcile) {
-              result.units[unit] = await this.recent(input, base, unit, signal, result.cache);
-            } else {
-              const listed = await this.list(input, `${base}/${unit === "activity" ? "timeline" : "comments"}?per_page=100`, unit, signal);
-              if (listed.overflow) {
-                result.cache[mode] = "1";
-                result.cache[`issue.${unit}.oversized`] = "1";
-                initializing = true;
-                const startAt = input.startedAt ?? input.now;
-                const start = checkpoint2?.cursor ?? new Date(checkpoint2?.lastFullAt ? checkpoint2.lastFullAt - OVERLAP_MS2 : Math.floor(startAt / 1e3) * 1e3 - 1).toISOString();
-                result.units[unit] = { outcome: "delta", items: [], cursor: start };
-              } else if (listed.result.outcome === "full") {
-                result.cache[mode] = "1";
-                const start = new Date(Math.max(checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) : 0, input.now - OVERLAP_MS2)).toISOString();
-                result.units[unit] = { ...listed.result, cursor: start };
-              } else result.units[unit] = listed.result;
-            }
-          } catch (error40) {
-            recordError(unit, error40);
-            if (result.error?.kind === "auth" || result.error?.kind === "rate-limit") break;
-          }
-          result.nextDueS[unit] = input.cadenceS;
-        }
-        const complete2 = (unit) => {
-          const outcome = result.units[unit]?.outcome;
-          return outcome === "full" || outcome === "unchanged" || outcome === "delta";
-        };
-        if (terminal && (!input.final || !initializing && complete2("state") && UNITS2.every((unit) => unit.name === "state" || !input.categories.includes(unit.category) || complete2(unit.name)))) {
-          result.terminal = terminal;
-        }
-        if (input.structured && issueJson) result.evidence = issueEvidence(issueJson, this.latestComment(result), input.now);
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        return result;
-      }
-      /**
-       * The latest comment, verified by this read: a full comment read, or a delta read on top of a
-       * previously verified value (GitHub's `since` covers new and edited comments). Anything else is
-       * unknown rather than an old value.
-       */
-      latestComment(result) {
-        const comments = result.units["comments"];
-        const key = "evidence.latestComment";
-        const cached2 = result.cache[key];
-        let latest;
-        if (comments?.outcome === "full") latest = latestOf(comments.items, null);
-        else if (comments?.outcome === "delta" && cached2 !== void 0) latest = latestOf(comments.items, JSON.parse(cached2));
-        else {
-          delete result.cache[key];
-          return { coverage: "unknown", reason: comments?.outcome === "failed" ? "comments-read-failed" : comments ? "comments-incomplete" : "comments-not-read" };
-        }
-        result.cache[key] = JSON.stringify(latest);
-        return { coverage: "complete", value: latest };
-      }
-      async list(input, path, unit, signal) {
-        let next = path;
-        const items2 = [];
-        let partial2 = false;
-        const seen = /* @__PURE__ */ new Set();
-        const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
-        const scope = `${input.locator.owner}/${input.locator.repo}`;
-        const endpoint = path.split("?")[0];
-        let pages = 0;
-        for (; next && pages < MAX_PAGES2; pages++) {
-          if (seen.has(next)) {
-            partial2 = true;
-            break;
-          }
-          seen.add(next);
-          const response = await this.api.get(input.locator.host, next, { signal, scope });
-          if (response.status !== 200 || !Array.isArray(response.body)) {
-            partial2 = true;
-            break;
-          }
-          for (const value of response.body) {
-            const comment = unit === "comments" ? commentItem(value) : void 0;
-            const parsed = unit === "comments" ? { item: comment, partial: !comment } : activityItem(value, fallbackUrl);
-            if (parsed.partial) partial2 = true;
-            if (parsed.item) {
-              if (input.items.has(parsed.item.key)) {
-                delete parsed.item.actor;
-                delete parsed.item.summary["actor"];
-              }
-              if (items2.some((item) => item.key === parsed.item.key)) partial2 = true;
-              else items2.push(parsed.item);
-            }
-          }
-          next = response.next ? pagePath(response.next, endpoint) : void 0;
-          if (response.next && !next) partial2 = true;
-        }
-        const overflow = !!next && pages === MAX_PAGES2;
-        const resume = overflow && !partial2 ? next : void 0;
-        if (next) partial2 = true;
-        return { result: { outcome: partial2 ? "partial" : "full", items: items2 }, overflow, ...resume ? { resume } : {} };
-      }
-      async recent(input, base, unit, signal, cache) {
-        const since = input.checkpoints.get(unit)?.cursor;
-        if (!since || !timestamp(since)) throw new GitHubError("server", `Missing ${unit} starting point`);
-        const prefix = `issue.${unit}.scan`;
-        const resume = input.cache[`${prefix}.since`] === since ? input.cache[`${prefix}.next`] : void 0;
-        const through = resume ? input.cache[`${prefix}.through`] : new Date(Math.max(Date.parse(since), input.now - OVERLAP_MS2)).toISOString();
-        if (!through || !timestamp(through)) throw new GitHubError("server", `Invalid ${unit} scan watermark`);
-        const scope = `${input.locator.owner}/${input.locator.repo}`;
-        const items2 = [];
-        let partial2 = false;
-        let nextPage;
-        if (unit === "comments") {
-          const path = resume ?? `${base}/comments?per_page=100&since=${encodeURIComponent(since)}`;
-          const listed = await this.list(input, path, unit, signal);
-          if ("items" in listed.result) items2.push(...listed.result.items);
-          partial2 = listed.result.outcome !== "full";
-          nextPage = listed.resume;
-        } else {
-          let after = resume ?? null;
-          const seen = /* @__PURE__ */ new Set();
-          const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
-          let more = true;
-          for (let page = 0; more && page < MAX_PAGES2; page++) {
-            const data = await this.api.graphql(input.locator.host, TIMELINE_QUERY, {
-              owner: input.locator.owner,
-              repo: input.locator.repo,
-              number: input.locator.number,
-              since,
-              after
-            }, { signal, scope });
-            const connection = object2(object2(object2(data["repository"])?.["issue"])?.["timelineItems"]);
-            const pageInfo = object2(connection?.["pageInfo"]);
-            if (!Array.isArray(connection?.["nodes"]) || typeof pageInfo?.["hasNextPage"] !== "boolean") {
-              throw new GitHubError("server", "GitHub returned an invalid issue timeline");
-            }
-            for (const node of connection["nodes"]) {
-              const parsed = graphActivity(node, fallbackUrl);
-              if (parsed.partial) partial2 = true;
-              if (parsed.item) {
-                if (seen.has(parsed.item.key)) partial2 = true;
-                else {
-                  seen.add(parsed.item.key);
-                  if (input.items.has(parsed.item.key)) {
-                    delete parsed.item.actor;
-                    delete parsed.item.summary["actor"];
-                  }
-                  items2.push(parsed.item);
-                }
-              }
-            }
-            more = pageInfo["hasNextPage"];
-            if (more) {
-              const cursor2 = string4(pageInfo["endCursor"]);
-              if (!cursor2 || cursor2 === after) throw new GitHubError("server", "GitHub returned an invalid timeline cursor");
-              after = cursor2;
-            }
-          }
-          if (more) {
-            if (!partial2 && after) nextPage = after;
-            partial2 = true;
-          }
-        }
-        if (nextPage) {
-          cache[`${prefix}.since`] = since;
-          cache[`${prefix}.through`] = through;
-          cache[`${prefix}.next`] = nextPage;
-        } else if (!partial2) {
-          delete cache[`${prefix}.since`];
-          delete cache[`${prefix}.through`];
-          delete cache[`${prefix}.next`];
-        }
-        if (partial2) return { outcome: "partial", items: items2 };
-        return { outcome: "delta", items: items2, cursor: through };
-      }
-      async hints(groups, signal, now) {
-        signal = AbortSignal.any([signal, AbortSignal.timeout(3e4)]);
-        const byAccount = /* @__PURE__ */ new Map();
-        for (const group of groups) {
-          const key = `${group.locator.host}|${group.account}`;
-          byAccount.set(key, [...byAccount.get(key) ?? [], group]);
-        }
-        const due = /* @__PURE__ */ new Set();
-        let wait = 60;
-        for (const [key, members] of byAccount) {
-          if ((this.hintsOff.get(key) ?? 0) > now) continue;
-          const first = members[0].locator;
-          const since = new Date(Math.max(now - 36e5, Math.min(...members.map((m) => m.lastReadAt || now - 36e5)) - 6e4)).toISOString();
-          let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
-          const seen = /* @__PURE__ */ new Set();
-          try {
-            for (let page = 0; next && page < 5; page++) {
-              if (seen.has(next)) break;
-              seen.add(next);
-              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
-              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
-              if (!Array.isArray(response.body)) break;
-              for (const value of response.body) {
-                const thread = object2(value);
-                const subject = object2(thread?.["subject"]);
-                if (subject?.["type"] !== "Issue") continue;
-                const match = /\/repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)$/.exec(string4(subject["url"]));
-                const at = timestamp(thread?.["updated_at"]);
-                if (!match || at === void 0) continue;
-                const issueKey = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
-                for (const member of members) if (member.key.toLowerCase() === issueKey && at > member.lastReadAt) due.add(member.key);
-              }
-              next = response.next ? pagePath(response.next, "/notifications") : void 0;
-            }
-          } catch (error40) {
-            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) this.hintsOff.set(key, now + 36e5);
-            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(key, now + (error40.retryAfterS ?? 600) * 1e3);
-            else throw error40;
-          }
-        }
-        return { due: [...due], nextAt: now + wait * 1e3 };
-      }
-    };
   }
 });
 
@@ -19015,6 +17654,1541 @@ var init_zod = __esm({
   }
 });
 
+// src/plugin/sync.ts
+import { execFile as execFile2 } from "node:child_process";
+import { createHash as createHash4 } from "node:crypto";
+import { mkdtempSync as mkdtempSync2, readFileSync as readFileSync7, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { tmpdir as tmpdir2 } from "node:os";
+import { join as join8 } from "node:path";
+function readPluginList(path) {
+  let text3;
+  try {
+    text3 = readFileSync7(path, "utf8");
+  } catch (error40) {
+    throw new Error(`Cannot read plugin list ${path}: ${String(error40)}`);
+  }
+  try {
+    return listSchema.parse(JSON.parse(text3)).plugins.map((plugin) => ({ repo: plugin.repo, ...plugin.ref ? { ref: plugin.ref } : {} }));
+  } catch (error40) {
+    throw new Error(`Invalid plugin list ${path}: ${String(error40)}`);
+  }
+}
+function systemExtract(archive, into) {
+  return new Promise((resolve2, reject) => {
+    execFile2("tar", ["-xzf", archive, "-C", into], { timeout: 6e4 }, (error40) => error40 ? reject(error40) : resolve2());
+  });
+}
+async function request(fetchImpl, url2, token, accept) {
+  const response = await fetchImpl(url2, { headers: { authorization: `Bearer ${token}`, accept, "user-agent": "session-source-watcher" }, redirect: "follow" });
+  if (!response.ok) throw new Error(`${url2}: HTTP ${response.status}`);
+  return response;
+}
+async function publishedRelease(repo, options, ref = RELEASE_BRANCH) {
+  const [host2, owner, name3] = repo.split("/");
+  const token = await (options.token ?? ghCliToken)(host2, `${owner}/${name3}`);
+  const base = apiBaseFor(host2);
+  const response = await request(
+    options.fetch ?? fetch,
+    `${base}/repos/${owner}/${name3}/contents/${RELEASE_FILE}?ref=${encodeURIComponent(ref)}`,
+    token,
+    "application/vnd.github.raw"
+  );
+  return releaseSchema.parse(JSON.parse(await response.text()));
+}
+async function download(repo, release, options) {
+  const [host2, owner, name3] = repo.split("/");
+  const fetchImpl = options.fetch ?? fetch;
+  const token = await (options.token ?? ghCliToken)(host2, `${owner}/${name3}`);
+  const base = apiBaseFor(host2);
+  const meta = await (await request(fetchImpl, `${base}/repos/${owner}/${name3}/releases/tags/${encodeURIComponent(release.tag)}`, token, "application/vnd.github+json")).json();
+  const asset = meta.assets?.find((candidate) => candidate.name === release.asset);
+  if (!asset) throw new Error(`Release ${release.tag} of ${repo} has no asset ${release.asset}`);
+  const bytes = Buffer.from(await (await request(fetchImpl, asset.url, token, "application/octet-stream")).arrayBuffer());
+  const digest = createHash4("sha256").update(bytes).digest("hex");
+  if (digest !== release.sha256) throw new Error(`${release.asset} from ${repo} has SHA-256 ${digest}, expected ${release.sha256}`);
+  return bytes;
+}
+async function syncPlugins(paths, plugins, options) {
+  const outcomes = [];
+  for (const listed of plugins) {
+    const { repo, ref } = typeof listed === "string" ? { repo: listed, ref: void 0 } : listed;
+    let release;
+    try {
+      release = await publishedRelease(repo, options, ref);
+      const installed = readInstalled(paths)[release.name];
+      if (installed && !olderRelease(installed.version, release.version)) {
+        outcomes.push({ repo, result: "current", name: release.name, version: installed.version });
+        continue;
+      }
+      const bytes = await download(repo, release, options);
+      const work = mkdtempSync2(join8(tmpdir2(), "ssw-plugin-"));
+      try {
+        const archive = join8(work, release.asset);
+        writeFileSync4(archive, bytes, { mode: 384 });
+        await (options.extract ?? systemExtract)(archive, work);
+        const { plugin, previous } = installPlugin(paths, join8(work, release.root), options.builtIn);
+        if (plugin.name !== release.name || plugin.version !== release.version) {
+          throw new Error(`${release.asset} contains ${plugin.name} ${plugin.version}, but ${repo} published ${release.name} ${release.version}`);
+        }
+        outcomes.push({ repo, result: previous ? "upgraded" : "installed", name: plugin.name, version: plugin.version, ...previous ? { previous: previous.version } : {} });
+      } finally {
+        rmSync4(work, { recursive: true, force: true });
+      }
+    } catch (error40) {
+      outcomes.push({ repo, result: "failed", ...release ? { name: release.name, version: release.version } : {}, error: error40 instanceof Error ? error40.message : String(error40) });
+    }
+  }
+  return outcomes;
+}
+function describeOutcome(outcome) {
+  switch (outcome.result) {
+    case "installed":
+      return `Installed ${outcome.name} ${outcome.version} from ${outcome.repo}.`;
+    case "upgraded":
+      return `Upgraded ${outcome.name} ${outcome.previous} -> ${outcome.version} from ${outcome.repo}.`;
+    case "current":
+      return `${outcome.name} ${outcome.version} is current (${outcome.repo}).`;
+    case "failed":
+      return `Could not sync ${outcome.repo}: ${outcome.error}`;
+  }
+}
+var RELEASE_FILE, RELEASE_BRANCH, repoRef, listSchema, releaseSchema;
+var init_sync = __esm({
+  "src/plugin/sync.ts"() {
+    "use strict";
+    init_zod();
+    init_version();
+    init_api();
+    init_install();
+    RELEASE_FILE = "ssw-release.json";
+    RELEASE_BRANCH = "release";
+    repoRef = external_exports2.string().regex(/^[a-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "repo must be host/owner/name");
+    listSchema = external_exports2.object({
+      plugins: external_exports2.array(external_exports2.object({
+        repo: repoRef,
+        /** Branch that carries the release file; defaults to RELEASE_BRANCH. */
+        ref: external_exports2.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/).optional()
+      }).strict()).max(50)
+    }).strict();
+    releaseSchema = external_exports2.object({
+      name: external_exports2.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
+      version: external_exports2.string().regex(/^\d+\.\d+\.\d+$/),
+      tag: external_exports2.string().min(1).max(100),
+      asset: external_exports2.string().regex(/^[A-Za-z0-9_.-]+\.(?:tgz|tar\.gz)$/),
+      /** Directory in the archive that holds the plugin; "package" for npm pack archives. */
+      root: external_exports2.string().regex(/^[A-Za-z0-9_.-]+$/).refine((value) => value !== "." && value !== "..").default("package"),
+      sha256: external_exports2.string().regex(/^[0-9a-f]{64}$/)
+    }).strict();
+  }
+});
+
+// src/daemon/settings.ts
+import { readFileSync as readFileSync8 } from "node:fs";
+import { join as join9 } from "node:path";
+function readSettings(stateDir) {
+  const path = join9(stateDir, "settings.json");
+  let text3;
+  try {
+    text3 = readFileSync8(path, "utf8");
+  } catch (error40) {
+    if (error40.code === "ENOENT") return settingsSchema.parse({});
+    throw new Error(`Cannot read watcher settings ${path}: ${String(error40)}`);
+  }
+  try {
+    return settingsSchema.parse(JSON.parse(text3));
+  } catch (error40) {
+    throw new Error(`Invalid watcher settings ${path}: ${String(error40)}`);
+  }
+}
+var settingsSchema;
+var init_settings = __esm({
+  "src/daemon/settings.ts"() {
+    "use strict";
+    init_zod();
+    settingsSchema = external_exports2.object({
+      batchSeconds: external_exports2.number().int().min(5).max(30).default(30),
+      githubIssuePollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
+      githubPullRequestPollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
+      githubWorkflowRunPollSeconds: external_exports2.number().int().min(30).max(86400).default(60),
+      activePollSeconds: external_exports2.number().int().min(30).max(86400).default(30),
+      activeWindowSeconds: external_exports2.number().int().min(30).max(86400).default(600),
+      /** Absolute path of a plugin list; the daemon keeps each listed plugin at its published release. */
+      pluginList: external_exports2.string().regex(/^\//, "pluginList must be an absolute path").optional(),
+      pluginSyncHours: external_exports2.number().int().min(1).max(168).default(6)
+    }).strict();
+  }
+});
+
+// src/daemon/registry.ts
+function isSlackUrl(input) {
+  const url2 = URL.parse(input.includes("://") ? input : `https://${input}`);
+  return url2 !== null && (url2.protocol === "https:" || url2.protocol === "http:") && (url2.hostname === "slack.com" || url2.hostname.endsWith(".slack.com"));
+}
+function accountRef(adapter, resolved) {
+  return typeof resolved === "string" ? { account: resolved, budgetKey: `${adapter.type}:${resolved}` } : resolved;
+}
+function readDeadlineMs(adapter) {
+  return (adapter.readDeadlineS ?? DEFAULT_READ_DEADLINE_S) * 1e3;
+}
+function withDeadline(promise2, ms, controller, what) {
+  return new Promise((resolve2, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${what} timed out after ${Math.round(ms / 1e3)} s`));
+    }, ms);
+    timer.unref?.();
+    promise2.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve2(value);
+      },
+      (error40) => {
+        clearTimeout(timer);
+        reject(error40 instanceof Error ? error40 : new Error(String(error40)));
+      }
+    );
+  });
+}
+var DEFAULT_READ_DEADLINE_S, RESOLVE_DEADLINE_MS, SourceRegistry;
+var init_registry = __esm({
+  "src/daemon/registry.ts"() {
+    "use strict";
+    DEFAULT_READ_DEADLINE_S = 30;
+    RESOLVE_DEADLINE_MS = 3e4;
+    SourceRegistry = class {
+      adapters = /* @__PURE__ */ new Map();
+      register(adapter) {
+        this.adapters.set(adapter.type, adapter);
+      }
+      unregister(type) {
+        this.adapters.delete(type);
+      }
+      all() {
+        return [...this.adapters.values()];
+      }
+      builtIn() {
+        return this.all().filter((adapter) => !adapter.plugin);
+      }
+      has(type) {
+        return this.adapters.has(type);
+      }
+      get(type) {
+        const adapter = this.adapters.get(type);
+        if (!adapter) throw new Error(`Unknown source type ${type}`);
+        return adapter;
+      }
+      /**
+       * Find the adapter for a URL, or the named type. Untyped Slack URLs go only to matching
+       * plugins; other URLs try built-in sources first. A plugin is asked only on a pattern match
+       * or explicit selection because canonicalization may read the provider.
+       */
+      async resolve(input, type, signal) {
+        const slack = !type && isSlackUrl(input);
+        const all = this.all();
+        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
+        let failure;
+        for (const adapter of candidates) {
+          try {
+            return { adapter, ...await adapter.canonicalize(input, signal) };
+          } catch (error40) {
+            const message = error40 instanceof Error ? error40.message : String(error40);
+            if (adapter.plugin) throw new Error(message);
+            failure ??= message;
+          }
+        }
+        if (slack) {
+          throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
+        }
+        throw new Error(failure ?? `Unsupported source: ${input}`);
+      }
+    };
+  }
+});
+
+// src/core/evidence.ts
+function unavailablePullRequestEvidence(observedAt) {
+  const gap = { coverage: "unavailable", reason: "state-read-failed" };
+  return { type: "github.pull_request", observedAt, state: gap, draft: gap, headSha: gap, reviewDecision: gap, mergeability: gap, mergedAt: gap };
+}
+var PR_EVIDENCE_UNITS;
+var init_evidence = __esm({
+  "src/core/evidence.ts"() {
+    "use strict";
+    PR_EVIDENCE_UNITS = ["state", "draft", "headSha", "reviewDecision", "mergeability", "mergedAt"];
+  }
+});
+
+// src/sources/github/pullRequest.ts
+import { createHash as createHash5 } from "node:crypto";
+function complete(value) {
+  return { coverage: "complete", value };
+}
+function unavailable(reason2) {
+  return { coverage: "unavailable", reason: reason2 };
+}
+function str(value) {
+  return typeof value === "string" ? value : value === null || value === void 0 ? "" : String(value);
+}
+function time3(value) {
+  const ms = Date.parse(str(value));
+  return Number.isFinite(ms) ? ms : void 0;
+}
+function login(value) {
+  return str(value?.["login"]);
+}
+function body(value) {
+  const full = str(value);
+  return { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash5("sha256").update(full).digest("hex") };
+}
+function text2(value) {
+  return str(value).slice(0, TEXT_LIMIT);
+}
+function parsePullRequestUrl(input) {
+  let url2;
+  try {
+    url2 = new URL(input.includes("://") ? input : `https://${input}`);
+  } catch {
+    throw new Error(`Not a pull request URL: ${input}`);
+  }
+  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/.exec(url2.pathname);
+  if (url2.protocol !== "https:" || !match) throw new Error(`Not a pull request URL: ${input}`);
+  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
+}
+var MAX_PAGES, OVERLAP_MS, FULL_COMMENTS_EVERY_MS, TEXT_LIMIT, FAILING, UNITS, REVIEW_STATES, REVIEW_DECISION, circle, PR_ICONS, NOTIFICATION_POLL_S, NOTIFICATION_WINDOW_MS, NOTIFICATION_PAGES, GitHubPullRequestSource;
+var init_pullRequest = __esm({
+  "src/sources/github/pullRequest.ts"() {
+    "use strict";
+    init_evidence();
+    init_api();
+    MAX_PAGES = 10;
+    OVERLAP_MS = 6e4;
+    FULL_COMMENTS_EVERY_MS = 36e5;
+    TEXT_LIMIT = 2e3;
+    FAILING = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"]);
+    UNITS = [
+      { name: "state", category: "state", model: "snapshot" },
+      { name: "reviews", category: "reviews", model: "snapshot" },
+      { name: "comments.issue", category: "comments", model: "delta" },
+      { name: "comments.review", category: "comments", model: "delta" },
+      { name: "checks", category: "checks", model: "snapshot" },
+      { name: "statuses", category: "checks", model: "snapshot" }
+    ];
+    REVIEW_STATES = {
+      APPROVED: "approved",
+      CHANGES_REQUESTED: "changes requested",
+      COMMENTED: "commented",
+      DISMISSED: "dismissed",
+      PENDING: "pending"
+    };
+    REVIEW_DECISION = `query PullRequestDecision($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid reviewDecision } }
+}`;
+    circle = (cx, cy) => ({ shape: "circle", attrs: { cx, cy, r: 1.6 } });
+    PR_ICONS = {
+      open: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" } }],
+      merged: [circle(4, 3.5), circle(4, 12.5), circle(12, 8), { shape: "path", attrs: { d: "M4 5.1v5.8M4 5.1c0 2.5 2.5 2.9 6.4 2.9" } }],
+      closed: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M10.2 3l3.6 3.6M13.8 3l-3.6 3.6" } }]
+    };
+    NOTIFICATION_POLL_S = 60;
+    NOTIFICATION_WINDOW_MS = 60 * 6e4;
+    NOTIFICATION_PAGES = 5;
+    GitHubPullRequestSource = class {
+      constructor(api = new GitHubApi()) {
+        this.api = api;
+      }
+      type = "github.pull_request";
+      categories = ["state", "commits", "reviews", "comments", "checks"];
+      units = UNITS;
+      defaults = { cadenceS: 120, minCadenceS: 30, until: ["merged", "closed"] };
+      evidenceKind = { kind: "change", kindVersion: 1 };
+      hosts = ["https://github.com"];
+      /** Accounts whose notification feed is unavailable (for example a token without access), until a time. */
+      hintsOff = /* @__PURE__ */ new Map();
+      /**
+       * Reads each account's notification feed (read-only; nothing is marked as read) and returns the
+       * watched pull requests with a notification newer than their last read. Covers pull requests
+       * the account participates in or watches; others are found by regular polling.
+       */
+      async hints(groups, signal, now) {
+        const byAccount = /* @__PURE__ */ new Map();
+        for (const group of groups) {
+          const id4 = `${group.locator.host}|${group.account}`;
+          byAccount.set(id4, [...byAccount.get(id4) ?? [], group]);
+        }
+        const due = [];
+        let wait = NOTIFICATION_POLL_S;
+        for (const [id4, members] of byAccount) {
+          if ((this.hintsOff.get(id4) ?? 0) > now) continue;
+          const first = members[0].locator;
+          const oldest = Math.min(...members.map((member) => member.lastReadAt || now - NOTIFICATION_WINDOW_MS));
+          const since = new Date(Math.max(oldest - 6e4, now - NOTIFICATION_WINDOW_MS)).toISOString();
+          try {
+            const threads = [];
+            let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
+            for (let page = 0; next && page < NOTIFICATION_PAGES; page++) {
+              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
+              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+              threads.push(...response.body ?? []);
+              next = response.next;
+            }
+            const updated = /* @__PURE__ */ new Map();
+            for (const thread of threads) {
+              const subject = thread["subject"];
+              if (str(subject?.["type"]) !== "PullRequest") continue;
+              const match = /\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(str(subject?.["url"]));
+              if (!match) continue;
+              const key = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
+              updated.set(key, Math.max(updated.get(key) ?? 0, Date.parse(str(thread["updated_at"])) || 0));
+            }
+            for (const member of members) {
+              const at = updated.get(member.key.toLowerCase());
+              if (at !== void 0 && at > member.lastReadAt) due.push(member.key);
+            }
+          } catch (error40) {
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) this.hintsOff.set(id4, now + 36e5);
+            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(id4, now + (error40.retryAfterS ?? 600) * 1e3);
+            else throw error40;
+          }
+        }
+        return { due, nextAt: now + wait * 1e3 };
+      }
+      canonicalize(input) {
+        const raw = typeof input === "string" ? input : str(input?.["url"]);
+        const locator = parsePullRequestUrl(raw);
+        return {
+          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
+          locator,
+          url: `https://${locator.host}/${locator.owner}/${locator.repo}/pull/${locator.number}`
+        };
+      }
+      async resolveAccount(locator) {
+        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
+      }
+      icon = PR_ICONS.open;
+      status(items2) {
+        const pr = items2.get("pr")?.projection;
+        const state = typeof pr?.["state"] === "string" ? pr["state"] : void 0;
+        if (!pr || !state) return void 0;
+        const merged = (summary2) => ({ state: "merged", label: "Merged", summary: summary2, turn: "none", tone: "done", icon: PR_ICONS.merged });
+        if (state === "merged") return merged(items2.get("pr")?.summary["actor"] ? `merged by @${items2.get("pr").summary["actor"]}` : "merged");
+        if (state === "closed") return { state: "closed", label: "Closed", summary: "closed without merging", turn: "none", tone: "closed", icon: PR_ICONS.closed };
+        const reviews = /* @__PURE__ */ new Map();
+        for (const [key, item] of items2) {
+          if (!key.startsWith("review:")) continue;
+          const decision = String(item.projection["state"] ?? "");
+          const actor = String(item.summary["actor"] ?? "");
+          if (actor && (decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "DISMISSED")) reviews.set(actor, decision);
+        }
+        const approvals = [...reviews.values()].filter((d) => d === "APPROVED").length;
+        const requesters = [...reviews].filter(([, d]) => d === "CHANGES_REQUESTED").map(([actor]) => `@${actor}`);
+        const sha2 = String(items2.get("head")?.projection["sha"] ?? "");
+        let total = 0;
+        let done = 0;
+        const failing = [];
+        for (const [key, item] of items2) {
+          if (!sha2 || !(key.startsWith(`check:${sha2}:`) || key.startsWith(`status:${sha2}:`))) continue;
+          total++;
+          const name3 = String(item.summary["what"] ?? "").replace(/^(check|status) /, "");
+          if (key.startsWith("check:")) {
+            if (item.projection["status"] === "completed") done++;
+            if (FAILING.has(String(item.projection["conclusion"] ?? ""))) failing.push(name3);
+          } else {
+            const s = String(item.projection["state"] ?? "");
+            if (s !== "pending") done++;
+            if (s === "failure" || s === "error") failing.push(name3);
+          }
+        }
+        const checks = !total ? "" : failing.length ? `${failing.length} check${failing.length > 1 ? "s" : ""} failing (${failing.slice(0, 3).join(", ")})` : done < total ? `checks ${done}/${total} done` : `${total}/${total} checks passed`;
+        const parts = (...values) => values.filter(Boolean).join(" \xB7 ");
+        const reviewText = requesters.length ? `${requesters.slice(0, 3).join(", ")} requested changes` : approvals ? `${approvals} approval${approvals > 1 ? "s" : ""}` : "no reviews yet";
+        const readiness = items2.get("merge")?.projection["readiness"];
+        const open = (status, label, turn, tone, summary2) => ({
+          state: status,
+          label,
+          summary: summary2,
+          turn,
+          tone,
+          icon: PR_ICONS.open
+        });
+        if (pr["draft"] === true) return open("draft", "Draft", "session", "draft", parts(checks, reviewText));
+        if (readiness === "conflicts") return open("conflicts", "Merge conflicts", "session", "attention", parts("conflicts with the base branch", checks));
+        if (failing.length) return open("checks-failing", "Checks failing", "session", "attention", parts(checks, reviewText));
+        if (requesters.length) return open("changes-requested", "Changes requested", "session", "attention", parts(reviewText, checks));
+        if (total && done < total) return open("checks-running", "Checks running", "others", "active", parts(checks, reviewText));
+        if (readiness === "ready") return open("ready", "Ready to merge", "session", "active", parts(reviewText, checks));
+        if (readiness === "behind") return open("behind", "Behind base", "session", "attention", parts("the base branch has newer commits", checks));
+        if (readiness === "pending") return void 0;
+        return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
+      }
+      /** The session's own commits and merges still matter to it, so they keep their urgency. */
+      keepsOwnUrgency(observation) {
+        return observation.category === "commits" || observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged";
+      }
+      urgency(category2, summary2, kind) {
+        if (summary2["what"] === "merge readiness") return "passive";
+        if (kind === "transition" || kind === "removed" && category2 === "reviews") return "immediate";
+        if (kind === "removed" && category2 === "comments") return "passive";
+        switch (category2) {
+          case "commits":
+            return "immediate";
+          case "reviews":
+            if (summary2["detail"] === "commented" && !summary2["quote"]) return "passive";
+            return "immediate";
+          case "checks":
+            if (summary2["failing"] === 1) return "immediate";
+            return "passive";
+          case "state":
+            return "batched";
+          default:
+            return "batched";
+        }
+      }
+      async read(input) {
+        const { locator } = input;
+        const base = `/repos/${locator.owner}/${locator.repo}`;
+        const units = {};
+        const cache = { ...input.cache };
+        const nextDueS = {};
+        const wanted = (unit) => {
+          const category2 = UNITS.find((u) => u.name === unit)?.category;
+          return unit === "state" || category2 !== void 0 && input.categories.includes(category2);
+        };
+        const due = (unit) => wanted(unit) && (input.final || input.dueUnits.includes(unit));
+        const result = { units, cache, nextDueS };
+        const signal = input.signal;
+        let stop;
+        let pr;
+        let updatedHint = false;
+        let headChanged = false;
+        let headSha = str(input.items.get("head")?.projection["sha"]);
+        try {
+          const response = await this.api.get(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? void 0 : cache["state.v2"], signal });
+          if (response.status === 304) {
+            units["state"] = { outcome: "unchanged" };
+          } else {
+            pr = response.body;
+            if (response.etag) cache["state.v2"] = response.etag;
+            const updatedAt = str(pr["updated_at"]);
+            updatedHint = cache["state.updatedAt"] !== updatedAt;
+            cache["state.updatedAt"] = updatedAt;
+            const previousHead = headSha;
+            headSha = str(pr["head"]?.["sha"]);
+            headChanged = !!previousHead && !!headSha && headSha !== previousHead;
+            delete cache["head.activeUntil"];
+            const items2 = this.stateItems(pr, input.items.get("merge"));
+            const headRef = str(pr["head"]?.["ref"]);
+            const headRepo = str(pr["head"]?.["repo"]?.["full_name"]);
+            if (headSha && headSha !== previousHead && headRef && headRepo) {
+              try {
+                const activity = await this.api.get(
+                  locator.host,
+                  `/repos/${headRepo}/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}&activity_type=push&per_page=10`,
+                  { signal }
+                );
+                const push = (activity.body ?? []).find((entry) => str(entry["after"]) === headSha);
+                const pusher = login(push?.["actor"]);
+                const head = items2.find((item) => item.key === "head");
+                if (head && pusher) {
+                  head.actor = pusher;
+                  head.summary = { ...head.summary, actor: pusher };
+                }
+              } catch {
+              }
+            }
+            units["state"] = { outcome: "full", items: items2 };
+          }
+          nextDueS["state"] = input.cadenceS;
+        } catch (error40) {
+          if (input.structured) result.evidence = unavailablePullRequestEvidence(input.now);
+          return this.fail(result, error40, "state");
+        }
+        const prState = pr ?? input.items.get("pr")?.projection;
+        const merged = pr ? pr["merged"] === true : prState?.["state"] === "merged";
+        const state = pr ? str(pr["state"]) : str(prState?.["state"]);
+        result.terminal = merged ? "merged" : state === "closed" ? "closed" : void 0;
+        const nearlyDue = (unit) => {
+          const next = input.checkpoints.get(unit)?.nextDueAt;
+          return next !== void 0 && next <= input.now + 1e4;
+        };
+        const hinted = (unit) => wanted(unit) && (updatedHint || due(unit) || nearlyDue(unit) || headChanged);
+        const run2 = async (unit, fn, nextS) => {
+          if (stop) return;
+          try {
+            units[unit] = await fn();
+          } catch (error40) {
+            const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
+            units[unit] = { outcome: "failed", error: gh.message };
+            if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
+          }
+          nextDueS[unit] = nextS;
+        };
+        if (hinted("reviews")) {
+          await run2("reviews", () => this.reviews(input, base, cache), input.cadenceS);
+        }
+        if (hinted("comments.issue")) {
+          await run2("comments.issue", () => this.comments(input, `${base}/issues/${locator.number}/comments`, "comment", "comments.issue"), input.cadenceS);
+        }
+        if (hinted("comments.review")) {
+          await run2(
+            "comments.review",
+            () => this.comments(input, `${base}/pulls/${locator.number}/comments`, "review-comment", "comments.review", "&sort=updated&direction=asc"),
+            input.cadenceS
+          );
+        }
+        if (headSha && (due("checks") || due("statuses") || nearlyDue("checks") || nearlyDue("statuses") || headChanged)) {
+          if (wanted("checks")) {
+            await run2("checks", async () => {
+              const items2 = await this.checks(input, base, headSha, cache);
+              if (items2 === "unchanged") return { outcome: "unchanged" };
+              return { outcome: "full", items: items2, scope: `check:${headSha}:` };
+            }, input.cadenceS);
+            await run2("statuses", async () => {
+              const items2 = await this.statuses(input, base, headSha, cache);
+              if (items2 === "unchanged") return { outcome: "unchanged" };
+              return { outcome: "full", items: items2, scope: `status:${headSha}:` };
+            }, input.cadenceS);
+          }
+        }
+        if (input.structured) {
+          if (pr) {
+            const { snapshot, rateLimitError: rateLimitError2 } = await this.evidence(pr, input, stop);
+            result.evidence = snapshot;
+            stop ??= rateLimitError2;
+          } else {
+            result.evidence = unavailablePullRequestEvidence(input.now);
+          }
+        }
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
+        return result;
+      }
+      async evidence(pr, input, stopped) {
+        const snapshot = unavailablePullRequestEvidence(input.now);
+        const { host: host2, owner, repo, number: number4 } = input.locator;
+        const state = pr["state"];
+        const merged = pr["merged"];
+        const rawSha = pr["head"]?.["sha"];
+        const mergeability = pr["mergeable_state"];
+        const mergedAt = pr["merged_at"];
+        const draft = pr["draft"];
+        snapshot.state = typeof merged === "boolean" && (state === "closed" || state === "open" && !merged) ? complete(merged ? "merged" : state) : unavailable("invalid-state");
+        snapshot.draft = typeof draft === "boolean" ? complete(draft) : unavailable("invalid-draft");
+        snapshot.headSha = typeof rawSha === "string" && /^[0-9a-f]{40}$/i.test(rawSha) ? complete(rawSha.toLowerCase()) : unavailable("invalid-head");
+        snapshot.mergeability = snapshot.state.coverage === "complete" && snapshot.state.value !== "open" ? complete(null) : mergeability === "unknown" ? { coverage: "unknown", reason: "provider-computing" } : typeof mergeability === "string" && /^(behind|blocked|clean|dirty|draft|has_hooks|unstable)$/.test(mergeability) ? complete(mergeability) : unavailable("invalid-mergeability");
+        const mergeTime = typeof mergedAt === "string" ? Date.parse(mergedAt) : NaN;
+        snapshot.mergedAt = snapshot.state.coverage === "complete" && snapshot.state.value !== "merged" && mergedAt === null ? complete(null) : merged === true && Number.isFinite(mergeTime) ? complete(new Date(mergeTime).toISOString()) : unavailable("invalid-merge-time");
+        snapshot.reviewDecision = unavailable("review-decision-not-read");
+        if (snapshot.headSha.coverage !== "complete" || stopped) return { snapshot };
+        try {
+          const data = await this.api.graphql(
+            host2,
+            REVIEW_DECISION,
+            { owner, repo, number: number4 },
+            { signal: input.signal, scope: `${owner}/${repo}` }
+          );
+          const review = data.repository?.pullRequest;
+          const decision = review?.reviewDecision;
+          snapshot.reviewDecision = typeof review?.headRefOid !== "string" ? unavailable("invalid-review-head") : review.headRefOid.toLowerCase() !== snapshot.headSha.value ? { coverage: "unknown", reason: "head-changed-during-read" } : decision === null || decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "REVIEW_REQUIRED" ? complete(decision) : unavailable("invalid-review-decision");
+        } catch (error40) {
+          snapshot.reviewDecision = unavailable(error40 instanceof GitHubError ? `review-decision-${error40.kind}` : "review-decision-failed");
+          if (error40 instanceof GitHubError && error40.kind === "rate-limit") return { snapshot, rateLimitError: error40 };
+        }
+        return { snapshot };
+      }
+      fail(result, error40, unit) {
+        const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
+        result.units[unit] = { outcome: "failed", error: gh.message };
+        result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        return result;
+      }
+      stateItems(pr, previous) {
+        const head = pr["head"];
+        const base = pr["base"];
+        const merged = pr["merged"] === true;
+        const state = merged ? "merged" : str(pr["state"]);
+        const htmlUrl = str(pr["html_url"]);
+        const sha2 = str(head?.["sha"]);
+        const commitCount = pr["commits"];
+        return [
+          {
+            key: "pr",
+            category: "state",
+            version: str(pr["updated_at"]),
+            projection: {
+              state,
+              draft: pr["draft"] === true,
+              title: text2(pr["title"]).slice(0, 200),
+              baseRef: str(base?.["ref"]),
+              headRef: str(head?.["ref"])
+            },
+            transitionFields: ["state", "draft"],
+            actor: merged ? login(pr["merged_by"]) : void 0,
+            occurredAt: time3(pr["merged_at"] ?? pr["closed_at"] ?? pr["updated_at"]),
+            summary: {
+              what: "pull request",
+              detail: pr["draft"] === true && state === "open" ? "draft" : state,
+              actor: merged ? login(pr["merged_by"]) : "",
+              url: htmlUrl,
+              settled: 1,
+              ...typeof commitCount === "number" && Number.isSafeInteger(commitCount) && commitCount >= 0 ? { commitCount } : {},
+              // Repository of the head branch (a fork for cross-repository pull requests), for own-push matching.
+              headRepo: str(head?.["repo"]?.["full_name"])
+            }
+          },
+          this.readinessItem(pr, state, htmlUrl, previous),
+          {
+            key: "head",
+            category: "commits",
+            version: sha2,
+            projection: { sha: sha2 },
+            summary: { what: "new commit", detail: sha2.slice(0, 7), url: `${htmlUrl}/commits/${sha2}` }
+          }
+        ];
+      }
+      /**
+       * Whether the pull request can be merged, from GitHub's mergeable_state. GitHub computes it
+       * asynchronously and reports "unknown" meanwhile; the previous value is kept then.
+       */
+      readinessItem(pr, state, htmlUrl, previous) {
+        const known = {
+          clean: "ready",
+          dirty: "conflicts",
+          behind: "behind",
+          blocked: "not-ready",
+          unstable: "not-ready",
+          has_hooks: "not-ready",
+          draft: "draft"
+        };
+        const prior = typeof previous?.projection["readiness"] === "string" ? previous.projection["readiness"] : "pending";
+        const readiness = state !== "open" ? "closed" : pr["draft"] === true ? "draft" : known[str(pr["mergeable_state"])] ?? prior;
+        const detail = {
+          ready: "ready to merge",
+          conflicts: "has merge conflicts",
+          behind: "behind its base branch",
+          "not-ready": "not ready to merge yet",
+          draft: "draft",
+          closed: state,
+          pending: "readiness not computed yet"
+        };
+        return {
+          key: "merge",
+          category: "state",
+          projection: { readiness },
+          summary: { what: "merge readiness", detail: detail[readiness] ?? readiness, url: htmlUrl }
+        };
+      }
+      async pages(input, path, etag) {
+        const items2 = [];
+        let next = path;
+        let firstEtag;
+        for (let page = 0; next && page < MAX_PAGES; page++) {
+          const response = await this.api.get(input.locator.host, next, {
+            etag: page === 0 ? etag : void 0,
+            signal: input.signal
+          });
+          if (response.status === 304) return { items: items2, complete: true, unchanged: true };
+          if (page === 0) firstEtag = response.etag;
+          items2.push(...response.body ?? []);
+          next = response.next;
+        }
+        return { items: items2, complete: next === void 0, etag: firstEtag, unchanged: false };
+      }
+      async reviews(input, base, cache) {
+        const read = await this.pages(input, `${base}/pulls/${input.locator.number}/reviews?per_page=100`, cache["reviews"]);
+        if (read.unchanged) return { outcome: "unchanged" };
+        const items2 = read.items.map((review) => {
+          const state = str(review["state"]);
+          return {
+            key: `review:${str(review["id"])}`,
+            category: "reviews",
+            version: str(review["id"]),
+            projection: { state, submittedAt: str(review["submitted_at"]), ...body(review["body"]) },
+            actor: login(review["user"]),
+            occurredAt: time3(review["submitted_at"]),
+            summary: {
+              what: "review",
+              detail: REVIEW_STATES[state] ?? state.toLowerCase(),
+              actor: login(review["user"]),
+              quote: str(review["body"]),
+              url: str(review["html_url"]),
+              settled: 1
+            }
+          };
+        });
+        if (!read.complete) return { outcome: "partial", items: items2 };
+        if (read.etag) cache["reviews"] = read.etag;
+        return { outcome: "full", items: items2 };
+      }
+      async comments(input, path, prefix, unit, extra = "") {
+        const checkpoint2 = input.checkpoints.get(unit);
+        const full = input.final || !checkpoint2?.cursor || !checkpoint2.lastFullAt || input.now - checkpoint2.lastFullAt >= FULL_COMMENTS_EVERY_MS;
+        const sinceMs = !full && checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) - OVERLAP_MS : void 0;
+        const since = sinceMs !== void 0 && Number.isFinite(sinceMs) ? `&since=${new Date(sinceMs).toISOString()}` : "";
+        const read = await this.pages(input, `${path}?per_page=100${extra}${since}`);
+        let cursor2 = checkpoint2?.cursor ?? "";
+        const items2 = read.items.map((comment) => {
+          const updatedAt = str(comment["updated_at"]);
+          if (updatedAt > cursor2) cursor2 = updatedAt;
+          const line2 = comment["line"] ?? comment["original_line"];
+          const filePath = str(comment["path"]);
+          return {
+            key: `${prefix}:${str(comment["id"])}`,
+            category: "comments",
+            version: updatedAt,
+            // The line moves with later commits; it is shown, but a move is not a change of the comment.
+            projection: { ...body(comment["body"]), author: login(comment["user"]), path: filePath },
+            actor: login(comment["user"]),
+            occurredAt: time3(updatedAt),
+            summary: {
+              what: prefix === "comment" ? "comment" : "review comment",
+              actor: login(comment["user"]),
+              path: filePath ? `${filePath}${line2 ? `:${String(line2)}` : ""}` : "",
+              quote: str(comment["body"]),
+              url: str(comment["html_url"])
+            }
+          };
+        });
+        const watermark = cursor2 || new Date(input.now).toISOString();
+        if (!read.complete) return checkpoint2?.cursor ? { outcome: "partial", items: items2 } : { outcome: "partial", items: items2, cursor: new Date(input.now).toISOString() };
+        if (full) return { outcome: "full", items: items2, cursor: watermark };
+        return { outcome: "delta", items: items2, cursor: watermark };
+      }
+      async checks(input, base, sha2, cache) {
+        const key = `checks:${sha2}`;
+        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/check-runs?per_page=100`, {
+          etag: cache[key],
+          signal: input.signal
+        });
+        if (response.status === 304) return "unchanged";
+        for (const k of Object.keys(cache)) if (k.startsWith("checks:") && k !== key) delete cache[k];
+        if (response.etag) cache[key] = response.etag;
+        const latest = /* @__PURE__ */ new Map();
+        for (const run2 of response.body?.check_runs ?? []) {
+          const app = str(run2["app"]?.["id"]) || "app";
+          const id4 = `${app}:${str(run2["name"])}`;
+          const current = latest.get(id4);
+          if (!current || str(run2["started_at"]) >= str(current["started_at"])) latest.set(id4, run2);
+        }
+        return [...latest.entries()].map(([id4, run2]) => {
+          const status = str(run2["status"]);
+          const conclusion = str(run2["conclusion"]);
+          const detail = status === "completed" ? conclusion || "completed" : status;
+          return {
+            key: `check:${sha2}:${id4}`,
+            category: "checks",
+            projection: { id: str(run2["id"]), status, conclusion },
+            occurredAt: time3(run2["completed_at"] ?? run2["started_at"]),
+            summary: {
+              what: `check ${str(run2["name"])}`,
+              detail,
+              url: str(run2["html_url"]),
+              failing: FAILING.has(conclusion) ? 1 : 0,
+              intermediate: status === "completed" ? 0 : 1
+            }
+          };
+        });
+      }
+      async statuses(input, base, sha2, cache) {
+        const key = `statuses:${sha2}`;
+        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/status`, {
+          etag: cache[key],
+          signal: input.signal
+        });
+        if (response.status === 304) return "unchanged";
+        for (const k of Object.keys(cache)) if (k.startsWith("statuses:") && k !== key) delete cache[k];
+        if (response.etag) cache[key] = response.etag;
+        return (response.body?.statuses ?? []).map((status) => {
+          const state = str(status["state"]);
+          return {
+            key: `status:${sha2}:${str(status["context"])}`,
+            category: "checks",
+            projection: { state, description: text2(status["description"]).slice(0, 200) },
+            occurredAt: time3(status["updated_at"]),
+            summary: {
+              what: `status ${str(status["context"])}`,
+              detail: state,
+              url: str(status["target_url"]),
+              failing: FAILING.has(state) ? 1 : 0,
+              intermediate: state === "pending" ? 1 : 0
+            }
+          };
+        });
+      }
+    };
+  }
+});
+
+// src/sources/github/issue.ts
+import { createHash as createHash6 } from "node:crypto";
+function issueGap(observedAt, coverage, reason2) {
+  const snapshot = unavailableSnapshot("issue", 1, observedAt, reason2);
+  for (const field of Object.keys(snapshot)) {
+    if (field === "priority" || field === "dueDate") snapshot[field] = { coverage: "unavailable", reason: "unsupported" };
+    else if (!["kind", "kindVersion", "observedAt"].includes(field)) snapshot[field] = { coverage, reason: reason2 };
+  }
+  return snapshot;
+}
+function pagePath(next, endpoint) {
+  try {
+    const url2 = new URL(next);
+    const issueEndpoint = /^\/repos\/[^/]+\/[^/]+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(endpoint);
+    const repositoryEndpoint = /^(?:\/api\/v3)?\/repositories\/\d+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(url2.pathname);
+    const matchesRepositoryEndpoint = issueEndpoint && repositoryEndpoint && issueEndpoint[1] === repositoryEndpoint[1] && issueEndpoint[2] === repositoryEndpoint[2];
+    if (!url2.pathname.endsWith(endpoint) && !matchesRepositoryEndpoint || !url2.search || url2.username || url2.password) return void 0;
+    return endpoint + url2.search;
+  } catch {
+    return void 0;
+  }
+}
+function parseIssueUrl(input) {
+  let url2;
+  try {
+    url2 = new URL(input.includes("://") ? input : `https://${input}`);
+  } catch {
+    throw new Error(`Not an issue URL: ${input}`);
+  }
+  const match = /^\/([\w.-]+)\/([\w.-]+)\/issues\/([1-9]\d*)\/?$/.exec(url2.pathname);
+  if (url2.protocol !== "https:" || !match || url2.username || url2.password || !Number.isSafeInteger(Number(match[3]))) {
+    throw new Error(`Not an issue URL: ${input}`);
+  }
+  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
+}
+function stateItems(value) {
+  const issue2 = object2(value);
+  if (!issue2 || Object.hasOwn(issue2, "pull_request") || !["open", "closed"].includes(string4(issue2["state"])) || typeof issue2["title"] !== "string" || !(issue2["body"] === null || typeof issue2["body"] === "string") || !timestamp(issue2["updated_at"]) || typeof issue2["html_url"] !== "string" || !Array.isArray(issue2["labels"]) || !Array.isArray(issue2["assignees"]) || !(issue2["milestone"] === null || object2(issue2["milestone"]))) return void 0;
+  const labels = issue2["labels"].map((item) => string4(object2(item)?.["name"]));
+  const assignees = issue2["assignees"].map(login2);
+  const milestone = object2(issue2["milestone"]);
+  if (labels.some((v) => !v) || assignees.some((v) => !v) || milestone && (typeof milestone["title"] !== "string" || !id2(milestone["number"])) || !(issue2["state_reason"] === null || typeof issue2["state_reason"] === "string")) return void 0;
+  const reason2 = string4(issue2["state_reason"]);
+  const url2 = string4(issue2["html_url"]);
+  const version2 = string4(issue2["updated_at"]);
+  const occurredAt = timestamp(issue2["updated_at"]);
+  const title = string4(issue2["title"]);
+  const body2 = string4(issue2["body"]);
+  labels.sort();
+  assignees.sort();
+  const common = { category: "state", version: version2, occurredAt };
+  return [{
+    key: "issue",
+    category: "state",
+    version: string4(issue2["updated_at"]),
+    projection: { state: issue2["state"], reason: reason2 },
+    transitionFields: ["state", "reason"],
+    occurredAt,
+    summary: { what: "issue", detail: `${issue2["state"]}${reason2 ? ` (${reason2})` : ""}`, title: title.slice(0, 200), url: url2 }
+  }, {
+    ...common,
+    key: "issue:title",
+    projection: { title: title.slice(0, LIMIT), titleHash: hash(title) },
+    summary: { what: "issue title", detail: title.slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:body",
+    projection: bounded(body2),
+    summary: { what: "issue description", quote: body2.slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:labels",
+    projection: { labels },
+    summary: { what: "issue labels", detail: (labels.join(", ") || "none").slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:assignees",
+    projection: { assignees },
+    summary: { what: "issue assignees", detail: (assignees.map((name3) => `@${name3}`).join(", ") || "none").slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:milestone",
+    projection: { milestone: milestone ? { number: milestone["number"], title: milestone["title"] } : null },
+    summary: { what: "issue milestone", detail: milestone ? string4(milestone["title"]).slice(0, LIMIT) : "none", url: url2 }
+  }];
+}
+function commentItem(value) {
+  const item = object2(value);
+  if (!item || !id2(item["id"]) || typeof item["body"] !== "string" || !timestamp(item["created_at"]) || !timestamp(item["updated_at"]) || typeof item["html_url"] !== "string" || !(item["user"] === null || login2(item["user"]))) return void 0;
+  const actor = item["created_at"] === item["updated_at"] ? login2(item["user"]) : "";
+  return {
+    key: `comment:${id2(item["id"])}`,
+    category: "comments",
+    version: string4(item["updated_at"]),
+    projection: bounded(item["body"]),
+    ...actor ? { actor } : {},
+    occurredAt: timestamp(item["updated_at"]),
+    summary: {
+      what: "comment",
+      quote: item["body"].slice(0, LIMIT),
+      url: string4(item["html_url"]),
+      ...actor ? { actor } : {},
+      ...login2(item["user"]) ? { author: login2(item["user"]) } : {}
+    }
+  };
+}
+function latestOf(items2, base) {
+  let latest = base;
+  for (const item of items2) {
+    const updated = timestamp(item.version);
+    if (updated === void 0 || !item.key.startsWith("comment:")) continue;
+    if (!latest || updated > latest.updated || updated === latest.updated && item.key.slice(8) > latest.id) {
+      latest = { id: item.key.slice("comment:".length), author: typeof item.summary["author"] === "string" ? item.summary["author"] : null, updated };
+    }
+  }
+  return latest;
+}
+function issueEvidence(issue2, latestComment, observedAt) {
+  const complete2 = (value) => ({ coverage: "complete", value });
+  const unsupported = { coverage: "unavailable", reason: "unsupported" };
+  const state = string4(issue2["state"]);
+  const reason2 = string4(issue2["state_reason"]);
+  return {
+    kind: "issue",
+    kindVersion: 1,
+    observedAt,
+    state: complete2(state),
+    resolution: complete2(state === "open" ? null : RESOLUTIONS[reason2] ?? "other"),
+    statusName: complete2(state),
+    title: complete2(string4(issue2["title"]).slice(0, LIMIT)),
+    assignees: complete2(issue2["assignees"].map(login2).sort()),
+    labels: complete2(issue2["labels"].map((label) => string4(object2(label)?.["name"])).sort()),
+    priority: unsupported,
+    dueDate: unsupported,
+    updated: complete2(timestamp(issue2["updated_at"])),
+    latestComment
+  };
+}
+function activityItem(value, fallbackUrl) {
+  const event = object2(value);
+  if (!event) return { partial: true };
+  const kind = string4(event["event"]);
+  if (kind === "commented") return { partial: false };
+  if (!kind || !timestamp(event["created_at"])) return { partial: true };
+  const actor = login2(event["actor"]);
+  const source = object2(object2(event["source"])?.["issue"]);
+  const sourceUrl = string4(source?.["html_url"]);
+  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(event["created_at"])]))}` : string4(event["node_id"]) ? `graphql:${string4(event["node_id"])}` : id2(event["id"]);
+  if (!eventId) return { partial: true };
+  const label = string4(object2(event["label"])?.["name"]);
+  const assignee = login2(event["assignee"]);
+  const milestone = string4(object2(event["milestone"])?.["title"]);
+  const rename = object2(event["rename"]);
+  const projection = {
+    event: kind,
+    label,
+    assignee,
+    milestone,
+    from: string4(rename?.["from"]),
+    to: string4(rename?.["to"]),
+    sourceUrl: string4(source?.["html_url"]),
+    sourceTitle: string4(source?.["title"]).slice(0, 200)
+  };
+  if (!KNOWN_EVENTS.has(kind)) {
+    const raw = stableStringify(event);
+    projection["unknown"] = raw.slice(0, LIMIT);
+    projection["unknownHash"] = hash(raw);
+  }
+  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
+  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (!rename || typeof rename["from"] !== "string" || typeof rename["to"] !== "string") || kind === "cross-referenced" && (!source || !string4(source["html_url"]));
+  return { partial: missingDetail, item: {
+    key: `activity:${eventId}`,
+    category: "activity",
+    version: string4(event["created_at"]),
+    projection,
+    ...actor ? { actor } : {},
+    occurredAt: timestamp(event["created_at"]),
+    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(source?.["html_url"]) || fallbackUrl, ...actor ? { actor } : {} }
+  } };
+}
+function graphActivity(value, fallbackUrl) {
+  const node = object2(value);
+  if (!node) return { partial: true };
+  const type = string4(node["__typename"]);
+  if (type === "IssueComment") return { partial: false };
+  const kind = TIMELINE_TYPES[type];
+  if (!type || !string4(node["id"])) return { partial: true };
+  if (!kind) {
+    const generic = type.replace(/Event$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+    return { partial: false, item: {
+      key: `activity:graphql:${string4(node["id"])}`,
+      category: "activity",
+      projection: { event: generic },
+      summary: { what: "issue activity", detail: generic, url: fallbackUrl }
+    } };
+  }
+  if (!timestamp(node["createdAt"])) return { partial: true };
+  const actor = login2(node["actor"]);
+  const label = string4(object2(node["label"])?.["name"]);
+  const assignee = login2(node["assignee"]);
+  const milestone = string4(node["milestoneTitle"]);
+  const source = object2(node["source"]);
+  const sourceUrl = string4(source?.["url"]);
+  const projection = {
+    event: kind,
+    label,
+    assignee,
+    milestone,
+    from: string4(node["previousTitle"]),
+    to: string4(node["currentTitle"]),
+    sourceUrl,
+    sourceTitle: string4(source?.["title"]).slice(0, 200)
+  };
+  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (typeof node["previousTitle"] !== "string" || typeof node["currentTitle"] !== "string") || kind === "cross-referenced" && !sourceUrl;
+  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
+  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(node["createdAt"])]))}` : `graphql:${string4(node["id"])}`;
+  return { partial: missingDetail, item: {
+    key: `activity:${eventId}`,
+    category: "activity",
+    version: string4(node["createdAt"]),
+    projection,
+    ...actor ? { actor } : {},
+    occurredAt: timestamp(node["createdAt"]),
+    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(node["url"]) || sourceUrl || fallbackUrl, ...actor ? { actor } : {} }
+  } };
+}
+var LIMIT, MAX_PAGES2, OVERLAP_MS2, FULL_RECONCILE_MS, TIMELINE_TYPES, TIMELINE_QUERY, UNITS2, ISSUE_ICONS, object2, string4, timestamp, hash, bounded, login2, id2, RESOLUTIONS, KNOWN_EVENTS, GitHubIssueSource;
+var init_issue = __esm({
+  "src/sources/github/issue.ts"() {
+    "use strict";
+    init_diff();
+    init_api();
+    init_evidenceKinds();
+    LIMIT = 2e3;
+    MAX_PAGES2 = 10;
+    OVERLAP_MS2 = 6e4;
+    FULL_RECONCILE_MS = 24 * 60 * 6e4;
+    TIMELINE_TYPES = {
+      AssignedEvent: "assigned",
+      UnassignedEvent: "unassigned",
+      LabeledEvent: "labeled",
+      UnlabeledEvent: "unlabeled",
+      MilestonedEvent: "milestoned",
+      DemilestonedEvent: "demilestoned",
+      ClosedEvent: "closed",
+      ReopenedEvent: "reopened",
+      RenamedTitleEvent: "renamed",
+      CrossReferencedEvent: "cross-referenced",
+      ReferencedEvent: "referenced",
+      MentionedEvent: "mentioned",
+      SubscribedEvent: "subscribed",
+      UnsubscribedEvent: "unsubscribed",
+      LockedEvent: "locked",
+      UnlockedEvent: "unlocked",
+      PinnedEvent: "pinned",
+      UnpinnedEvent: "unpinned",
+      TransferredEvent: "transferred",
+      ConnectedEvent: "connected",
+      DisconnectedEvent: "disconnected",
+      MarkedAsDuplicateEvent: "marked_as_duplicate",
+      UnmarkedAsDuplicateEvent: "unmarked_as_duplicate"
+    };
+    TIMELINE_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $since: DateTime!, $after: String) {
+  repository(owner: $owner, name: $repo) { issue(number: $number) {
+    timelineItems(first: 100, since: $since, after: $after) {
+      nodes {
+        __typename
+        ... on Node { id }
+        ... on UniformResourceLocatable { url }
+        ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
+        ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
+        ... on LabeledEvent { createdAt actor { login } label { name } }
+        ... on UnlabeledEvent { createdAt actor { login } label { name } }
+        ... on MilestonedEvent { createdAt actor { login } milestoneTitle }
+        ... on DemilestonedEvent { createdAt actor { login } milestoneTitle }
+        ... on ClosedEvent { createdAt actor { login } }
+        ... on ReopenedEvent { createdAt actor { login } }
+        ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+        ... on CrossReferencedEvent { createdAt actor { login } source { ... on Issue { title url } ... on PullRequest { title url } } }
+        ... on ReferencedEvent { createdAt actor { login } }
+        ... on MentionedEvent { createdAt actor { login } }
+        ... on SubscribedEvent { createdAt actor { login } }
+        ... on UnsubscribedEvent { createdAt actor { login } }
+        ... on LockedEvent { createdAt actor { login } }
+        ... on UnlockedEvent { createdAt actor { login } }
+        ... on PinnedEvent { createdAt actor { login } }
+        ... on UnpinnedEvent { createdAt actor { login } }
+        ... on TransferredEvent { createdAt actor { login } }
+        ... on ConnectedEvent { createdAt actor { login } }
+        ... on DisconnectedEvent { createdAt actor { login } }
+        ... on MarkedAsDuplicateEvent { createdAt actor { login } }
+        ... on UnmarkedAsDuplicateEvent { createdAt actor { login } }
+      }
+      pageInfo { endCursor hasNextPage }
+    }
+  } }
+}`;
+    UNITS2 = [
+      { name: "state", category: "state", model: "snapshot" },
+      { name: "comments", category: "comments", model: "snapshot" },
+      { name: "activity", category: "activity", model: "snapshot" }
+    ];
+    ISSUE_ICONS = {
+      open: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+        { shape: "line", attrs: { x1: 8, y1: 4.5, x2: 8, y2: 8.5 } },
+        { shape: "line", attrs: { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 } }
+      ],
+      closed: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } }
+      ],
+      completed: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+        { shape: "path", attrs: { d: "M5 8l2 2 4-4" } }
+      ],
+      notPlanned: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+        { shape: "line", attrs: { x1: 4, y1: 12, x2: 12, y2: 4 } }
+      ]
+    };
+    object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+    string4 = (value) => typeof value === "string" ? value : "";
+    timestamp = (value) => {
+      const parsed = Date.parse(string4(value));
+      return Number.isFinite(parsed) ? parsed : void 0;
+    };
+    hash = (value) => createHash6("sha256").update(value).digest("hex");
+    bounded = (value) => ({ body: value.slice(0, LIMIT), bodyHash: hash(value) });
+    login2 = (value) => string4(object2(value)?.["login"]);
+    id2 = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : "";
+    RESOLUTIONS = { completed: "completed", not_planned: "not_planned", duplicate: "duplicate" };
+    KNOWN_EVENTS = /* @__PURE__ */ new Set([
+      "assigned",
+      "unassigned",
+      "labeled",
+      "unlabeled",
+      "milestoned",
+      "demilestoned",
+      "closed",
+      "reopened",
+      "renamed",
+      "cross-referenced",
+      "referenced",
+      "mentioned",
+      "subscribed",
+      "unsubscribed",
+      "locked",
+      "unlocked",
+      "pinned",
+      "unpinned",
+      "transferred",
+      "connected",
+      "disconnected",
+      "marked_as_duplicate",
+      "unmarked_as_duplicate"
+    ]);
+    GitHubIssueSource = class {
+      constructor(api = new GitHubApi()) {
+        this.api = api;
+      }
+      type = "github.issue";
+      categories = ["state", "comments", "activity"];
+      units = UNITS2;
+      defaults = { cadenceS: 120, minCadenceS: 30, until: ["closed"] };
+      evidenceKind = { kind: "issue", kindVersion: 1 };
+      hosts = ["https://github.com"];
+      icon = ISSUE_ICONS.open;
+      hintsOff = /* @__PURE__ */ new Map();
+      canonicalize(input) {
+        const locator = parseIssueUrl(typeof input === "string" ? input : string4(object2(input)?.["url"]));
+        return {
+          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
+          locator,
+          url: `https://${locator.host}/${locator.owner}/${locator.repo}/issues/${locator.number}`
+        };
+      }
+      async resolveAccount(locator) {
+        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
+      }
+      status(items2) {
+        const issue2 = items2.get("issue")?.projection;
+        if (!issue2 || issue2["state"] !== "open" && issue2["state"] !== "closed") return void 0;
+        const closed = issue2["state"] === "closed";
+        const reason2 = string4(issue2["reason"]);
+        const presentation = !closed ? { label: "Open", tone: "active", icon: ISSUE_ICONS.open } : reason2 === "completed" ? { label: "Done", tone: "done", icon: ISSUE_ICONS.completed } : reason2 === "not_planned" ? { label: "Not planned", tone: "closed", icon: ISSUE_ICONS.notPlanned } : { label: "Closed", tone: "closed", icon: ISSUE_ICONS.closed };
+        return {
+          state: closed ? "closed" : "open",
+          ...!closed ? { summary: "open" } : reason2 !== "completed" && reason2 !== "not_planned" && reason2 ? { summary: `closed (${reason2})` } : {},
+          turn: closed ? "none" : "others",
+          ...presentation
+        };
+      }
+      urgency(category2, summary2, kind) {
+        if (kind === "removed") return "passive";
+        if (category2 === "state" && kind === "transition") return "immediate";
+        if (category2 === "activity") {
+          const detail = string4(summary2["detail"]);
+          if (detail === "mentioned") return "immediate";
+          if (detail.startsWith("cross-referenced")) return "batched";
+          return "passive";
+        }
+        return "batched";
+      }
+      async read(input) {
+        const { locator } = input;
+        const base = `/repos/${locator.owner}/${locator.repo}/issues/${locator.number}`;
+        const scope = `${locator.owner}/${locator.repo}`;
+        const signal = AbortSignal.any([input.signal, AbortSignal.timeout(3e4)]);
+        const result = { units: {}, cache: { ...input.cache }, nextDueS: {} };
+        const recordError = (unit, error40) => {
+          const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", error40 instanceof Error ? error40.message : String(error40));
+          result.units[unit] = { outcome: "failed", error: gh.message };
+          result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
+        };
+        let updated = false;
+        let initializing = false;
+        let terminal;
+        let issueJson;
+        try {
+          const response = await this.api.get(locator.host, base, { etag: input.snapshotRequired ? void 0 : input.cache["state"], signal, scope });
+          if (response.status === 304) result.units["state"] = { outcome: "unchanged" };
+          else {
+            const value = object2(response.body);
+            if (value && Object.hasOwn(value, "pull_request")) throw new GitHubError("not-found", "The URL identifies a pull request, not an issue");
+            const items2 = stateItems(value);
+            if (!items2) {
+              result.units["state"] = { outcome: "partial", items: [] };
+              if (input.structured) result.evidence = issueGap(input.now, "unknown", "unexpected-response");
+            } else {
+              const item = items2[0];
+              issueJson = value;
+              result.units["state"] = { outcome: "full", items: items2 };
+              updated = input.cache["state.updatedAt"] !== item.version;
+              if (response.etag) result.cache["state"] = response.etag;
+              else delete result.cache["state"];
+              result.cache["state.updatedAt"] = item.version;
+              if (item.projection["state"] === "closed") terminal = "closed";
+            }
+          }
+          if (response.status === 304 && input.items.get("issue")?.projection["state"] === "closed") terminal = "closed";
+        } catch (error40) {
+          recordError("state", error40);
+          if (input.structured) result.evidence = issueGap(input.now, "unavailable", "state-read-failed");
+          return result;
+        }
+        result.nextDueS["state"] = input.cadenceS;
+        for (const unit of ["comments", "activity"]) {
+          const forEvidence = !!input.structured && unit === "comments" && issueJson !== void 0;
+          if (!(input.categories.includes(unit) || forEvidence) || !(updated || input.final || input.dueUnits.includes(unit) || forEvidence)) continue;
+          try {
+            const mode = `issue.${unit}.from-start`;
+            const checkpoint2 = input.checkpoints.get(unit);
+            const oversized = input.cache[`issue.${unit}.oversized`];
+            const reconcile = !oversized && !input.cache[`issue.${unit}.scan.next`] && (checkpoint2?.lastFullAt !== void 0 && input.now - checkpoint2.lastFullAt >= FULL_RECONCILE_MS || forEvidence && !!input.snapshotRequired && input.cache["evidence.latestComment"] === void 0);
+            if (input.cache[mode] && !reconcile) {
+              result.units[unit] = await this.recent(input, base, unit, signal, result.cache);
+            } else {
+              const listed = await this.list(input, `${base}/${unit === "activity" ? "timeline" : "comments"}?per_page=100`, unit, signal);
+              if (listed.overflow) {
+                result.cache[mode] = "1";
+                result.cache[`issue.${unit}.oversized`] = "1";
+                initializing = true;
+                const startAt = input.startedAt ?? input.now;
+                const start = checkpoint2?.cursor ?? new Date(checkpoint2?.lastFullAt ? checkpoint2.lastFullAt - OVERLAP_MS2 : Math.floor(startAt / 1e3) * 1e3 - 1).toISOString();
+                result.units[unit] = { outcome: "delta", items: [], cursor: start };
+              } else if (listed.result.outcome === "full") {
+                result.cache[mode] = "1";
+                const start = new Date(Math.max(checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) : 0, input.now - OVERLAP_MS2)).toISOString();
+                result.units[unit] = { ...listed.result, cursor: start };
+              } else result.units[unit] = listed.result;
+            }
+          } catch (error40) {
+            recordError(unit, error40);
+            if (result.error?.kind === "auth" || result.error?.kind === "rate-limit") break;
+          }
+          result.nextDueS[unit] = input.cadenceS;
+        }
+        const complete2 = (unit) => {
+          const outcome = result.units[unit]?.outcome;
+          return outcome === "full" || outcome === "unchanged" || outcome === "delta";
+        };
+        if (terminal && (!input.final || !initializing && complete2("state") && UNITS2.every((unit) => unit.name === "state" || !input.categories.includes(unit.category) || complete2(unit.name)))) {
+          result.terminal = terminal;
+        }
+        if (input.structured && issueJson) result.evidence = issueEvidence(issueJson, this.latestComment(result), input.now);
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        return result;
+      }
+      /**
+       * The latest comment, verified by this read: a full comment read, or a delta read on top of a
+       * previously verified value (GitHub's `since` covers new and edited comments). Anything else is
+       * unknown rather than an old value.
+       */
+      latestComment(result) {
+        const comments = result.units["comments"];
+        const key = "evidence.latestComment";
+        const cached2 = result.cache[key];
+        let latest;
+        if (comments?.outcome === "full") latest = latestOf(comments.items, null);
+        else if (comments?.outcome === "delta" && cached2 !== void 0) latest = latestOf(comments.items, JSON.parse(cached2));
+        else {
+          delete result.cache[key];
+          return { coverage: "unknown", reason: comments?.outcome === "failed" ? "comments-read-failed" : comments ? "comments-incomplete" : "comments-not-read" };
+        }
+        result.cache[key] = JSON.stringify(latest);
+        return { coverage: "complete", value: latest };
+      }
+      async list(input, path, unit, signal) {
+        let next = path;
+        const items2 = [];
+        let partial2 = false;
+        const seen = /* @__PURE__ */ new Set();
+        const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
+        const scope = `${input.locator.owner}/${input.locator.repo}`;
+        const endpoint = path.split("?")[0];
+        let pages = 0;
+        for (; next && pages < MAX_PAGES2; pages++) {
+          if (seen.has(next)) {
+            partial2 = true;
+            break;
+          }
+          seen.add(next);
+          const response = await this.api.get(input.locator.host, next, { signal, scope });
+          if (response.status !== 200 || !Array.isArray(response.body)) {
+            partial2 = true;
+            break;
+          }
+          for (const value of response.body) {
+            const comment = unit === "comments" ? commentItem(value) : void 0;
+            const parsed = unit === "comments" ? { item: comment, partial: !comment } : activityItem(value, fallbackUrl);
+            if (parsed.partial) partial2 = true;
+            if (parsed.item) {
+              if (input.items.has(parsed.item.key)) {
+                delete parsed.item.actor;
+                delete parsed.item.summary["actor"];
+              }
+              if (items2.some((item) => item.key === parsed.item.key)) partial2 = true;
+              else items2.push(parsed.item);
+            }
+          }
+          next = response.next ? pagePath(response.next, endpoint) : void 0;
+          if (response.next && !next) partial2 = true;
+        }
+        const overflow = !!next && pages === MAX_PAGES2;
+        const resume = overflow && !partial2 ? next : void 0;
+        if (next) partial2 = true;
+        return { result: { outcome: partial2 ? "partial" : "full", items: items2 }, overflow, ...resume ? { resume } : {} };
+      }
+      async recent(input, base, unit, signal, cache) {
+        const since = input.checkpoints.get(unit)?.cursor;
+        if (!since || !timestamp(since)) throw new GitHubError("server", `Missing ${unit} starting point`);
+        const prefix = `issue.${unit}.scan`;
+        const resume = input.cache[`${prefix}.since`] === since ? input.cache[`${prefix}.next`] : void 0;
+        const through = resume ? input.cache[`${prefix}.through`] : new Date(Math.max(Date.parse(since), input.now - OVERLAP_MS2)).toISOString();
+        if (!through || !timestamp(through)) throw new GitHubError("server", `Invalid ${unit} scan watermark`);
+        const scope = `${input.locator.owner}/${input.locator.repo}`;
+        const items2 = [];
+        let partial2 = false;
+        let nextPage;
+        if (unit === "comments") {
+          const path = resume ?? `${base}/comments?per_page=100&since=${encodeURIComponent(since)}`;
+          const listed = await this.list(input, path, unit, signal);
+          if ("items" in listed.result) items2.push(...listed.result.items);
+          partial2 = listed.result.outcome !== "full";
+          nextPage = listed.resume;
+        } else {
+          let after = resume ?? null;
+          const seen = /* @__PURE__ */ new Set();
+          const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
+          let more = true;
+          for (let page = 0; more && page < MAX_PAGES2; page++) {
+            const data = await this.api.graphql(input.locator.host, TIMELINE_QUERY, {
+              owner: input.locator.owner,
+              repo: input.locator.repo,
+              number: input.locator.number,
+              since,
+              after
+            }, { signal, scope });
+            const connection = object2(object2(object2(data["repository"])?.["issue"])?.["timelineItems"]);
+            const pageInfo = object2(connection?.["pageInfo"]);
+            if (!Array.isArray(connection?.["nodes"]) || typeof pageInfo?.["hasNextPage"] !== "boolean") {
+              throw new GitHubError("server", "GitHub returned an invalid issue timeline");
+            }
+            for (const node of connection["nodes"]) {
+              const parsed = graphActivity(node, fallbackUrl);
+              if (parsed.partial) partial2 = true;
+              if (parsed.item) {
+                if (seen.has(parsed.item.key)) partial2 = true;
+                else {
+                  seen.add(parsed.item.key);
+                  if (input.items.has(parsed.item.key)) {
+                    delete parsed.item.actor;
+                    delete parsed.item.summary["actor"];
+                  }
+                  items2.push(parsed.item);
+                }
+              }
+            }
+            more = pageInfo["hasNextPage"];
+            if (more) {
+              const cursor2 = string4(pageInfo["endCursor"]);
+              if (!cursor2 || cursor2 === after) throw new GitHubError("server", "GitHub returned an invalid timeline cursor");
+              after = cursor2;
+            }
+          }
+          if (more) {
+            if (!partial2 && after) nextPage = after;
+            partial2 = true;
+          }
+        }
+        if (nextPage) {
+          cache[`${prefix}.since`] = since;
+          cache[`${prefix}.through`] = through;
+          cache[`${prefix}.next`] = nextPage;
+        } else if (!partial2) {
+          delete cache[`${prefix}.since`];
+          delete cache[`${prefix}.through`];
+          delete cache[`${prefix}.next`];
+        }
+        if (partial2) return { outcome: "partial", items: items2 };
+        return { outcome: "delta", items: items2, cursor: through };
+      }
+      async hints(groups, signal, now) {
+        signal = AbortSignal.any([signal, AbortSignal.timeout(3e4)]);
+        const byAccount = /* @__PURE__ */ new Map();
+        for (const group of groups) {
+          const key = `${group.locator.host}|${group.account}`;
+          byAccount.set(key, [...byAccount.get(key) ?? [], group]);
+        }
+        const due = /* @__PURE__ */ new Set();
+        let wait = 60;
+        for (const [key, members] of byAccount) {
+          if ((this.hintsOff.get(key) ?? 0) > now) continue;
+          const first = members[0].locator;
+          const since = new Date(Math.max(now - 36e5, Math.min(...members.map((m) => m.lastReadAt || now - 36e5)) - 6e4)).toISOString();
+          let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
+          const seen = /* @__PURE__ */ new Set();
+          try {
+            for (let page = 0; next && page < 5; page++) {
+              if (seen.has(next)) break;
+              seen.add(next);
+              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
+              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+              if (!Array.isArray(response.body)) break;
+              for (const value of response.body) {
+                const thread = object2(value);
+                const subject = object2(thread?.["subject"]);
+                if (subject?.["type"] !== "Issue") continue;
+                const match = /\/repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)$/.exec(string4(subject["url"]));
+                const at = timestamp(thread?.["updated_at"]);
+                if (!match || at === void 0) continue;
+                const issueKey = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
+                for (const member of members) if (member.key.toLowerCase() === issueKey && at > member.lastReadAt) due.add(member.key);
+              }
+              next = response.next ? pagePath(response.next, "/notifications") : void 0;
+            }
+          } catch (error40) {
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) this.hintsOff.set(key, now + 36e5);
+            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(key, now + (error40.retryAfterS ?? 600) * 1e3);
+            else throw error40;
+          }
+        }
+        return { due: [...due], nextAt: now + wait * 1e3 };
+      }
+    };
+  }
+});
+
 // src/sources/github/branch.ts
 function encodeBranch(branch) {
   return branch.split("/").map(encodeURIComponent).join("/");
@@ -22899,40 +23073,6 @@ var init_retention = __esm({
   }
 });
 
-// src/daemon/settings.ts
-import { readFileSync as readFileSync7 } from "node:fs";
-import { join as join8 } from "node:path";
-function readSettings(stateDir) {
-  const path = join8(stateDir, "settings.json");
-  let text3;
-  try {
-    text3 = readFileSync7(path, "utf8");
-  } catch (error40) {
-    if (error40.code === "ENOENT") return settingsSchema.parse({});
-    throw new Error(`Cannot read watcher settings ${path}: ${String(error40)}`);
-  }
-  try {
-    return settingsSchema.parse(JSON.parse(text3));
-  } catch (error40) {
-    throw new Error(`Invalid watcher settings ${path}: ${String(error40)}`);
-  }
-}
-var settingsSchema;
-var init_settings = __esm({
-  "src/daemon/settings.ts"() {
-    "use strict";
-    init_zod();
-    settingsSchema = external_exports2.object({
-      batchSeconds: external_exports2.number().int().min(5).max(30).default(30),
-      githubIssuePollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
-      githubPullRequestPollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
-      githubWorkflowRunPollSeconds: external_exports2.number().int().min(30).max(86400).default(60),
-      activePollSeconds: external_exports2.number().int().min(30).max(86400).default(30),
-      activeWindowSeconds: external_exports2.number().int().min(30).max(86400).default(600)
-    }).strict();
-  }
-});
-
 // src/protocol/methods.ts
 var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, sourceReadParams, sourceObservationParams, watchAddParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef;
 var init_methods = __esm({
@@ -23742,7 +23882,7 @@ __export(daemon_exports, {
   Daemon: () => Daemon,
   FIRST_READ_WAIT_MS: () => FIRST_READ_WAIT_MS
 });
-import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync8, unlinkSync, writeSync } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync9, unlinkSync, writeSync } from "node:fs";
 import { connect as connect2 } from "node:net";
 function pidAlive(pid) {
   try {
@@ -23780,6 +23920,7 @@ var init_daemon = __esm({
     init_settings();
     init_server();
     init_manager();
+    init_sync();
     FIRST_READ_WAIT_MS = 8e3;
     AlreadyRunning = class extends Error {
     };
@@ -23791,6 +23932,7 @@ var init_daemon = __esm({
         this.clock = options.clock ?? systemClock;
         this.log = options.logger ?? fileLogger(options.paths.log);
         const settings = readSettings(options.paths.stateDir);
+        this.settings = settings;
         this.acquireLock();
         const secret = ensureSecret(options.paths.secret);
         this.store = new Store(options.paths.database);
@@ -23844,6 +23986,8 @@ var init_daemon = __esm({
       onStop = () => {
       };
       pluginsReady;
+      settings;
+      syncing = false;
       acquireLock() {
         const path = this.options.paths.lock;
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -23853,7 +23997,7 @@ var init_daemon = __esm({
             return;
           } catch (error40) {
             if (error40.code !== "EEXIST") throw error40;
-            const pid = Number(readFileSync8(path, "utf8").trim());
+            const pid = Number(readFileSync9(path, "utf8").trim());
             if (Number.isFinite(pid) && pid > 0 && pid !== process.pid && pidAlive(pid)) {
               throw new AlreadyRunning(`A watcher daemon is already running (pid ${pid}); socket ${this.options.paths.socket}`);
             }
@@ -23890,7 +24034,28 @@ var init_daemon = __esm({
         this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
         this.every(36e5, () => runRetention(this.store, this.clock.now()));
         this.every(6e4, () => this.checkIdle());
+        if (this.settings.pluginList && this.options.plugins !== false) {
+          setImmediate(() => void this.syncPlugins());
+          this.every(this.settings.pluginSyncHours * 36e5, () => this.syncPlugins());
+        }
         runRetention(this.store, this.clock.now());
+      }
+      /** Install or upgrade the plugins in the configured list; failures are logged, never fatal. */
+      async syncPlugins() {
+        const list = this.settings.pluginList;
+        if (!list || this.syncing) return;
+        this.syncing = true;
+        try {
+          const outcomes = await syncPlugins(this.options.paths, readPluginList(list), {
+            builtIn: this.options.sources.builtIn().map((adapter) => ({ type: adapter.type, ...adapter.hosts ? { hosts: adapter.hosts } : {} }))
+          });
+          for (const outcome of outcomes) (outcome.result === "failed" ? this.log.warn : this.log.info).call(this.log, `plugin sync: ${describeOutcome(outcome)}`);
+          if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) await this.plugins.reload();
+        } catch (error40) {
+          this.log.warn(`plugin sync: ${error40 instanceof Error ? error40.message : String(error40)}`);
+        } finally {
+          this.syncing = false;
+        }
       }
       every(ms, fn) {
         const timer = setInterval(() => {
@@ -23961,10 +24126,10 @@ var init_daemon = __esm({
 
 // src/cli/main.ts
 init_source();
-import { execFile as execFile2, spawn as spawn5 } from "node:child_process";
-import { mkdirSync as mkdirSync6, readFileSync as readFileSync9, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { execFile as execFile3, spawn as spawn5 } from "node:child_process";
+import { mkdirSync as mkdirSync6, readFileSync as readFileSync10, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join9 } from "node:path";
+import { dirname as dirname3, join as join10 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -24431,11 +24596,15 @@ async function runConformance(dir, options = {}) {
 init_host();
 init_install();
 init_manifest();
+init_sync();
+init_settings();
 init_sources();
 var PLUGIN_USAGE = `Usage: ssw plugin <command>
 
 Commands:
   install <dir>                        Install or upgrade a plugin from a directory
+  sync [--list <file>]                 Install or upgrade the plugins in a plugin list to the
+                                       release each repository publishes (default: settings pluginList)
   enable <name> | disable <name>       Let the daemon run a plugin, or stop it
   remove <name> [--purge]              Remove a plugin; --purge also deletes its state directory
   list [--json]                        Installed plugins, their state and accounts
@@ -24486,6 +24655,16 @@ async function pluginCommand(args) {
       const { plugin, previous } = installPlugin(paths, resolve(target), builtIns());
       console.log(previous ? `Upgraded ${plugin.name} ${previous.version} -> ${plugin.version}${plugin.enabled ? "" : " (disabled)"}.` : `Installed ${plugin.name} ${plugin.version}. Its state directory is ${pluginStateDir(paths, plugin.name)}.`);
       console.log(await reload());
+      return;
+    }
+    case "sync": {
+      const list = option(args, "--list")[0] ?? readSettings(paths.stateDir).pluginList;
+      if (!list) throw new Error("No plugin list: pass --list <file> or set pluginList in the watcher settings.");
+      const outcomes = await syncPlugins(paths, readPluginList(resolve(list)), { builtIn: builtIns() });
+      if (json4) console.log(JSON.stringify(outcomes, null, 2));
+      else for (const outcome of outcomes) console.log(describeOutcome(outcome));
+      if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) console.log(await reload());
+      if (outcomes.some((outcome) => outcome.result === "failed")) process.exitCode = 1;
       return;
     }
     case "enable":
@@ -24701,10 +24880,10 @@ function check3(label, ok, detail) {
 }
 function accounts(args) {
   const paths = resolvePaths();
-  const file2 = join9(paths.stateDir, "github-accounts.json");
+  const file2 = join10(paths.stateDir, "github-accounts.json");
   let map2 = {};
   try {
-    map2 = JSON.parse(readFileSync9(file2, "utf8")).accounts ?? {};
+    map2 = JSON.parse(readFileSync10(file2, "utf8")).accounts ?? {};
   } catch {
     map2 = {};
   }
@@ -24716,7 +24895,7 @@ function accounts(args) {
       map2[scope.toLowerCase()] = login3;
     } else delete map2[scope.toLowerCase()];
     mkdirSync6(paths.stateDir, { recursive: true, mode: 448 });
-    writeFileSync4(file2, `${JSON.stringify({ accounts: map2 }, null, 2)}
+    writeFileSync5(file2, `${JSON.stringify({ accounts: map2 }, null, 2)}
 `, { mode: 384 });
   } else if (action !== void 0) {
     throw new Error("Usage: ssw accounts [set <scope> <login> | clear <scope>]");
@@ -24740,7 +24919,7 @@ async function doctor() {
   }
   const targets = /* @__PURE__ */ new Map([["github.com", mappedAccount("github.com", void 0)]]);
   try {
-    const map2 = JSON.parse(readFileSync9(join9(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
+    const map2 = JSON.parse(readFileSync10(join10(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
     for (const [scope, login3] of Object.entries(map2)) targets.set(`${scope.split("/")[0]}|${login3}`, login3);
   } catch {
   }
@@ -24759,7 +24938,7 @@ async function doctor() {
   for (const [key, login3] of targets) {
     const host2 = key.split("|")[0];
     const ok = !!process.env["SSW_GITHUB_TOKEN"] || await new Promise(
-      (resolve2) => execFile2("gh", ["auth", "token", "--hostname", host2, ...login3 ? ["--user", login3] : []], { timeout: 1e4 }, (error40, stdout) => resolve2(!error40 && !!stdout.trim()))
+      (resolve2) => execFile3("gh", ["auth", "token", "--hostname", host2, ...login3 ? ["--user", login3] : []], { timeout: 1e4 }, (error40, stdout) => resolve2(!error40 && !!stdout.trim()))
     );
     const who = login3 ? `${login3} on ${host2}` : host2;
     const required2 = host2 !== "github.com" || !!login3;
@@ -24781,10 +24960,10 @@ async function doctor() {
 function installService() {
   const label = "io.github.session-source-watcher";
   if (process.platform === "darwin") {
-    const path = join9(homedir2(), "Library", "LaunchAgents", `${label}.plist`);
+    const path = join10(homedir2(), "Library", "LaunchAgents", `${label}.plist`);
     mkdirSync6(dirname3(path), { recursive: true });
     const args = [process.execPath, script, "daemon", "--no-idle-exit"].map((arg) => `    <string>${arg}</string>`).join("\n");
-    writeFileSync4(
+    writeFileSync5(
       path,
       `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24806,9 +24985,9 @@ Load it with: launchctl bootstrap gui/$(id -u) ${path}`);
     return;
   }
   if (process.platform === "linux") {
-    const path = join9(homedir2(), ".config", "systemd", "user", "session-source-watcher.service");
+    const path = join10(homedir2(), ".config", "systemd", "user", "session-source-watcher.service");
     mkdirSync6(dirname3(path), { recursive: true });
-    writeFileSync4(
+    writeFileSync5(
       path,
       `[Unit]
 Description=Session source watcher
