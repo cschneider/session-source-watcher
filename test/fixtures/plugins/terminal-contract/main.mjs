@@ -24,7 +24,8 @@ async function read({ final, dueUnits, now }) {
   if (coverage === "error") throw new Error("Read unavailable");
   return {
     units, cache: {}, terminal,
-    status: { state: status, label: status === "checking" ? "Checking record" : "Pending verification", turn: "none", tone: "active", icon: [] },
+    status: { state: status, label: status === "checking" ? "Checking record" : "Pending verification", turn: "none", tone: "active",
+      icon: [{ shape: "circle", attrs: { cx: 8, cy: 8, r: status === "checking" ? 5 : 3 } }] },
     // Include a proposed transition even on a rejected sweep to test the daemon's gate.
     ...(notify ? { terminalEvent: { category: "state", summary: { what: "Verification", detail: "Record verified" } } } : {}),
   };

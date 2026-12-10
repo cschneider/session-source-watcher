@@ -126,6 +126,7 @@ describe("source plugin terminal contract (protocol 1)", { timeout: 15_000 }, ()
     const enrolled = await adding;
     assert.equal(enrolled.checkedAt, fresh);
     assert.equal(enrolled.status?.state, "pending", "enrollment returns the covering read's status, even before the shared display debounces");
+    assert.deepEqual(enrolled.icon, [{ shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } }]);
     assert.equal((await list(waiting))[0]?.checkedAt, fresh);
   });
 

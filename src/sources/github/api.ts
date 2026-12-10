@@ -123,15 +123,19 @@ export class GitHubApi {
   }
 
   async login(host: string, scope?: string): Promise<string> {
+    return (await this.credentialAccount(host, scope)).account;
+  }
+
+  async credentialAccount(host: string, scope?: string): Promise<{ account: string; credentialVersion: string }> {
     const token = await this.tokenFor(host, scope);
     const key = `${host}:${createHash("sha256").update(token).digest("hex")}`;
     const cached = this.logins.get(key);
-    if (cached) return cached;
+    if (cached) return { account: cached, credentialVersion: key };
     const response = await this.get<{ login: string }>(host, "/user", { signal: AbortSignal.timeout(15_000), ...(scope ? { scope } : {}) });
     const login = response.body?.login;
     if (!login) throw new GitHubError("auth", "GitHub did not return the account for the token");
     this.logins.set(key, login);
-    return login;
+    return { account: login, credentialVersion: key };
   }
 
   async get<T>(

@@ -93,6 +93,48 @@ it("shares the provider call budget and respects existing rate-limit and authent
   assert.equal(h.source.reads, 2);
 });
 
+it("does not canonicalize a known plugin source during provider backoff", async (t) => {
+  const h = await startHarness();
+  t.after(() => h.cleanup());
+  const cli = await user(h.paths);
+  const adapter = await FakeAdapter.connect(h.paths);
+  Object.assign(h.source, { plugin: "sample", evidenceKind: { kind: "issue", kindVersion: 1 }, matches: () => true });
+  let canonicalizations = 0;
+  h.source.canonicalize = () => {
+    canonicalizations++;
+    return { key: "test/example", url: "https://test.example/example", locator: { name: "example" } };
+  };
+  await adapter.request("watch.add", input);
+  h.source.fail = { kind: "rate-limit", message: "Busy", retryAfterS: 120 };
+  await h.daemon.collector.tick();
+  const canonicalInput = { source: "https://test.example/example" };
+  assert.equal((await cli.request<SourceEvidence>("source.read", canonicalInput)).error?.retryAfterS, 120);
+  assert.equal(canonicalizations, 1, "the known watch URL does not resolve again");
+
+  h.clock.advance(121_000);
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.kind, "rate-limit");
+  assert.equal(canonicalizations, 2);
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.retryAfterS, 120);
+  assert.equal(canonicalizations, 2, "the previous read mapped this alias to the deferred budget");
+});
+
+it("retries a direct authentication failure after the same account rotates its credential", async (t) => {
+  const h = await startHarness();
+  t.after(() => h.cleanup());
+  const cli = await user(h.paths);
+  h.source.evidenceKind = { kind: "issue", kindVersion: 1 };
+  let credentialVersion = "first";
+  h.source.resolveAccount = async () => ({ account: "tester", budgetKey: "test:tester", credentialVersion });
+  h.source.fail = { kind: "auth", message: "Expired credential" };
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.kind, "auth");
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.retryAfterS, 24 * 3600);
+  assert.equal(h.source.reads, 1);
+  credentialVersion = "renewed";
+  h.source.fail = undefined;
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error, undefined);
+  assert.equal(h.source.reads, 2);
+});
+
 it("times out a one-time read and discards a late result", async (t) => {
   const h = await startHarness();
   t.after(() => h.cleanup());

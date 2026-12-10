@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import type { Urgency } from "../../core/model.js";
 import { unavailablePullRequestEvidence, type EvidenceField, type PullRequestEvidence } from "../../core/evidence.js";
-import type { HintGroup, HintResult, IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
+import type { AccountRef, HintGroup, HintResult, IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError } from "./api.js";
 
 export interface PullRequestLocator {
@@ -178,8 +178,9 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     };
   }
 
-  resolveAccount(locator: PullRequestLocator): Promise<string> {
-    return this.api.login(locator.host, `${locator.owner}/${locator.repo}`);
+  async resolveAccount(locator: PullRequestLocator): Promise<string | AccountRef> {
+    const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+    return { ...identity, budgetKey: `${this.type}:${identity.account}` };
   }
 
   readonly icon = PR_ICONS.open;

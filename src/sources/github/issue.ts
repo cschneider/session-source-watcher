@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { stableStringify } from "../../core/diff.js";
 import type { Urgency } from "../../core/model.js";
-import type { HintGroup, HintResult, IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
+import type { AccountRef, HintGroup, HintResult, IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError, type GitHubResponse } from "./api.js";
 import { unavailableSnapshot, type FieldValue, type KindSnapshot } from "../../core/evidenceKinds.js";
 
@@ -338,7 +338,10 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
     return { key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(), locator,
       url: `https://${locator.host}/${locator.owner}/${locator.repo}/issues/${locator.number}` };
   }
-  resolveAccount(locator: IssueLocator): Promise<string> { return this.api.login(locator.host, `${locator.owner}/${locator.repo}`); }
+  async resolveAccount(locator: IssueLocator): Promise<string | AccountRef> {
+    const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+    return { ...identity, budgetKey: `${this.type}:${identity.account}` };
+  }
 
   status(items: ReadonlyMap<string, StatusItem>): SourceStatus | undefined {
     const issue = items.get("issue")?.projection;

@@ -357,10 +357,13 @@ describe("plugin source adapter", () => {
   it("treats the union of a completed scan as one full read, but not after losing earlier chunks", async () => {
     replies = [
       { units: { notes: { outcome: "partial", items: [item("a"), item("b")], scan: { generation: "g1" } } }, cache: {} },
+      { units: { notes: { outcome: "full", items: [item("direct")] } }, cache: {} },
       { units: { notes: { outcome: "partial", items: [item("c")], scan: { generation: "g1", complete: true } } }, cache: {} },
     ];
     const first = await adapter.read(input({ dueUnits: ["notes"] }));
     assert.equal(first.units["notes"]?.outcome, "partial");
+    const direct = await adapter.read(input({ dueUnits: ["notes"], direct: true }));
+    assert.equal(direct.units["notes"]?.outcome, "full");
     const done = await adapter.read(input({ dueUnits: ["notes"] }));
     assert.equal(done.units["notes"]?.outcome, "full");
     assert.deepEqual((done.units["notes"] as { items: Array<{ key: string }> }).items.map((i) => i.key), ["a", "b", "c"]);
