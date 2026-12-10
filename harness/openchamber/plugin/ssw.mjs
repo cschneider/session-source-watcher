@@ -280,7 +280,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.19" : "dev";
+    RELEASE = true ? "0.6.20" : "dev";
   }
 });
 
@@ -24663,7 +24663,9 @@ async function pluginCommand(args) {
       const outcomes = await syncPlugins(paths, readPluginList(resolve(list)), { builtIn: builtIns() });
       if (json4) console.log(JSON.stringify(outcomes, null, 2));
       else for (const outcome of outcomes) console.log(describeOutcome(outcome));
-      if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) console.log(await reload());
+      if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) {
+        (json4 ? console.error : console.log)(await reload());
+      }
       if (outcomes.some((outcome) => outcome.result === "failed")) process.exitCode = 1;
       return;
     }
