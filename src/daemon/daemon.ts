@@ -15,6 +15,7 @@ import { runRetention } from "./retention.js";
 import { readSettings } from "./settings.js";
 import { IpcServer } from "./server.js";
 import { PluginManager } from "../plugin/manager.js";
+import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
 import type { HostTimings } from "../plugin/host.js";
 
 /** A first read usually takes a second or two; past this, `watch.add` returns without it. */
@@ -74,6 +75,8 @@ export class Daemon {
   private collecting = false;
   onStop: () => void = () => {};
   private readonly pluginsReady: Promise<void>;
+  private readonly settings: ReturnType<typeof readSettings>;
+  private syncing = false;
 
   constructor(private readonly options: DaemonOptions) {
     // Everything the daemon creates (database, socket, log) is private to the user.
@@ -82,6 +85,7 @@ export class Daemon {
     this.clock = options.clock ?? systemClock;
     this.log = options.logger ?? fileLogger(options.paths.log);
     const settings = readSettings(options.paths.stateDir);
+    this.settings = settings;
     this.acquireLock();
     const secret = ensureSecret(options.paths.secret);
     this.store = new Store(options.paths.database);
@@ -161,7 +165,29 @@ export class Daemon {
     this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
     this.every(3_600_000, () => runRetention(this.store, this.clock.now()));
     this.every(60_000, () => this.checkIdle());
+    if (this.settings.pluginList && this.options.plugins !== false) {
+      setImmediate(() => void this.syncPlugins());
+      this.every(this.settings.pluginSyncHours * 3_600_000, () => this.syncPlugins());
+    }
     runRetention(this.store, this.clock.now());
+  }
+
+  /** Install or upgrade the plugins in the configured list; failures are logged, never fatal. */
+  async syncPlugins(): Promise<void> {
+    const list = this.settings.pluginList;
+    if (!list || this.syncing) return;
+    this.syncing = true;
+    try {
+      const outcomes = await syncPlugins(this.options.paths, readPluginList(list), {
+        builtIn: this.options.sources.builtIn().map((adapter) => ({ type: adapter.type, ...(adapter.hosts ? { hosts: adapter.hosts } : {}) })),
+      });
+      for (const outcome of outcomes) (outcome.result === "failed" ? this.log.warn : this.log.info).call(this.log, `plugin sync: ${describeOutcome(outcome)}`);
+      if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) await this.plugins.reload();
+    } catch (error) {
+      this.log.warn(`plugin sync: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.syncing = false;
+    }
   }
 
   private every(ms: number, fn: () => unknown): void {

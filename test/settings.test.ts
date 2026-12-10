@@ -15,12 +15,12 @@ it("loads defaults and validates per-user settings", () => {
   try {
     assert.deepEqual(readSettings(dir), {
       batchSeconds: 30, githubIssuePollSeconds: 300, githubPullRequestPollSeconds: 300, githubWorkflowRunPollSeconds: 60,
-      activePollSeconds: 30, activeWindowSeconds: 600,
+      activePollSeconds: 30, activeWindowSeconds: 600, pluginSyncHours: 6,
     });
     writeFileSync(path, JSON.stringify({ batchSeconds: 10, githubIssuePollSeconds: 300 }));
     assert.equal(readSettings(dir).batchSeconds, 10);
     assert.equal(readSettings(dir).githubIssuePollSeconds, 300);
-    for (const invalid of ["{", '{"batchSeconds":4}', '{"batchSeconds":31}', '{"lowSeconds":15}', '{"githubIssuePollSeconds":29}', '{"githubPullRequestPollSeconds":"30"}', '{"activePollSeconds":29}', '{"activeWindowSeconds":0}', '{"unknown":1}']) {
+    for (const invalid of ["{", '{"batchSeconds":4}', '{"batchSeconds":31}', '{"lowSeconds":15}', '{"githubIssuePollSeconds":29}', '{"githubPullRequestPollSeconds":"30"}', '{"activePollSeconds":29}', '{"activeWindowSeconds":0}', '{"pluginList":"relative.json"}', '{"pluginSyncHours":0}', '{"unknown":1}']) {
       writeFileSync(path, invalid);
       assert.throws(() => readSettings(dir), /Invalid watcher settings/);
     }

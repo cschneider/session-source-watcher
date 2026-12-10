@@ -7,6 +7,8 @@ import { runConformance } from "../plugin/conformance.js";
 import { pluginEnv, resolveCommand } from "../plugin/host.js";
 import { installPlugin, pluginStateDir, readInstalled, removePlugin, setEnabled, verifyFiles } from "../plugin/install.js";
 import { loadManifest } from "../plugin/manifest.js";
+import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
+import { readSettings } from "../daemon/settings.js";
 import type { PluginStatus } from "../plugin/manager.js";
 import { defaultSources } from "./sources.js";
 
@@ -14,6 +16,8 @@ export const PLUGIN_USAGE = `Usage: ssw plugin <command>
 
 Commands:
   install <dir>                        Install or upgrade a plugin from a directory
+  sync [--list <file>]                 Install or upgrade the plugins in a plugin list to the
+                                       release each repository publishes (default: settings pluginList)
   enable <name> | disable <name>       Let the daemon run a plugin, or stop it
   remove <name> [--purge]              Remove a plugin; --purge also deletes its state directory
   list [--json]                        Installed plugins, their state and accounts
@@ -72,6 +76,16 @@ export async function pluginCommand(args: string[]): Promise<void> {
         ? `Upgraded ${plugin.name} ${previous.version} -> ${plugin.version}${plugin.enabled ? "" : " (disabled)"}.`
         : `Installed ${plugin.name} ${plugin.version}. Its state directory is ${pluginStateDir(paths, plugin.name)}.`);
       console.log(await reload());
+      return;
+    }
+    case "sync": {
+      const list = option(args, "--list")[0] ?? readSettings(paths.stateDir).pluginList;
+      if (!list) throw new Error("No plugin list: pass --list <file> or set pluginList in the watcher settings.");
+      const outcomes = await syncPlugins(paths, readPluginList(resolve(list)), { builtIn: builtIns() });
+      if (json) console.log(JSON.stringify(outcomes, null, 2));
+      else for (const outcome of outcomes) console.log(describeOutcome(outcome));
+      if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) console.log(await reload());
+      if (outcomes.some((outcome) => outcome.result === "failed")) process.exitCode = 1;
       return;
     }
     case "enable":
