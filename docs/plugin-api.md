@@ -233,6 +233,9 @@ read the source, such as `user@instance`. `budgetKey` groups accounts that
 share provider limits, such as one sign-in used for two services: a budget and
 a rate limit apply to every source with the same key. Throw `-32010` when no
 account is signed in; the watch is refused with the sign-in command.
+The daemon may call `resolveAccount` with a known locator before re-running
+`canonicalize` to check the current account's provider budget. Use the current
+credentials and reject locators that are no longer valid for those credentials.
 
 ### `read`
 

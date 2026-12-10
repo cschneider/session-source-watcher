@@ -118,6 +118,39 @@ it("does not canonicalize a known plugin source during provider backoff", async 
   assert.equal(canonicalizations, 2, "the previous read mapped this alias to the deferred budget");
 });
 
+it("does not carry plugin backoff across an account switch via a watch or cached route", async (t) => {
+  const h = await startHarness();
+  t.after(() => h.cleanup());
+  const cli = await user(h.paths);
+  const adapter = await FakeAdapter.connect(h.paths);
+  Object.assign(h.source, { plugin: "sample", evidenceKind: { kind: "issue", kindVersion: 1 }, matches: () => true });
+  const canonicalInput = { source: "https://test.example/example" };
+  h.source.canonicalize = () => ({ key: "test/example", url: canonicalInput.source, locator: { name: "example" } });
+  let account = "account-a";
+  h.source.resolveAccount = async () => ({ account, budgetKey: account });
+  const limited = { kind: "rate-limit", message: "Busy", retryAfterS: 120 } as const;
+  await adapter.request("watch.add", input);
+  h.source.fail = limited;
+  await h.daemon.collector.tick();
+
+  account = "account-b";
+  h.source.fail = undefined;
+  assert.equal((await cli.request<SourceEvidence>("source.read", canonicalInput)).error, undefined, "a cold read ignores account A's stored watch backoff");
+  assert.equal(h.source.lastInput?.account, "account-b");
+
+  account = "account-a";
+  h.clock.advance(121_000);
+  h.source.fail = limited;
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.kind, "rate-limit", "account A's alias now carries a deferred budget hint");
+  account = "account-b";
+  h.source.fail = undefined;
+  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error, undefined, "account A's alias hint cannot defer account B");
+  assert.equal(h.source.lastInput?.account, "account-b");
+
+  account = "account-a";
+  assert.equal((await cli.request<SourceEvidence>("source.read", canonicalInput)).error?.retryAfterS, 120, "account A's budget stays deferred");
+});
+
 it("retries a direct authentication failure after the same account rotates its credential", async (t) => {
   const h = await startHarness();
   t.after(() => h.cleanup());
