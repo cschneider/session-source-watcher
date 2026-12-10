@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.14" : "dev";
+    RELEASE = true ? "0.6.15" : "dev";
   }
 });
 
@@ -12601,6 +12601,7 @@ var init_protocol = __esm({
       status: sourceStatus.optional(),
       evidence: evidence.optional(),
       terminal: external_exports.string().min(1).max(50).optional(),
+      terminalEvent: external_exports.object({ category, summary }).strict().optional(),
       calls: external_exports.number().int().nonnegative().max(1e4).optional(),
       rateLimit: external_exports.object({ remaining: external_exports.number().int().nonnegative(), limit: external_exports.number().int().positive(), resetAt: epochMs2 }).strict().optional(),
       error: external_exports.object({
@@ -20107,6 +20108,13 @@ CREATE TABLE plugin_accounts (
 `,
       `
 CREATE INDEX observations_by_latest ON observations (group_id, category, observed_at DESC, occurred_at DESC, id DESC);
+`,
+      `
+-- A shared checkpoint cannot establish that a read included a particular subscription.
+ALTER TABLE subscriptions ADD COLUMN first_read_at INTEGER;
+ALTER TABLE subscriptions ADD COLUMN first_read_status_json TEXT;
+-- A terminal transition is visible only to the subscription it confirmed.
+ALTER TABLE observations ADD COLUMN subscription_id TEXT REFERENCES subscriptions(id);
 `
     ];
   }
@@ -20604,9 +20612,9 @@ var init_app = __esm({
             delivery,
             support?.version ?? null
           );
-          if (hasRead && !adapter.baselineItems) this.completeBaseline(id4);
+          if (hasRead && !adapter.baselineItems && !adapter.plugin) this.completeBaseline(id4);
           this.refreshCadence(group.id);
-          if (this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
+          if (adapter.plugin || this.usesActivePolling(adapter.type) || delivery === "structured") this.scheduleWake(group.id, now);
           this.audit(actor, "watch.add", id4, { source: key, changes, reason: params.reason });
           return { subscription: this.store.get("SELECT * FROM subscriptions WHERE id = ?", id4), created: true };
         });
@@ -20614,14 +20622,21 @@ var init_app = __esm({
         if (result.created) this.emit("events", binding.id);
         if (result.created && result.subscription.delivery === "chat") await this.awaitFirstRead(result.subscription.id);
         const subscription = this.store.get("SELECT * FROM subscriptions WHERE id = ?", result.subscription.id) ?? result.subscription;
-        return { ...this.view(subscription), created: result.created };
+        const view = this.view(subscription);
+        if (adapter.plugin && result.created && delivery === "chat") {
+          delete view.status;
+          const status = safeStatus(json3(subscription.first_read_status_json, void 0));
+          if (status) view.status = status;
+          view.checkedAt = iso(subscription.first_read_at);
+        }
+        return { ...view, created: result.created };
       }
       /** Wait, up to `firstReadWaitMs` of wall time, until the watch's source has a completed read. */
       async awaitFirstRead(subscriptionId) {
         const deadline = Date.now() + this.firstReadWaitMs;
         for (; ; ) {
           const subscription = this.store.get("SELECT * FROM subscriptions WHERE id = ?", subscriptionId);
-          if (!subscription || this.view(subscription).checkedAt !== null) return;
+          if (!subscription || subscription.state !== "active" || this.view(subscription).checkedAt !== null) return;
           const remaining = deadline - Date.now();
           if (remaining <= 0) return;
           await this.waitForViewChange(this.viewRevision, remaining);
@@ -20941,14 +20956,17 @@ var init_app = __esm({
       }
       view(subscription) {
         const group = this.store.get("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id);
+        const firstReadPending = subscription.first_read_at === null && subscription.state === "active" && this.sources.has(group.source_type) && !!this.sources.get(group.source_type).plugin;
         const changes = json3(subscription.changes_json, []);
         const latest = changes.length ? this.store.get(
           `SELECT observed_at, kind, category, summary_json FROM observations
        WHERE group_id = ? AND category IN (${changes.map(() => "?").join(",")})
+         AND (subscription_id IS NULL OR subscription_id = ?)
          AND kind IN ('created', 'updated', 'removed', 'transition')
        ORDER BY observed_at DESC, occurred_at DESC, id DESC LIMIT 1`,
           group.id,
-          ...changes
+          ...changes,
+          subscription.id
         ) : void 0;
         const latestSummary = latest ? json3(latest.summary_json, {}) : void 0;
         const threadRoot = this.sources.has(group.source_type) && this.sources.get(group.source_type).evidenceKind?.kind === "thread" ? this.store.get(
@@ -20994,6 +21012,7 @@ var init_app = __esm({
         let coverage = coverageText(checkpoints);
         if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
         else if (!this.sources.has(group.source_type)) coverage = `unavailable: source type ${group.source_type} is not installed`;
+        else if (firstReadPending) coverage = group.health === "degraded" ? `first read pending; ${coverage}` : "first read pending";
         return {
           id: subscription.id,
           label: watchLabel(subscription.id),
@@ -21023,12 +21042,12 @@ var init_app = __esm({
           revision: subscription.revision,
           expiresAt: iso(subscription.expires_at),
           until: policy.until ?? [],
-          checkedAt: iso(lastRead),
-          ...rootPreview?.quote ? { threadContext: {
+          checkedAt: iso(firstReadPending ? null : lastRead),
+          ...!firstReadPending && rootPreview?.quote ? { threadContext: {
             quote: rootPreview.quote,
             ...rootPreview.actor ? { actor: rootPreview.actor } : {}
           } } : {},
-          ...latest && latestSummary ? { latestUpdate: {
+          ...!firstReadPending && latest && latestSummary ? { latestUpdate: {
             observedAt: new Date(latest.observed_at).toISOString(),
             kind: latest.kind,
             category: latest.category,
@@ -21042,8 +21061,8 @@ var init_app = __esm({
           headRef,
           headRepo,
           ...typeof commitCount === "number" ? { commitCount } : {},
-          ...status ? { status } : {},
-          icon: status?.icon.length ? [...status.icon] : icon
+          ...!firstReadPending && status ? { status } : {},
+          icon: !firstReadPending && status?.icon.length ? [...status.icon] : icon
         };
       }
       list(actor, session) {
@@ -21516,14 +21535,15 @@ var init_collector = __esm({
           ])
         );
         const snapshotRequired = subscriptions.some((subscription) => subscription.delivery === "structured" && subscription.evidence_fingerprint === null);
-        const dueUnits = adapter.units.map((unit) => unit.name).filter((unit) => group.state === "final-sweep" || snapshotRequired || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+        const firstReadPending = adapter.plugin && subscriptions.some((subscription) => subscription.first_read_at === null);
+        const dueUnits = adapter.units.map((unit) => unit.name).filter((unit) => group.state === "final-sweep" || snapshotRequired || firstReadPending || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
         if (!dueUnits.length) {
           const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
           return this.postpone(group, Math.max(now + 1e3, next));
         }
         const items2 = this.loadItems(group.id);
         let cadenceS = this.cadence(group, adapter, subscriptions, now);
-        if (!this.app.usesActivePolling(group.source_type) && group.terminal && group.state === "active") cadenceS *= 10;
+        if (!firstReadPending && !this.app.usesActivePolling(group.source_type) && group.terminal && group.state === "active") cadenceS *= 10;
         const deadlineMs = readDeadlineMs(adapter);
         const result = await this.readWithBudget(adapter, _Collector.budgetKey(group), {
           key: group.source_key,
@@ -21654,9 +21674,14 @@ var init_collector = __esm({
       /** Apply one read atomically. Returns the bindings that received events. */
       commit(group, adapter, captured, result, cadenceS) {
         const now = this.clock.now();
+        if (adapter.plugin) this.expireSubscriptions(now);
         const affected = /* @__PURE__ */ new Set();
         const observed = this.store.tx(() => {
           const current = this.store.get("SELECT * FROM collection_groups WHERE id = ?", group.id);
+          const completePluginRead = !!adapter.plugin && !result.error && adapter.units.every(({ name: name3 }) => {
+            const outcome = result.units[name3]?.outcome;
+            return outcome === "full" || outcome === "delta" || outcome === "unchanged";
+          });
           const known = this.loadItems(group.id);
           const completedUnits = new Set(
             this.store.all("SELECT unit FROM checkpoints WHERE group_id = ? AND complete_through IS NOT NULL", group.id).map((r) => r.unit)
@@ -21721,9 +21746,9 @@ var init_collector = __esm({
           const observations = [...diff.observations, ...statusObservation ? [statusObservation] : []];
           const subscriptions = captured.map((c) => ({ captured: c, row: this.store.get("SELECT * FROM subscriptions WHERE id = ?", c.id) })).filter((entry) => !!entry.row && entry.row.state === "active" && entry.row.generation === entry.captured.generation);
           const activePolling = this.app.usesActivePolling(group.source_type);
-          const wokeDuringRead = activePolling && this.store.all("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id).some((subscription) => {
+          const wokeDuringRead = (activePolling || !!adapter.plugin) && this.store.all("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id).some((subscription) => {
             const before = captured.find((entry) => entry.id === subscription.id);
-            return !before || (subscription.active_until ?? 0) > (before.activeUntil ?? 0);
+            return !before || activePolling && (subscription.active_until ?? 0) > (before.activeUntil ?? 0);
           });
           const awakened = /* @__PURE__ */ new Set();
           for (const observation of observations) {
@@ -21764,6 +21789,7 @@ var init_collector = __esm({
             }
             for (const { row } of subscriptions) {
               if (row.delivery !== "chat") continue;
+              if (adapter.plugin && row.baselined_at === null) continue;
               const changes = json3(row.changes_json, []);
               if (!changes.includes(observation.category)) continue;
               if (activePolling) awakened.add(row.id);
@@ -21807,6 +21833,16 @@ var init_collector = __esm({
             this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?", now + this.app.settings.activeWindowSeconds * 1e3, id4);
           }
           for (const { row } of subscriptions) {
+            if (completePluginRead && row.first_read_at === null) {
+              const firstStatus = safeStatus(result.status);
+              this.store.run(
+                "UPDATE subscriptions SET first_read_at = ?, first_read_status_json = ? WHERE id = ?",
+                now,
+                firstStatus ? JSON.stringify(firstStatus) : null,
+                row.id
+              );
+              affected.add(row.binding_id);
+            }
             if (row.delivery === "structured") {
               const evidence2 = result.evidence ?? (group.source_type === "github.pull_request" ? unavailablePullRequestEvidence(now) : void 0);
               if (evidence2 && this.recordEvidence(current, row, evidence2, now)) {
@@ -21817,18 +21853,21 @@ var init_collector = __esm({
                   row.id
                 );
               }
-            } else if (row.baselined_at === null && !(adapter.baselineItems && Object.values(result.units).some((unit) => unit.outcome === "failed"))) {
+            } else if (row.baselined_at === null && (!adapter.plugin || completePluginRead) && !(adapter.baselineItems && Object.values(result.units).some((unit) => unit.outcome === "failed"))) {
               this.app.completeBaseline(row.id);
               affected.add(row.binding_id);
             }
           }
-          this.applyTerminal(current, result, subscriptions.map((s) => s.row), affected);
-          const failures = result.error ? current.failures + 1 : 0;
+          const covered = subscriptions.map((s) => s.row);
+          const failedSweep = !!adapter.plugin && group.state === "final-sweep" && !completePluginRead;
+          if (adapter.plugin) this.applyPluginTerminal(group, current, adapter, result, completePluginRead, covered, affected, now);
+          else this.applyTerminal(current, result, covered, affected);
+          const failures = result.error || failedSweep ? current.failures + 1 : 0;
           const anyGap = Object.values(result.units).some((u) => u.outcome === "partial" || u.outcome === "failed");
-          let health = anyGap || result.error ? "degraded" : "fresh";
+          let health = anyGap || result.error || failedSweep ? "degraded" : "fresh";
           const liveSubscriptions = this.store.all("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
           let nextCadence = this.cadence(current, adapter, liveSubscriptions, now);
-          if (!activePolling && current.terminal && current.state === "active") nextCadence *= 10;
+          if (!activePolling && current.terminal && current.state === "active" && !wokeDuringRead) nextCadence *= 10;
           if (wokeDuringRead) {
             this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, group.id);
           } else if (nextCadence < cadenceS) {
@@ -21848,13 +21887,15 @@ var init_collector = __esm({
             } else {
               nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1e3 * 2 ** failures);
             }
+          } else if (failedSweep) {
+            nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1e3 * 2 ** failures);
           }
-          if (!result.error && wokeDuringRead) nextRun = now;
+          if (!failures && wokeDuringRead) nextRun = now;
           const dueTimes = this.store.all("SELECT next_due_at FROM checkpoints WHERE group_id = ? AND unit <> 'state'", group.id).map((r) => r.next_due_at);
-          if (!result.error && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1e3, Math.min(...dueTimes)));
+          if (!failures && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1e3, Math.min(...dueTimes)));
           const after = this.store.get("SELECT * FROM collection_groups WHERE id = ?", group.id);
-          if (after.state === "final-sweep" && !result.error) nextRun = now;
-          else if (!result.error && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
+          if (after.state === "final-sweep" && !failures) nextRun = now;
+          else if (!failures && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
           this.store.run(
             `UPDATE collection_groups SET cache_json = ?, failures = ?, health = ?, last_error = ?, next_run_at = ?, lease_owner = NULL, lease_until = NULL
          WHERE id = ?`,
@@ -21964,19 +22005,70 @@ var init_collector = __esm({
           this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, group.id);
           return;
         }
-        for (const subscription of subscriptions) {
-          const until = json3(subscription.policy_json, {}).until ?? [];
-          if (until.includes(terminal)) {
-            this.store.run("UPDATE subscriptions SET state = 'completed', revision = revision + 1 WHERE id = ?", subscription.id);
-            affected.add(subscription.binding_id);
+        this.completeTerminal(group.id, this.matchTerminal(subscriptions, terminal), affected);
+      }
+      applyPluginTerminal(readGroup, current, adapter, result, complete2, subscriptions, affected, now) {
+        const { terminal, terminalEvent } = result;
+        const matching = terminal ? this.matchTerminal(subscriptions, terminal) : [];
+        if (readGroup.state !== "final-sweep") {
+          if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
+            this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
+          } else if (complete2 && !terminal && current.terminal) {
+            this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
           }
+          return;
+        }
+        if (!complete2 || !terminal || terminal !== readGroup.terminal || terminal !== current.terminal || current.state !== "final-sweep") {
+          this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
+          return;
+        }
+        for (const subscription of matching) {
+          if (terminalEvent && subscription.delivery === "chat" && json3(subscription.changes_json, []).includes(terminalEvent.category)) {
+            const { category: category2, summary: summary2 } = terminalEvent;
+            const policy = json3(subscription.policy_json, {});
+            const urgency3 = policy.urgency?.[category2] ?? adapter.urgency(category2, summary2, "transition");
+            const observation = ulid3(now);
+            this.store.run(
+              `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
+           VALUES (?, ?, ?, ?, 'transition', ?, ?, ?, ?, ?)`,
+              observation,
+              current.id,
+              `terminal:${subscription.id}`,
+              subscription.generation,
+              category2,
+              terminal,
+              now,
+              JSON.stringify(summary2),
+              subscription.id
+            );
+            this.store.run(
+              `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+              ulid3(now),
+              subscription.id,
+              subscription.generation,
+              observation,
+              urgency3,
+              now
+            );
+          }
+        }
+        this.completeTerminal(current.id, matching, affected);
+      }
+      matchTerminal(subscriptions, terminal) {
+        return subscriptions.filter((subscription) => json3(subscription.policy_json, {}).until?.includes(terminal));
+      }
+      completeTerminal(groupId, subscriptions, affected) {
+        for (const subscription of subscriptions) {
+          this.store.run("UPDATE subscriptions SET state = 'completed', revision = revision + 1 WHERE id = ?", subscription.id);
+          affected.add(subscription.binding_id);
         }
         const remaining = this.store.get(
           "SELECT count(*) AS n FROM subscriptions WHERE group_id = ? AND state IN ('active', 'paused', 'suspended')",
-          group.id
+          groupId
         ).n;
-        this.store.run("UPDATE collection_groups SET state = ? WHERE id = ?", remaining ? "active" : "completed", group.id);
-        this.app.refreshCadence(group.id);
+        this.store.run("UPDATE collection_groups SET state = ? WHERE id = ?", remaining ? "active" : "completed", groupId);
+        this.app.refreshCadence(groupId);
       }
     };
   }
@@ -22665,8 +22757,10 @@ function runRetention(store, now) {
          AND NOT EXISTS (SELECT 1 FROM events e WHERE e.observation_id = observations.id)
          AND id IS NOT (SELECT latest.id FROM observations latest
            WHERE latest.group_id = observations.group_id AND latest.category = observations.category
+             AND latest.subscription_id IS observations.subscription_id
              AND latest.kind IN ('created', 'updated', 'removed', 'transition')
-             AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = latest.group_id AND s.state <> 'removed')
+             AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = latest.group_id AND s.state <> 'removed'
+               AND (latest.subscription_id IS NULL OR latest.subscription_id = s.id))
            ORDER BY latest.observed_at DESC, latest.occurred_at DESC, latest.id DESC LIMIT 1)`,
       now - 7 * DAY
     );
@@ -23205,14 +23299,17 @@ var init_adapter = __esm({
         } catch (error40) {
           return this.thrown(input, error40);
         }
-        const problem = this.invalid(reply, due);
+        const problem = this.invalid(reply, due) ?? (input.final && input.dueUnits.some((unit) => !reply.units[unit]) ? "final read did not return every due unit" : void 0);
         if (problem) {
           this.host.log("error", `invalid read result: ${problem}`);
           return this.failed(input, { kind: "server", message: `invalid result from ${this.plugin}: ${problem}` });
         }
         const result = { units: {}, cache: reply.cache };
         const key = input.key ?? JSON.stringify(input.locator);
-        for (const [unit, outcome] of Object.entries(reply.units)) result.units[unit] = this.unitResult(key, unit, outcome, input.checkpoints.has(unit));
+        for (const [unit, outcome] of Object.entries(reply.units)) {
+          const normalized = this.unitResult(key, unit, outcome, input.checkpoints.has(unit));
+          result.units[unit] = input.final && outcome.outcome === "partial" ? outcome : normalized;
+        }
         if (reply.nextDueS) result.nextDueS = reply.nextDueS;
         if (reply.status) result.status = reply.status;
         if (reply.calls !== void 0) result.calls = reply.calls;
@@ -23225,6 +23322,7 @@ var init_adapter = __esm({
           if (this.defaults.until.includes(reply.terminal)) result.terminal = reply.terminal;
           else this.host.log("warn", `terminal state ${reply.terminal} is not declared in defaults.until; ignored`);
         }
+        if (reply.terminalEvent) result.terminalEvent = reply.terminalEvent;
         if (reply.evidence !== void 0) {
           const evidence2 = this.evidence(reply.evidence);
           if (evidence2) result.evidence = evidence2;
@@ -23260,6 +23358,9 @@ var init_adapter = __esm({
       }
       /** Rules the schema cannot express; a violation fails the whole read. */
       invalid(reply, due) {
+        if (reply.terminalEvent && !this.categories.includes(reply.terminalEvent.category)) {
+          return `terminalEvent.category: ${reply.terminalEvent.category} is not declared`;
+        }
         let count = 0;
         const keys = /* @__PURE__ */ new Set();
         for (const [unit, outcome] of Object.entries(reply.units)) {
