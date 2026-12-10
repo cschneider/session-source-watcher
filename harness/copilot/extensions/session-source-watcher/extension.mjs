@@ -357,7 +357,7 @@ summary{cursor:pointer}.tone-active{color:#1a7f37}.tone-draft{color:#59636e}.ton
 @media(prefers-color-scheme:dark){.change{border-color:#30363d}.badge{background:#121d2f;color:#4493f8}.badge.attn{background:#272115;color:#d29922}}
 h2.group{font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.8;margin:14px 0 4px}h2.group-blocked{color:#9a6700;opacity:1}
 @media(prefers-color-scheme:dark){h2.group-blocked{color:#d29922}}
-.label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{clear:right;margin:2px 0 0 24px}
+.label{font-size:12px;font-weight:600;margin-left:4px}.row summary{overflow-wrap:anywhere}.summary{clear:right;margin:2px 0 0 24px}.progress{display:flex;align-items:center;gap:6px}.bar{display:inline-flex;width:120px;height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden;flex:none}.seg{height:100%}.tone-bg-active{background:#1a7f37}.tone-bg-draft{background:#8c959f}.tone-bg-done{background:#8250df}.tone-bg-closed{background:#cf222e}.tone-bg-attention{background:#bf8700}
 .latest{display:flex;gap:.3em;white-space:nowrap;overflow:hidden}.latest>:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
 .thread-context{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .actions{float:right}.ibtn{margin:0 0 0 2px;padding:1px 4px;border:1px solid transparent;background:none;opacity:.6}.ibtn:hover{opacity:1;border-color:#d0d7de}.ibtn .icon{margin:0}
@@ -398,6 +398,21 @@ function link(text, href) {
     void globalThis.watcherHost.openUrl(href).catch((error) => { document.getElementById("error").textContent = error.message; });
   };
   return a;
+}
+// Progress toward the terminal state: a bar split into the plugin's segments, then "done/total".
+function progressBar(progress) {
+  const wrap = el("div", undefined, "meta summary progress");
+  const bar = el("span", undefined, "bar");
+  const parts = progress.segments?.length ? progress.segments : [{ label: "done", count: progress.done, tone: "done" }];
+  for (const part of parts) {
+    if (!part.count) continue;
+    const seg = el("span", undefined, "seg tone-bg-" + part.tone);
+    seg.style.width = (100 * part.count / progress.total) + "%";
+    seg.title = part.count + " " + part.label;
+    bar.append(seg);
+  }
+  wrap.append(bar, el("span", " " + progress.done + "/" + progress.total + (progress.segments?.length ? " \xB7 " + progress.segments.filter((s) => s.count).map((s) => s.count + " " + s.label).join(" \xB7 ") : "")));
+  return wrap;
 }
 function sourceLabel(key, url, type) {
   if (type && !type.includes(".")) {
@@ -629,7 +644,7 @@ async function load(background = false) {
       row.open = expanded.has(watch.label) ? expanded.get(watch.label) : gaps > 0;
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
-      head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url, watch.source.type), watch.source.url));
+      head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.status?.title || sourceLabel(watch.source.key, watch.source.url, watch.source.type), watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
       if (watch.commitCount !== undefined) head.append(el("span", " \xB7 " + watch.commitCount + (watch.commitCount === 1 ? " commit" : " commits"), "meta"));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
@@ -651,7 +666,9 @@ async function load(background = false) {
       if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
+      if (watch.status?.detail) head.append(el("div", watch.status.detail, "meta summary"));
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      if (watch.status?.progress) head.append(progressBar(watch.status.progress));
       if (watch.threadContext) {
         const context = el("div", undefined, "meta summary thread-context");
         const text = [watch.threadContext.actor ? "@" + watch.threadContext.actor : "", watch.threadContext.quote].filter(Boolean).join(" \xB7 ");
@@ -661,6 +678,7 @@ async function load(background = false) {
       }
       head.append(latestUpdateRow(watch, data.latestUpdatesOmitted));
       row.append(head);
+      if (watch.status?.title) row.append(el("div", watch.source.url, "meta"));
       row.append(el("div", watch.label + " \xB7 " + watch.state + " \xB7 " + watch.health + " \xB7 " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " \xB7 coverage " + watch.coverage, "meta"));
       if (watch.signIn) row.append(el("div", "Sign in to " + watch.signIn.plugin + " as " + watch.signIn.account + ": " + watch.signIn.hint, "meta"));
@@ -5123,7 +5141,9 @@ function describe(watch) {
   const status = watch.status ? ` [${watch.status.label}${watch.status.summary ? `: ${watch.status.summary}` : ""}]` : "";
   const delivery = watch.delivery === "structured" ? ` \xB7 structured (${watch.structuredBaseline})${watch.deliveryGap ? ` \xB7 ${watch.deliveryGap}` : ""}` : "";
   const signIn = watch.signIn ? ` \xB7 sign-in required: ${watch.signIn.hint}` : "";
-  return `${watch.label}: ${sourceName(watch.source)}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
+  const name = watch.status?.title ? `${watch.status.title} (${watch.source.url})` : sourceName(watch.source);
+  const progress = watch.status?.progress ? ` ${watch.status.progress.done}/${watch.status.progress.total}` : "";
+  return `${watch.label}: ${name}${status}${progress} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
 }
 var watchArg, revisionArg, changesArg, TOOLS;
 var init_tools = __esm({

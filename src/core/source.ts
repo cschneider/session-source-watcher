@@ -209,11 +209,24 @@ export interface SourceStatus {
   label: string;
   /** One line explaining the state, such as "2 approvals · 2/2 checks passed". Changes of it alone are not reported. */
   summary?: string;
+  /** Readable name for the watched resource, such as "eventing-proxy @ cluster-a"; shown instead of the URL. */
+  title?: string;
+  /** A second line naming what is watched, such as "namespace · :1.4.4 · generation ≥26". */
+  detail?: string;
+  /** Progress toward the terminal state, such as pods or fleet targets. Changes of it alone are not reported. */
+  progress?: StatusProgress;
   turn: StatusTurn;
   /** Urgency of a change into this status; defaults to batched when it is the session's turn, otherwise passive. */
   urgency?: Urgency;
   tone: StatusTone;
   icon: readonly IconPart[];
+}
+
+export interface StatusProgress {
+  done: number;
+  total: number;
+  /** Optional breakdown of total, such as verified/rolling/waiting/blocked, in display order. */
+  segments?: readonly { label: string; count: number; tone: StatusTone }[];
 }
 
 const ICON_ATTRS: Record<IconPart["shape"], readonly string[]> = {
@@ -245,14 +258,41 @@ export function safeIcon(parts: unknown): IconPart[] {
 const TURNS: readonly StatusTurn[] = ["session", "others", "none"];
 const URGENCIES: readonly Urgency[] = ["immediate", "batched", "low", "passive"];
 
+function line(value: unknown, max: number): string {
+  return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "";
+}
+
+const count = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : undefined;
+
+export function safeProgress(progress: unknown): StatusProgress | undefined {
+  if (!progress || typeof progress !== "object") return undefined;
+  const { done, total, segments } = progress as StatusProgress;
+  const d = count(done), t = count(total);
+  if (d === undefined || t === undefined || t === 0 || d > t) return undefined;
+  const safe = Array.isArray(segments)
+    ? segments.slice(0, 6).flatMap((segment) => {
+        const label = line(segment?.label, 20), n = count(segment?.count);
+        return label && n !== undefined ? [{ label, count: n, tone: TONES.includes(segment.tone) ? segment.tone : "active" as StatusTone }] : [];
+      })
+    : [];
+  return { done: d, total: t, ...(safe.length ? { segments: safe } : {}) };
+}
+
 export function safeStatus(status: SourceStatus | undefined): SourceStatus | undefined {
   if (!status || typeof status.state !== "string" || !status.state || typeof status.label !== "string") return undefined;
   const turn = TURNS.includes(status.turn) ? status.turn : "others";
-  const summary = typeof status.summary === "string" ? status.summary.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) : "";
+  const summary = line(status.summary, 120);
+  const title = line(status.title, 100);
+  const detail = line(status.detail, 200);
+  const progress = safeProgress(status.progress);
   return {
     state: status.state.slice(0, 40),
     label: status.label.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 40),
     ...(summary ? { summary } : {}),
+    ...(title ? { title } : {}),
+    ...(detail ? { detail } : {}),
+    ...(progress ? { progress } : {}),
     turn,
     urgency: status.urgency && URGENCIES.includes(status.urgency) ? status.urgency : turn === "session" ? "batched" : "passive",
     tone: TONES.includes(status.tone) ? status.tone : "active",

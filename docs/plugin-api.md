@@ -313,6 +313,12 @@ Other result fields:
   `label`, optional `summary`, `turn` (`session`, `others` or `none`), optional
   `urgency`, `tone` and `icon`. A new state replaces the shown one after two
   complete reads agree; the daemon keeps it until the plugin returns another.
+  Optional display fields: `title` (up to 100 characters) names the watched
+  resource in panels and chat headers instead of its URL; `detail` (up to 200)
+  is a second line naming what is watched; `progress` is
+  `{done, total, segments?}` toward the terminal state, with up to six
+  `{label, count, tone}` segments drawn as one bar. Like `summary`, changes of
+  these fields within the same `state` refresh the display without a chat event.
 - `evidence` is the typed snapshot; see [Structured evidence](#structured-evidence).
 - `terminal` nominates or confirms a terminal state; it must be listed in
   `defaults.until`, otherwise it is ignored. See [Terminal confirmation](#terminal-confirmation).

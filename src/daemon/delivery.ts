@@ -3,6 +3,7 @@ import type { Clock } from "../core/clock.js";
 import { ulid } from "../core/ids.js";
 import { renderPacket, type RenderEvent, type RenderGroup } from "../core/render.js";
 import type { ObservationKind, Urgency } from "../core/model.js";
+import { safeStatus, type SourceStatus } from "../core/source.js";
 import type {
   DeliverParams, DeliveryMode, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredDeliveryV2,
   StructuredItem, StructuredReconcile, StructuredSupport,
@@ -367,16 +368,18 @@ export class Delivery {
     for (const event of events) {
       const group = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", event.group_id)!;
       const label = watchLabel(event.subscription_id);
+      const title = group.status_json ? safeStatus(json<SourceStatus>(group.status_json, undefined as never))?.title : undefined;
+      const name = title ? `${title} (${sourceLabel(group.source_key, group.source_url, group.source_type)})` : sourceLabel(group.source_key, group.source_url, group.source_type);
       if (!seen.has(label)) {
         seen.add(label);
         const checkpoints = this.store.all<CheckpointRow>("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
-        groups.push({ watchLabel: label, sourceType: group.source_type, sourceLabel: sourceLabel(group.source_key, group.source_url, group.source_type), coverage: coverageText(checkpoints) });
+        groups.push({ watchLabel: label, sourceType: group.source_type, sourceLabel: name, coverage: coverageText(checkpoints) });
       }
       renderEvents.push({
         eventId: event.id,
         watchLabel: label,
         sourceType: group.source_type,
-        sourceLabel: sourceLabel(group.source_key, group.source_url, group.source_type),
+        sourceLabel: name,
         sourceHost: new URL(group.source_url).host,
         kind: event.kind as ObservationKind,
         urgency: event.urgency as Urgency,

@@ -23,7 +23,9 @@ function describe(watch: WatchView): string {
   const status = watch.status ? ` [${watch.status.label}${watch.status.summary ? `: ${watch.status.summary}` : ""}]` : "";
   const delivery = watch.delivery === "structured" ? ` · structured (${watch.structuredBaseline})${watch.deliveryGap ? ` · ${watch.deliveryGap}` : ""}` : "";
   const signIn = watch.signIn ? ` · sign-in required: ${watch.signIn.hint}` : "";
-  return `${watch.label}: ${sourceName(watch.source)}${status} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
+  const name = watch.status?.title ? `${watch.status.title} (${watch.source.url})` : sourceName(watch.source);
+  const progress = watch.status?.progress ? ` ${watch.status.progress.done}/${watch.status.progress.total}` : "";
+  return `${watch.label}: ${name}${status}${progress} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
 }
 
 export const TOOLS: readonly ToolSpec[] = [

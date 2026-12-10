@@ -135,6 +135,17 @@ export const sourceStatus = def("SourceStatus", z.object({
   state: id(40),
   label: text(40),
   summary: text(120).optional(),
+  title: text(100).optional(),
+  detail: text(200).optional(),
+  progress: z.object({
+    done: z.number().int().min(0).max(1_000_000),
+    total: z.number().int().min(1).max(1_000_000),
+    segments: z.array(z.object({
+      label: text(20),
+      count: z.number().int().min(0).max(1_000_000),
+      tone: z.enum(["active", "draft", "done", "closed", "attention"]),
+    }).strict()).max(6).optional(),
+  }).strict().optional(),
   turn: z.enum(["session", "others", "none"]),
   urgency: urgency.optional(),
   tone: z.enum(["active", "draft", "done", "closed", "attention"]),
