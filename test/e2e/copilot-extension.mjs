@@ -234,7 +234,7 @@ try {
   firstHistory.ontoggle();
   assert.equal(createHistory(history, "watch-1").open, true, "history stays expanded after refresh");
   assert.equal(createHistory(history, "watch-2").open, false, "history expansion is per watch");
-  assert.match(html, /link\(sourceLabel\(watch\.source\.key, watch\.source\.url, watch\.source\.type\), watch\.source\.url\)/, "active and completed watches use the source label");
+  assert.match(html, /link\(watch\.status\?\.title \|\| sourceLabel\(watch\.source\.key, watch\.source\.url, watch\.source\.type\), watch\.source\.url\)/, "active and completed watches use the status title, else the source label");
   assert.match(html, /link\(sourceLabel\(r\.source, r\.url\), r\.url\)/, "removed watches use the source label");
   const token = new URL(canvas.url).searchParams.get("t");
   const stateResponse = await fetch(new URL("/api/state", canvas.url), { headers: { "x-token": token } });

@@ -22,6 +22,21 @@ function link(text, href) {
   };
   return a;
 }
+// Progress toward the terminal state: a bar split into the plugin's segments, then "done/total".
+function progressBar(progress) {
+  const wrap = el("div", undefined, "meta summary progress");
+  const bar = el("span", undefined, "bar");
+  const parts = progress.segments?.length ? progress.segments : [{ label: "done", count: progress.done, tone: "done" }];
+  for (const part of parts) {
+    if (!part.count) continue;
+    const seg = el("span", undefined, "seg tone-bg-" + part.tone);
+    seg.style.width = (100 * part.count / progress.total) + "%";
+    seg.title = part.count + " " + part.label;
+    bar.append(seg);
+  }
+  wrap.append(bar, el("span", " " + progress.done + "/" + progress.total + (progress.segments?.length ? " · " + progress.segments.filter((s) => s.count).map((s) => s.count + " " + s.label).join(" · ") : "")));
+  return wrap;
+}
 function sourceLabel(key, url, type) {
   if (type && !type.includes(".")) {
     try {
@@ -252,7 +267,7 @@ async function load(background = false) {
       row.open = expanded.has(watch.label) ? expanded.get(watch.label) : gaps > 0;
       row.ontoggle = () => expanded.set(watch.label, row.open);
       const head = el("summary");
-      head.append(icon(watch.icon, watch.status, watch.source.type), link(sourceLabel(watch.source.key, watch.source.url, watch.source.type), watch.source.url));
+      head.append(icon(watch.icon, watch.status, watch.source.type), link(watch.status?.title || sourceLabel(watch.source.key, watch.source.url, watch.source.type), watch.source.url));
       if (watch.status) head.append(el("span", " " + watch.status.label, "label tone-" + watch.status.tone));
       if (watch.commitCount !== undefined) head.append(el("span", " · " + watch.commitCount + (watch.commitCount === 1 ? " commit" : " commits"), "meta"));
       // Passive changes, such as passing checks, never wake the session; the status summarizes them.
@@ -274,7 +289,9 @@ async function load(background = false) {
       if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
+      if (watch.status?.detail) head.append(el("div", watch.status.detail, "meta summary"));
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      if (watch.status?.progress) head.append(progressBar(watch.status.progress));
       if (watch.threadContext) {
         const context = el("div", undefined, "meta summary thread-context");
         const text = [watch.threadContext.actor ? "@" + watch.threadContext.actor : "", watch.threadContext.quote].filter(Boolean).join(" · ");
@@ -284,6 +301,7 @@ async function load(background = false) {
       }
       head.append(latestUpdateRow(watch, data.latestUpdatesOmitted));
       row.append(head);
+      if (watch.status?.title) row.append(el("div", watch.source.url, "meta"));
       row.append(el("div", watch.label + " · " + watch.state + " · " + watch.health + " · " + watch.changes.join(", "), "meta"));
       row.append(el("div", (watch.origin === "agent" ? "added by agent" + (watch.reason ? ": " + watch.reason : "") : "added by you") + " · coverage " + watch.coverage, "meta"));
       if (watch.signIn) row.append(el("div", "Sign in to " + watch.signIn.plugin + " as " + watch.signIn.account + ": " + watch.signIn.hint, "meta"));

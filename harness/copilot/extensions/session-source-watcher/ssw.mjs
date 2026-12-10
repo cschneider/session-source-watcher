@@ -27,14 +27,34 @@ function safeIcon(parts) {
   }
   return safe;
 }
+function line(value, max) {
+  return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "";
+}
+function safeProgress(progress) {
+  if (!progress || typeof progress !== "object") return void 0;
+  const { done, total, segments } = progress;
+  const d = count(done), t = count(total);
+  if (d === void 0 || t === void 0 || t === 0 || d > t) return void 0;
+  const safe = Array.isArray(segments) ? segments.slice(0, 6).flatMap((segment) => {
+    const label = line(segment?.label, 20), n = count(segment?.count);
+    return label && n !== void 0 ? [{ label, count: n, tone: TONES.includes(segment.tone) ? segment.tone : "active" }] : [];
+  }) : [];
+  return { done: d, total: t, ...safe.length ? { segments: safe } : {} };
+}
 function safeStatus(status) {
   if (!status || typeof status.state !== "string" || !status.state || typeof status.label !== "string") return void 0;
   const turn = TURNS.includes(status.turn) ? status.turn : "others";
-  const summary2 = typeof status.summary === "string" ? status.summary.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) : "";
+  const summary2 = line(status.summary, 120);
+  const title = line(status.title, 100);
+  const detail = line(status.detail, 200);
+  const progress = safeProgress(status.progress);
   return {
     state: status.state.slice(0, 40),
     label: status.label.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 40),
     ...summary2 ? { summary: summary2 } : {},
+    ...title ? { title } : {},
+    ...detail ? { detail } : {},
+    ...progress ? { progress } : {},
     turn,
     urgency: status.urgency && URGENCIES.includes(status.urgency) ? status.urgency : turn === "session" ? "batched" : "passive",
     tone: TONES.includes(status.tone) ? status.tone : "active",
@@ -61,7 +81,7 @@ function readableUrl(url2) {
     return url2;
   }
 }
-var ICON_ATTRS, TONES, TURNS, URGENCIES;
+var ICON_ATTRS, TONES, TURNS, URGENCIES, count;
 var init_source = __esm({
   "src/core/source.ts"() {
     "use strict";
@@ -74,6 +94,7 @@ var init_source = __esm({
     TONES = ["active", "draft", "done", "closed", "attention"];
     TURNS = ["session", "others", "none"];
     URGENCIES = ["immediate", "batched", "low", "passive"];
+    count = (value) => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1e6 ? value : void 0;
   }
 });
 
@@ -176,9 +197,9 @@ var init_connection = __esm({
         this.handleClose();
       }
       write(message) {
-        const line = JSON.stringify(message);
-        if (Buffer.byteLength(line) > MAX_FRAME_BYTES) throw new RemoteError(ERR.invalid, "Frame too large");
-        this.socket.write(`${line}
+        const line2 = JSON.stringify(message);
+        if (Buffer.byteLength(line2) > MAX_FRAME_BYTES) throw new RemoteError(ERR.invalid, "Frame too large");
+        this.socket.write(`${line2}
 `);
       }
       receive(chunk) {
@@ -189,15 +210,15 @@ var init_connection = __esm({
         }
         let index;
         while ((index = this.buffer.indexOf("\n")) >= 0) {
-          const line = this.buffer.slice(0, index);
+          const line2 = this.buffer.slice(0, index);
           this.buffer = this.buffer.slice(index + 1);
-          if (line.trim()) this.dispatch(line);
+          if (line2.trim()) this.dispatch(line2);
         }
       }
-      dispatch(line) {
+      dispatch(line2) {
         let message;
         try {
-          message = JSON.parse(line);
+          message = JSON.parse(line2);
         } catch {
           this.socket.destroy();
           return;
@@ -2069,8 +2090,8 @@ var init_doc = __esm({
         const lines = content.split("\n").filter((x) => x);
         const minIndent = Math.min(...lines.map((x) => x.length - x.trimStart().length));
         const dedented = lines.map((x) => x.slice(minIndent)).map((x) => " ".repeat(this.indent * 2) + x);
-        for (const line of dedented) {
-          this.content.push(line);
+        for (const line2 of dedented) {
+          this.content.push(line2);
         }
       }
       compile() {
@@ -3982,8 +4003,8 @@ var init_az = __esm({
 });
 
 // node_modules/zod/v4/locales/be.js
-function getBelarusianPlural(count, one, few, many) {
-  const absCount = Math.abs(count);
+function getBelarusianPlural(count2, one, few, many) {
+  const absCount = Math.abs(count2);
   const lastDigit = absCount % 10;
   const lastTwoDigits = absCount % 100;
   if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
@@ -7284,8 +7305,8 @@ var init_pt = __esm({
 });
 
 // node_modules/zod/v4/locales/ru.js
-function getRussianPlural(count, one, few, many) {
-  const absCount = Math.abs(count);
+function getRussianPlural(count2, one, few, many) {
+  const absCount = Math.abs(count2);
   const lastDigit = absCount % 10;
   const lastTwoDigits = absCount % 100;
   if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
@@ -12576,6 +12597,17 @@ var init_protocol = __esm({
       state: id(40),
       label: text(40),
       summary: text(120).optional(),
+      title: text(100).optional(),
+      detail: text(200).optional(),
+      progress: external_exports.object({
+        done: external_exports.number().int().min(0).max(1e6),
+        total: external_exports.number().int().min(1).max(1e6),
+        segments: external_exports.array(external_exports.object({
+          label: text(20),
+          count: external_exports.number().int().min(0).max(1e6),
+          tone: external_exports.enum(["active", "draft", "done", "closed", "attention"])
+        }).strict()).max(6).optional()
+      }).strict().optional(),
       turn: external_exports.enum(["session", "others", "none"]),
       urgency: urgency.optional(),
       tone: external_exports.enum(["active", "draft", "done", "closed", "attention"]),
@@ -13093,9 +13125,9 @@ var init_host = __esm({
           buffer += chunk;
           let index;
           while ((index = buffer.indexOf("\n")) >= 0) {
-            const line = buffer.slice(0, index);
+            const line2 = buffer.slice(0, index);
             buffer = buffer.slice(index + 1);
-            if (line.trim()) this.receive(running, line);
+            if (line2.trim()) this.receive(running, line2);
           }
           if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) {
             this.violation(running, "a message exceeds 1 MiB");
@@ -13168,10 +13200,10 @@ var init_host = __esm({
         running.outstanding.clear();
         void this.terminate(running);
       }
-      receive(running, line) {
+      receive(running, line2) {
         let message;
         try {
-          message = JSON.parse(line);
+          message = JSON.parse(line2);
         } catch {
           return this.violation(running, "a line is not JSON");
         }
@@ -13230,10 +13262,10 @@ var init_host = __esm({
         }
       }
       write(running, message) {
-        const line = JSON.stringify(message);
-        if (Buffer.byteLength(line) > MAX_LINE_BYTES) return false;
+        const line2 = JSON.stringify(message);
+        if (Buffer.byteLength(line2) > MAX_LINE_BYTES) return false;
         try {
-          running.child.stdin.write(`${line}
+          running.child.stdin.write(`${line2}
 `);
           return true;
         } catch {
@@ -14119,7 +14151,7 @@ var init_pullRequest = __esm({
         const items2 = read.items.map((comment) => {
           const updatedAt = str(comment["updated_at"]);
           if (updatedAt > cursor2) cursor2 = updatedAt;
-          const line = comment["line"] ?? comment["original_line"];
+          const line2 = comment["line"] ?? comment["original_line"];
           const filePath = str(comment["path"]);
           return {
             key: `${prefix}:${str(comment["id"])}`,
@@ -14132,7 +14164,7 @@ var init_pullRequest = __esm({
             summary: {
               what: prefix === "comment" ? "comment" : "review comment",
               actor: login(comment["user"]),
-              path: filePath ? `${filePath}${line ? `:${String(line)}` : ""}` : "",
+              path: filePath ? `${filePath}${line2 ? `:${String(line2)}` : ""}` : "",
               quote: str(comment["body"]),
               url: str(comment["html_url"])
             }
@@ -19403,9 +19435,9 @@ var init_workflowRun = __esm({
           if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
           return result;
         }
-        const count = Number(cache["run.missing"] ?? 0) + 1;
-        if (count < 2) {
-          cache["run.missing"] = String(count);
+        const count2 = Number(cache["run.missing"] ?? 0) + 1;
+        if (count2 < 2) {
+          cache["run.missing"] = String(count2);
           result.error = errorOf(notFound);
           result.units[RUN] = { outcome: "failed", error: "Workflow run not found; checking again before ending the watch." };
         } else {
@@ -20591,11 +20623,11 @@ var init_app = __esm({
             throw refuse(`The user removed the watch on ${sourceLabel(key, group.source_url, group.source_type)}. Ask the user before watching it again.`);
           }
           if (actor.role === "agent") {
-            const count = this.store.get(
+            const count2 = this.store.get(
               "SELECT count(*) AS n FROM subscriptions WHERE binding_id = ? AND origin = 'agent' AND state IN ('active', 'paused', 'suspended')",
               binding.id
             ).n;
-            if (count >= AGENT_QUOTA) throw refuse(`This session already has ${AGENT_QUOTA} agent-created watches. Remove some first.`);
+            if (count2 >= AGENT_QUOTA) throw refuse(`This session already has ${AGENT_QUOTA} agent-created watches. Remove some first.`);
           }
           this.store.run("DELETE FROM tombstones WHERE binding_id = ? AND group_id = ?", binding.id, group.id);
           const id4 = ulid3(now);
@@ -21216,10 +21248,10 @@ var init_app = __esm({
         return { refreshed };
       }
       status() {
-        const count = (sql) => this.store.get(sql).n;
+        const count2 = (sql) => this.store.get(sql).n;
         return {
-          sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
-          watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
+          sessions: count2("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
+          watches: count2("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
           collectors: this.store.all(
             "SELECT source_key, source_url, source_type, health, state, next_run_at, last_error, account FROM collection_groups WHERE state <> 'completed' ORDER BY source_key"
           ).map((row) => ({
@@ -21232,7 +21264,7 @@ var init_app = __esm({
             error: row.last_error
           })),
           budgets: this.store.all("SELECT provider, account, remaining, rate_limit AS limit_, reset_at FROM budgets"),
-          openPackets: count("SELECT count(*) AS n FROM packets WHERE state <> 'closed'")
+          openPackets: count2("SELECT count(*) AS n FROM packets WHERE state <> 'closed'")
         };
       }
     };
@@ -22300,6 +22332,7 @@ var init_delivery = __esm({
     "use strict";
     init_ids();
     init_render();
+    init_source();
     init_evidenceKinds();
     init_store();
     init_app();
@@ -22567,16 +22600,18 @@ var init_delivery = __esm({
         for (const event of events) {
           const group = this.store.get("SELECT * FROM collection_groups WHERE id = ?", event.group_id);
           const label = watchLabel(event.subscription_id);
+          const title = group.status_json ? safeStatus(json3(group.status_json, void 0))?.title : void 0;
+          const name3 = title ? `${title} (${sourceLabel(group.source_key, group.source_url, group.source_type)})` : sourceLabel(group.source_key, group.source_url, group.source_type);
           if (!seen.has(label)) {
             seen.add(label);
             const checkpoints = this.store.all("SELECT * FROM checkpoints WHERE group_id = ?", group.id);
-            groups.push({ watchLabel: label, sourceType: group.source_type, sourceLabel: sourceLabel(group.source_key, group.source_url, group.source_type), coverage: coverageText(checkpoints) });
+            groups.push({ watchLabel: label, sourceType: group.source_type, sourceLabel: name3, coverage: coverageText(checkpoints) });
           }
           renderEvents.push({
             eventId: event.id,
             watchLabel: label,
             sourceType: group.source_type,
-            sourceLabel: sourceLabel(group.source_key, group.source_url, group.source_type),
+            sourceLabel: name3,
             sourceHost: new URL(group.source_url).host,
             kind: event.kind,
             urgency: event.urgency,
@@ -23444,12 +23479,12 @@ var init_adapter = __esm({
         if (reply.terminalEvent && !this.categories.includes(reply.terminalEvent.category)) {
           return `terminalEvent.category: ${reply.terminalEvent.category} is not declared`;
         }
-        let count = 0;
+        let count2 = 0;
         const keys = /* @__PURE__ */ new Set();
         for (const [unit, outcome] of Object.entries(reply.units)) {
           if (!due.has(unit)) return `units.${unit}: not a due unit`;
           if (!("items" in outcome)) continue;
-          count += outcome.items.length;
+          count2 += outcome.items.length;
           for (const item of outcome.items) {
             if (keys.has(item.key)) return `units.${unit}.items: duplicate key ${item.key}`;
             keys.add(item.key);
@@ -23457,7 +23492,7 @@ var init_adapter = __esm({
             if (Buffer.byteLength(JSON.stringify(item.projection)) > LIMITS.maxProjectionBytes) return `units.${unit}.items.${item.key}: projection exceeds ${LIMITS.maxProjectionBytes} bytes`;
           }
         }
-        if (count > LIMITS.maxItems) return `more than ${LIMITS.maxItems} items`;
+        if (count2 > LIMITS.maxItems) return `more than ${LIMITS.maxItems} items`;
         return void 0;
       }
       /**
@@ -24083,9 +24118,9 @@ var RawPlugin = class _RawPlugin {
       this.buffer += chunk;
       let index;
       while ((index = this.buffer.indexOf("\n")) >= 0) {
-        const line = this.buffer.slice(0, index);
+        const line2 = this.buffer.slice(0, index);
         this.buffer = this.buffer.slice(index + 1);
-        if (line.trim()) this.receive(line);
+        if (line2.trim()) this.receive(line2);
       }
       if (Buffer.byteLength(this.buffer) > MAX_LINE_BYTES) this.violations.push("a stdout line exceeds 1 MiB");
     });
@@ -24103,12 +24138,12 @@ var RawPlugin = class _RawPlugin {
     const { program, args } = resolveCommand(dir, loaded.manifest.command);
     return new _RawPlugin(spawn3(program, args, { cwd: dir, env: pluginEnv(stateDir, "daemon"), stdio: ["pipe", "pipe", "pipe"] }));
   }
-  receive(line) {
+  receive(line2) {
     let message;
     try {
-      message = JSON.parse(line);
+      message = JSON.parse(line2);
     } catch {
-      this.violations.push(`stdout carries a line that is not JSON: ${line.slice(0, 80)}`);
+      this.violations.push(`stdout carries a line that is not JSON: ${line2.slice(0, 80)}`);
       return;
     }
     if (typeof message.method === "string") {

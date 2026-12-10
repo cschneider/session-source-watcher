@@ -540,6 +540,68 @@
           "type": "string",
           "maxLength": 120
         },
+        "title": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "progress": {
+          "type": "object",
+          "properties": {
+            "done": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "segments": {
+              "maxItems": 6,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "maxLength": 20
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "tone": {
+                    "type": "string",
+                    "enum": [
+                      "active",
+                      "draft",
+                      "done",
+                      "closed",
+                      "attention"
+                    ]
+                  }
+                },
+                "required": [
+                  "label",
+                  "count",
+                  "tone"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "done",
+            "total"
+          ],
+          "additionalProperties": false
+        },
         "turn": {
           "type": "string",
           "enum": [

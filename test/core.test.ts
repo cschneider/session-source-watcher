@@ -187,6 +187,20 @@ describe("source status and icons", () => {
     assert.equal(safeStatus({ state: "ready", label: "Ready", turn: "session", tone: "active", icon: [] })?.urgency, "batched");
     assert.equal(safeStatus(undefined), undefined);
   });
+
+  it("keeps a bounded title, detail and progress", () => {
+    const status = safeStatus({
+      state: "rolling", label: "Rolling out", turn: "none", tone: "active", icon: [],
+      title: "web @ east\n", detail: "ns · :v2",
+      progress: { done: 2, total: 5, segments: [{ label: "verified", count: 2, tone: "done" }, { label: "", count: 1, tone: "active" }, { label: "waiting", count: 3, tone: "neon" as never }] },
+    })!;
+    assert.equal(status.title, "web @ east");
+    assert.equal(status.detail, "ns · :v2");
+    assert.deepEqual(status.progress, { done: 2, total: 5, segments: [{ label: "verified", count: 2, tone: "done" }, { label: "waiting", count: 3, tone: "active" }] });
+    const bad = safeStatus({ state: "x", label: "X", turn: "none", tone: "active", icon: [], progress: { done: 6, total: 5 } })!;
+    assert.equal(bad.progress, undefined);
+    assert.equal(safeStatus({ state: "x", label: "X", turn: "none", tone: "active", icon: [], progress: { done: 0, total: 0 } })!.progress, undefined);
+  });
 });
 
 describe("source names", () => {
