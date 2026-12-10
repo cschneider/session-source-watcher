@@ -398,6 +398,38 @@
           "minLength": 1,
           "maxLength": 50
         },
+        "terminalEvent": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+            },
+            "summary": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 50
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "category",
+            "summary"
+          ],
+          "additionalProperties": false
+        },
         "calls": {
           "type": "integer",
           "minimum": 0,

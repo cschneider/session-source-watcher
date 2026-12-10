@@ -88,6 +88,8 @@ export interface ReadResult {
   /** Typed snapshot for structured watches; GitHub pull requests keep their own v1 form. */
   evidence?: PullRequestEvidence | KindSnapshot;
   terminal?: string | undefined;
+  /** Optional chat transition to queue atomically when this read confirms termination. */
+  terminalEvent?: { category: string; summary: Record<string, string | number> };
   /** Seconds until each read unit is due again. */
   nextDueS?: Record<string, number>;
   rateLimit?: { remaining: number; limit: number; resetAt: number };

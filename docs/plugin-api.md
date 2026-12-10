@@ -248,14 +248,14 @@ result [`ReadResult`](../schemas/plugin/v1/defs.schema.json).
 | `items` | Known items of the due units: `{key, unit, version?, fingerprint}`, so the plugin can deduplicate and resume after a restart. Projections are not sent. |
 | `checkpoints` | Per previously read unit: `{coverage, cursor?, lastFullAt?}`. Use `cursor` for `delta` units and `lastFullAt` to schedule full reconciles. |
 | `cache` | String map the plugin returned last time, such as ETags, last `updated` values or a scan position. The returned map replaces it entirely. |
-| `final` | The source reached a terminal state; this is the last read, and every unit is due. |
+| `final` | A read nominated a terminal state. Confirm it against a fresh observation; every unit is due. |
 | `structured` | A structured watch or a one-time evidence read requests a snapshot. |
 | `snapshotRequired` | A new or resumed structured watch needs a snapshot, or the daemon is making a one-time evidence read. Every unit is due; return complete evidence and do not answer from a cache shortcut. |
 | `startedAt` | Creation time of the earliest active subscription, for sources that look back in time. |
 | `cadenceS` | Current polling interval, to size windows and budgets. |
 
 A `ReadResult` holds `units` (one `UnitResult` per due unit) and `cache`, and
-optionally `nextDueS`, `status`, `evidence`, `terminal`, `calls`, `rateLimit`
+optionally `nextDueS`, `status`, `evidence`, `terminal`, `terminalEvent`, `calls`, `rateLimit`
 and `error`:
 
 ```json
@@ -311,8 +311,11 @@ Other result fields:
   `urgency`, `tone` and `icon`. A new state replaces the shown one after two
   complete reads agree; the daemon keeps it until the plugin returns another.
 - `evidence` is the typed snapshot; see [Structured evidence](#structured-evidence).
-- `terminal` names a reached terminal state; it must be listed in
-  `defaults.until`, otherwise it is ignored.
+- `terminal` nominates or confirms a terminal state; it must be listed in
+  `defaults.until`, otherwise it is ignored. See [Terminal confirmation](#terminal-confirmation).
+- `terminalEvent` optionally supplies the chat transition to queue on a
+  confirmed sweep: `{category, summary}`. The category must be declared in the
+  manifest and `summary` has the same shape as an observed item's summary.
 - `calls` is the number of provider calls the read made.
 - `rateLimit` reports provider quota when known.
 - `error` describes a failure with `kind` `auth`, `not-found`, `rate-limit`,
@@ -323,6 +326,34 @@ The daemon validates the result before using it. A result that fails the
 schema, names a unit that was not due, uses an undeclared category or exceeds
 the item or projection limits is a failed read of every due unit, with the
 schema path in the plugin log.
+
+### Terminal confirmation
+
+This contract requires watcher **0.6.15** (the first release intended to
+contain it). The plugin protocol remains 1. Plugins that require confirmation
+can check `initialize.daemonVersion` and refuse older versions.
+
+- Enrollment waits briefly for a complete read that includes the new
+  subscription. A new chat watch returns that read's `checkedAt` and reported
+  status, or `checkedAt: null` if it is still pending. Shared checkpoints and
+  the group's debounced display status are not proof of that first read.
+- Return `terminal` on a normal read to nominate a state. On `final: true`,
+  return the same `terminal` only if a fresh read confirms it across every
+  unit. Omit it if the result contradicts the nomination or is uncertain.
+  Partial, omitted or failed units cannot confirm a sweep. A scan chunk
+  combined with earlier reads is also insufficient. A rejected sweep leaves
+  the watch open and retries on ordinary cadence or failure backoff.
+- To announce verification in chat, return `terminalEvent` on the confirming
+  sweep, rather than using a normal item or status change to signal success.
+  Item changes, display statuses and structured evidence have their own
+  reporting rules. The daemon queues the transition in the same transaction
+  that completes each matching subscription that selected its category; the
+  subscriber's urgency policy applies. A member with `until: []` keeps reading
+  and does not receive a completion transition. A join during a final read
+  needs its own covering sweep, even if another member has already completed.
+- A committed completion stays queued if the adapter is disconnected. The
+  daemon persists the nomination and the committed event across restart and
+  uses the normal packet receipt and reconciliation rules on reconnect.
 
 ### `cancel` (notification)
 

@@ -175,14 +175,19 @@ export class PluginSource implements SourceAdapter<unknown> {
     } catch (error) {
       return this.thrown(input, error);
     }
-    const problem = this.invalid(reply, due);
+    const problem = this.invalid(reply, due) ?? (input.final && input.dueUnits.some((unit) => !reply.units[unit])
+      ? "final read did not return every due unit" : undefined);
     if (problem) {
       this.host.log("error", `invalid read result: ${problem}`);
       return this.failed(input, { kind: "server", message: `invalid result from ${this.plugin}: ${problem}` });
     }
     const result: ReadResult = { units: {}, cache: reply.cache };
     const key = input.key ?? JSON.stringify(input.locator);
-    for (const [unit, outcome] of Object.entries(reply.units)) result.units[unit] = this.unitResult(key, unit, outcome, input.checkpoints.has(unit));
+    for (const [unit, outcome] of Object.entries(reply.units)) {
+      const normalized = this.unitResult(key, unit, outcome, input.checkpoints.has(unit));
+      // Earlier chunks can establish normal coverage, but cannot prove a fresh final sweep.
+      result.units[unit] = input.final && outcome.outcome === "partial" ? outcome as UnitResult : normalized;
+    }
     if (reply.nextDueS) result.nextDueS = reply.nextDueS;
     if (reply.status) result.status = reply.status as ReadResult["status"] & object;
     if (reply.calls !== undefined) result.calls = reply.calls;
@@ -195,6 +200,7 @@ export class PluginSource implements SourceAdapter<unknown> {
       if (this.defaults.until.includes(reply.terminal)) result.terminal = reply.terminal;
       else this.host.log("warn", `terminal state ${reply.terminal} is not declared in defaults.until; ignored`);
     }
+    if (reply.terminalEvent) result.terminalEvent = reply.terminalEvent;
     if (reply.evidence !== undefined) {
       const evidence = this.evidence(reply.evidence);
       if (evidence) result.evidence = evidence;
@@ -229,6 +235,9 @@ export class PluginSource implements SourceAdapter<unknown> {
 
   /** Rules the schema cannot express; a violation fails the whole read. */
   private invalid(reply: PluginReadResult, due: ReadonlySet<string>): string | undefined {
+    if (reply.terminalEvent && !this.categories.includes(reply.terminalEvent.category)) {
+      return `terminalEvent.category: ${reply.terminalEvent.category} is not declared`;
+    }
     let count = 0;
     const keys = new Set<string>();
     for (const [unit, outcome] of Object.entries(reply.units)) {

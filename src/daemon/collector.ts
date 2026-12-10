@@ -234,9 +234,10 @@ export class Collector {
     );
     // The final sweep and a structured watch without a snapshot read every unit.
     const snapshotRequired = subscriptions.some((subscription) => subscription.delivery === "structured" && subscription.evidence_fingerprint === null);
+    const firstReadPending = adapter.plugin && subscriptions.some((subscription) => subscription.first_read_at === null);
     const dueUnits = adapter.units
       .map((unit) => unit.name)
-      .filter((unit) => group.state === "final-sweep" || snapshotRequired || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+      .filter((unit) => group.state === "final-sweep" || snapshotRequired || firstReadPending || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
     if (!dueUnits.length) {
       // Woken before any unit is due: nothing to read, so wait for the earliest unit.
       const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
@@ -244,7 +245,7 @@ export class Collector {
     }
     const items = this.loadItems(group.id);
     let cadenceS = this.cadence(group, adapter, subscriptions, now);
-    if (!this.app.usesActivePolling(group.source_type) && group.terminal && group.state === "active") cadenceS *= 10;
+    if (!firstReadPending && !this.app.usesActivePolling(group.source_type) && group.terminal && group.state === "active") cadenceS *= 10;
 
     const deadlineMs = readDeadlineMs(adapter);
     const result = await this.readWithBudget(adapter, Collector.budgetKey(group), {
@@ -384,9 +385,14 @@ export class Collector {
   /** Apply one read atomically. Returns the bindings that received events. */
   commit(group: GroupRow, adapter: SourceAdapter, captured: Captured[], result: ReadResult, cadenceS: number): Set<string> {
     const now = this.clock.now();
+    if (adapter.plugin) this.expireSubscriptions(now);
     const affected = new Set<string>();
     const observed = this.store.tx(() => {
       const current = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
+      const completePluginRead = !!adapter.plugin && !result.error && adapter.units.every(({ name }) => {
+        const outcome = result.units[name]?.outcome;
+        return outcome === "full" || outcome === "delta" || outcome === "unchanged";
+      });
       const known = this.loadItems(group.id);
       // A unit stays a baseline until one of its reads has completed.
       const completedUnits = new Set(
@@ -463,10 +469,10 @@ export class Collector {
         .filter((entry): entry is { captured: Captured; row: SubscriptionRow } => !!entry.row && entry.row.state === "active" && entry.row.generation === entry.captured.generation);
 
       const activePolling = this.app.usesActivePolling(group.source_type);
-      const wokeDuringRead = activePolling &&
+      const wokeDuringRead = (activePolling || !!adapter.plugin) &&
         this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id).some((subscription) => {
           const before = captured.find((entry) => entry.id === subscription.id);
-          return !before || (subscription.active_until ?? 0) > (before.activeUntil ?? 0);
+          return !before || (activePolling && (subscription.active_until ?? 0) > (before.activeUntil ?? 0));
         });
       const awakened = new Set<string>();
       for (const observation of observations) {
@@ -504,6 +510,7 @@ export class Collector {
         }
         for (const { row } of subscriptions) {
           if (row.delivery !== "chat") continue;
+          if (adapter.plugin && row.baselined_at === null) continue;
           const changes = json<string[]>(row.changes_json, []);
           if (!changes.includes(observation.category)) continue;
           if (activePolling) awakened.add(row.id);
@@ -551,6 +558,12 @@ export class Collector {
       }
 
       for (const { row } of subscriptions) {
+        if (completePluginRead && row.first_read_at === null) {
+          const firstStatus = safeStatus(result.status);
+          this.store.run("UPDATE subscriptions SET first_read_at = ?, first_read_status_json = ? WHERE id = ?",
+            now, firstStatus ? JSON.stringify(firstStatus) : null, row.id);
+          affected.add(row.binding_id);
+        }
         if (row.delivery === "structured") {
           // Pull requests keep their fallback of unavailable evidence; other sources keep the
           // previous revision when a read returned none, such as an unchanged result.
@@ -560,21 +573,24 @@ export class Collector {
             this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?",
               now + this.app.settings.activeWindowSeconds * 1000, row.id);
           }
-        } else if (row.baselined_at === null &&
+        } else if (row.baselined_at === null && (!adapter.plugin || completePluginRead) &&
           !(adapter.baselineItems && Object.values(result.units).some((unit) => unit.outcome === "failed"))) {
           this.app.completeBaseline(row.id);
           affected.add(row.binding_id);
         }
       }
 
-      this.applyTerminal(current, result, subscriptions.map((s) => s.row), affected);
+      const covered = subscriptions.map((s) => s.row);
+      const failedSweep = !!adapter.plugin && group.state === "final-sweep" && !completePluginRead;
+      if (adapter.plugin) this.applyPluginTerminal(group, current, adapter, result, completePluginRead, covered, affected, now);
+      else this.applyTerminal(current, result, covered, affected);
 
-      const failures = result.error ? current.failures + 1 : 0;
+      const failures = result.error || failedSweep ? current.failures + 1 : 0;
       const anyGap = Object.values(result.units).some((u) => u.outcome === "partial" || u.outcome === "failed");
-      let health = anyGap || result.error ? "degraded" : "fresh";
+      let health = anyGap || result.error || failedSweep ? "degraded" : "fresh";
       const liveSubscriptions = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
       let nextCadence = this.cadence(current, adapter, liveSubscriptions, now);
-      if (!activePolling && current.terminal && current.state === "active") nextCadence *= 10;
+      if (!activePolling && current.terminal && current.state === "active" && !wokeDuringRead) nextCadence *= 10;
       if (wokeDuringRead) {
         this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, group.id);
       } else if (nextCadence < cadenceS) {
@@ -591,16 +607,18 @@ export class Collector {
         } else {
           nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1000 * 2 ** failures);
         }
+      } else if (failedSweep) {
+        nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1000 * 2 ** failures);
       }
-      if (!result.error && wokeDuringRead) nextRun = now;
+      if (!failures && wokeDuringRead) nextRun = now;
       const dueTimes = this.store
         .all<{ next_due_at: number }>("SELECT next_due_at FROM checkpoints WHERE group_id = ? AND unit <> 'state'", group.id)
         .map((r) => r.next_due_at);
-      if (!result.error && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1000, Math.min(...dueTimes)));
+      if (!failures && dueTimes.length) nextRun = Math.min(nextRun, Math.max(now + adapter.defaults.minCadenceS * 1000, Math.min(...dueTimes)));
       const after = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
       // The final sweep runs right away, but a failing one backs off like any read.
-      if (after.state === "final-sweep" && !result.error) nextRun = now;
-      else if (!result.error && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
+      if (after.state === "final-sweep" && !failures) nextRun = now;
+      else if (!failures && after.status_candidate) nextRun = Math.min(nextRun, now + STATUS_CONFIRM_MS);
       this.store.run(
         `UPDATE collection_groups SET cache_json = ?, failures = ?, health = ?, last_error = ?, next_run_at = ?, lease_owner = NULL, lease_until = NULL
          WHERE id = ?`,
@@ -701,19 +719,66 @@ export class Collector {
     // After the final sweep, or in an active group whose terminal state is already
     // known (a member with a different condition keeps it read), matching
     // subscriptions complete, including ones added later.
-    for (const subscription of subscriptions) {
-      const until = json<SubscriptionPolicy>(subscription.policy_json, {}).until ?? [];
-      if (until.includes(terminal)) {
-        this.store.run("UPDATE subscriptions SET state = 'completed', revision = revision + 1 WHERE id = ?", subscription.id);
-        affected.add(subscription.binding_id);
+    this.completeTerminal(group.id, this.matchTerminal(subscriptions, terminal), affected);
+  }
+
+  private applyPluginTerminal(readGroup: GroupRow, current: GroupRow, adapter: SourceAdapter, result: ReadResult,
+    complete: boolean, subscriptions: SubscriptionRow[], affected: Set<string>, now: number): void {
+    const { terminal, terminalEvent } = result;
+    const matching = terminal ? this.matchTerminal(subscriptions, terminal) : [];
+
+    if (readGroup.state !== "final-sweep") {
+      if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
+        this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
+      } else if (complete && !terminal && current.terminal) {
+        this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
+      }
+      return;
+    }
+
+    if (!complete || !terminal || terminal !== readGroup.terminal || terminal !== current.terminal || current.state !== "final-sweep") {
+      this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
+      return;
+    }
+
+    // The confirmation belongs only to generations captured before the final read started.
+    // Store their transitions with completion in the same transaction, before delivery runs.
+    for (const subscription of matching) {
+      if (terminalEvent && subscription.delivery === "chat" &&
+          json<string[]>(subscription.changes_json, []).includes(terminalEvent.category)) {
+        const { category, summary } = terminalEvent;
+        const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
+        const urgency = policy.urgency?.[category] ?? adapter.urgency(category, summary, "transition");
+        const observation = ulid(now);
+        this.store.run(
+          `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
+           VALUES (?, ?, ?, ?, 'transition', ?, ?, ?, ?, ?)`,
+          observation, current.id, `terminal:${subscription.id}`, subscription.generation, category, terminal, now, JSON.stringify(summary), subscription.id,
+        );
+        this.store.run(
+          `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+          ulid(now), subscription.id, subscription.generation, observation, urgency, now,
+        );
       }
     }
+    this.completeTerminal(current.id, matching, affected);
+  }
+
+  private matchTerminal(subscriptions: SubscriptionRow[], terminal: string): SubscriptionRow[] {
+    return subscriptions.filter((subscription) => json<SubscriptionPolicy>(subscription.policy_json, {}).until?.includes(terminal));
+  }
+
+  private completeTerminal(groupId: string, subscriptions: SubscriptionRow[], affected: Set<string>): void {
+    for (const subscription of subscriptions) {
+      this.store.run("UPDATE subscriptions SET state = 'completed', revision = revision + 1 WHERE id = ?", subscription.id);
+      affected.add(subscription.binding_id);
+    }
     const remaining = this.store.get<{ n: number }>(
-      "SELECT count(*) AS n FROM subscriptions WHERE group_id = ? AND state IN ('active', 'paused', 'suspended')",
-      group.id,
+      "SELECT count(*) AS n FROM subscriptions WHERE group_id = ? AND state IN ('active', 'paused', 'suspended')", groupId,
     )!.n;
-    this.store.run("UPDATE collection_groups SET state = ? WHERE id = ?", remaining ? "active" : "completed", group.id);
-    this.app.refreshCadence(group.id);
+    this.store.run("UPDATE collection_groups SET state = ? WHERE id = ?", remaining ? "active" : "completed", groupId);
+    this.app.refreshCadence(groupId);
   }
 }
 
