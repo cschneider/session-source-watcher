@@ -17,7 +17,11 @@ export const RELEASE_BRANCH = "release";
 const repoRef = z.string().regex(/^[a-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "repo must be host/owner/name");
 
 const listSchema = z.object({
-  plugins: z.array(z.object({ repo: repoRef }).strict()).max(50),
+  plugins: z.array(z.object({
+    repo: repoRef,
+    /** Branch that carries the release file; defaults to RELEASE_BRANCH. */
+    ref: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/).optional(),
+  }).strict()).max(50),
 }).strict();
 
 const releaseSchema = z.object({
@@ -50,7 +54,12 @@ export interface SyncOptions {
   builtIn: Array<{ type: string; hosts?: readonly string[] }>;
 }
 
-export function readPluginList(path: string): string[] {
+export interface ListedPlugin {
+  repo: string;
+  ref?: string;
+}
+
+export function readPluginList(path: string): ListedPlugin[] {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -58,7 +67,7 @@ export function readPluginList(path: string): string[] {
     throw new Error(`Cannot read plugin list ${path}: ${String(error)}`);
   }
   try {
-    return listSchema.parse(JSON.parse(text)).plugins.map((plugin) => plugin.repo);
+    return listSchema.parse(JSON.parse(text)).plugins.map((plugin) => ({ repo: plugin.repo, ...(plugin.ref ? { ref: plugin.ref } : {}) }));
   } catch (error) {
     throw new Error(`Invalid plugin list ${path}: ${String(error)}`);
   }
@@ -77,12 +86,12 @@ async function request(fetchImpl: typeof fetch, url: string, token: string, acce
 }
 
 /** Read the release a plugin repository publishes on its release branch. */
-export async function publishedRelease(repo: string, options: SyncOptions): Promise<PluginRelease> {
+export async function publishedRelease(repo: string, options: SyncOptions, ref = RELEASE_BRANCH): Promise<PluginRelease> {
   const [host, owner, name] = repo.split("/") as [string, string, string];
   const token = await (options.token ?? ghCliToken)(host, `${owner}/${name}`);
   const base = apiBaseFor(host);
   const response = await request(options.fetch ?? fetch,
-    `${base}/repos/${owner}/${name}/contents/${RELEASE_FILE}?ref=${RELEASE_BRANCH}`, token, "application/vnd.github.raw");
+    `${base}/repos/${owner}/${name}/contents/${RELEASE_FILE}?ref=${encodeURIComponent(ref)}`, token, "application/vnd.github.raw");
   return releaseSchema.parse(JSON.parse(await response.text()));
 }
 
@@ -105,12 +114,13 @@ async function download(repo: string, release: PluginRelease, options: SyncOptio
  * Install or upgrade every listed plugin to the release its repository publishes. A plugin is
  * never downgraded and a disabled plugin stays disabled. One failure does not stop the others.
  */
-export async function syncPlugins(paths: Paths, repos: readonly string[], options: SyncOptions): Promise<SyncOutcome[]> {
+export async function syncPlugins(paths: Paths, plugins: ReadonlyArray<ListedPlugin | string>, options: SyncOptions): Promise<SyncOutcome[]> {
   const outcomes: SyncOutcome[] = [];
-  for (const repo of repos) {
+  for (const listed of plugins) {
+    const { repo, ref } = typeof listed === "string" ? { repo: listed, ref: undefined } : listed;
     let release: PluginRelease | undefined;
     try {
-      release = await publishedRelease(repo, options);
+      release = await publishedRelease(repo, options, ref);
       const installed = readInstalled(paths)[release.name];
       if (installed && !olderRelease(installed.version, release.version)) {
         outcomes.push({ repo, result: "current", name: release.name, version: installed.version });

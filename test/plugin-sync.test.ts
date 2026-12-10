@@ -118,8 +118,8 @@ describe("plugin sync", () => {
   it("validates the plugin list", () => {
     const dir = temp();
     const file = join(dir, "plugins.json");
-    writeFileSync(file, JSON.stringify({ plugins: [{ repo }] }));
-    assert.deepEqual(readPluginList(file), [repo]);
+    writeFileSync(file, JSON.stringify({ plugins: [{ repo }, { repo, ref: "ssw-release" }] }));
+    assert.deepEqual(readPluginList(file), [{ repo }, { repo, ref: "ssw-release" }]);
     for (const invalid of ['{"plugins":[{"repo":"acme/x"}]}', '{"plugins":[{"repo":"github.com/a/b","install":"x"}]}', "{"]) {
       writeFileSync(file, invalid);
       assert.throws(() => readPluginList(file), /plugin list/);

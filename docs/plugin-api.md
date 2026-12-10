@@ -105,8 +105,11 @@ picked up until the branch moves.
 A plugin list names the repositories to follow:
 
 ```json
-{ "plugins": [ { "repo": "github.com/acme/sample-plugin" } ] }
+{ "plugins": [ { "repo": "github.com/acme/sample-plugin" },
+               { "repo": "github.com/acme/other-plugin", "ref": "ssw-release" } ] }
 ```
+
+`ref` names the branch that carries the release file when it is not `release`.
 
 `ssw plugin sync` reads each repository's release file with the GitHub CLI
 account that `github-accounts.json` maps to it, so private repositories work.
