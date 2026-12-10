@@ -34,13 +34,13 @@ async function dispatch(method, params) {
   switch (method) {
     case "initialize": return { name: "terminal-contract", version: "1.0.0", sources: ["terminal-record"] };
     case "canonicalize": {
-      if (params.url !== url) throw new Error("Unknown record");
+      if (params.url !== url) throw Object.assign(new Error("Unknown record"), { code: -32602 });
       return { key, url, locator: { id: "one" } };
     }
     case "resolveAccount": return { account: "fixture", budgetKey: "fixture" };
     case "read": return read(params);
     case "shutdown": return {};
-    default: throw new Error("Unsupported method");
+    default: throw Object.assign(new Error("Unsupported method"), { code: -32601 });
   }
 }
 
@@ -51,7 +51,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   try {
     response = { result: await dispatch(method, params) };
   } catch (error) {
-    response = { error: { code: -32000, message: error.message } };
+    response = { error: { code: error.code ?? -32000, message: error.message } };
   }
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`);
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`, () => {
+    if (method === "shutdown") process.exit(0);
+  });
 }).on("close", () => process.exit(0));
