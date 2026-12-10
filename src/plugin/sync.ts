@@ -24,7 +24,9 @@ const releaseSchema = z.object({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
   tag: z.string().min(1).max(100),
-  asset: z.string().regex(/^[A-Za-z0-9_.-]+\.tgz$/),
+  asset: z.string().regex(/^[A-Za-z0-9_.-]+\.(?:tgz|tar\.gz)$/),
+  /** Directory in the archive that holds the plugin; "package" for npm pack archives. */
+  root: z.string().regex(/^[A-Za-z0-9_.-]+$/).refine((value) => value !== "." && value !== "..").default("package"),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 }).strict();
 
@@ -120,7 +122,7 @@ export async function syncPlugins(paths: Paths, repos: readonly string[], option
         const archive = join(work, release.asset);
         writeFileSync(archive, bytes, { mode: 0o600 });
         await (options.extract ?? systemExtract)(archive, work);
-        const { plugin, previous } = installPlugin(paths, join(work, "package"), options.builtIn);
+        const { plugin, previous } = installPlugin(paths, join(work, release.root), options.builtIn);
         if (plugin.name !== release.name || plugin.version !== release.version) {
           throw new Error(`${release.asset} contains ${plugin.name} ${plugin.version}, but ${repo} published ${release.name} ${release.version}`);
         }

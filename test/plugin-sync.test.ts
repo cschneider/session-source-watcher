@@ -42,7 +42,7 @@ function pack(version: string): { bytes: Buffer; dir: string } {
 function github(release: Partial<PluginRelease> & { version: string }, bytes: Buffer) {
   const requests: string[] = [];
   const published: PluginRelease = {
-    name: "sample", tag: `v${release.version}`, asset: `sample-${release.version}.tgz`,
+    name: "sample", root: "package", tag: `v${release.version}`, asset: `sample-${release.version}.tgz`,
     sha256: createHash("sha256").update(bytes).digest("hex"), ...release,
   };
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
@@ -105,6 +105,14 @@ describe("plugin sync", () => {
       builtIn, fetch: fake.fetch, token: async (_host, scope) => `token-for-${scope === "acme/missing" ? "acme/sample-plugin" : scope}`,
     });
     assert.deepEqual(outcomes.map((outcome) => outcome.result), ["failed", "installed"]);
+  });
+
+  it("installs from a .tar.gz whose plugin directory has another name", async () => {
+    const work = temp();
+    cpSync(sample, join(work, "sample"), { recursive: true });
+    execFileSync("tar", ["-czf", join(work, "p.tar.gz"), "-C", work, "sample"]);
+    const outcomes = await syncPlugins(paths(), [repo], { builtIn, ...github({ version: "1.0.0", asset: "sample-1.0.0.tar.gz", root: "sample" }, readFileSync(join(work, "p.tar.gz"))) });
+    assert.equal(outcomes[0]!.result, "installed");
   });
 
   it("validates the plugin list", () => {

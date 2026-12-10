@@ -96,8 +96,9 @@ on its `release` branch:
   "asset": "sample-1.2.0.tgz", "sha256": "<SHA-256 of the asset>" }
 ```
 
-`asset` is a `.tgz` attached to the GitHub release `tag` whose top-level
-`package/` directory is the plugin, as `npm pack` produces. Update the file in
+`asset` is a `.tgz` or `.tar.gz` attached to the GitHub release `tag`. The
+plugin is the archive's top-level `root` directory, `package` by default as
+`npm pack` produces it. Update the file in
 the release step, after the GitHub release exists. Work merged elsewhere is not
 picked up until the branch moves.
 
