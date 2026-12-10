@@ -250,7 +250,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.15" : "dev";
+    RELEASE = true ? "0.6.16" : "dev";
   }
 });
 
@@ -374,15 +374,18 @@ var init_api = __esm({
       logins = /* @__PURE__ */ new Map();
       rateLimit;
       async login(host2, scope) {
+        return (await this.credentialAccount(host2, scope)).account;
+      }
+      async credentialAccount(host2, scope) {
         const token = await this.tokenFor(host2, scope);
         const key = `${host2}:${createHash("sha256").update(token).digest("hex")}`;
         const cached2 = this.logins.get(key);
-        if (cached2) return cached2;
+        if (cached2) return { account: cached2, credentialVersion: key };
         const response = await this.get(host2, "/user", { signal: AbortSignal.timeout(15e3), ...scope ? { scope } : {} });
         const login3 = response.body?.login;
         if (!login3) throw new GitHubError("auth", "GitHub did not return the account for the token");
         this.logins.set(key, login3);
-        return login3;
+        return { account: login3, credentialVersion: key };
       }
       async get(host2, path, options) {
         const url2 = path.startsWith("http") ? path : `${apiBaseFor(host2, this.options.apiBase)}${path}`;
@@ -13746,8 +13749,9 @@ var init_pullRequest = __esm({
           url: `https://${locator.host}/${locator.owner}/${locator.repo}/pull/${locator.number}`
         };
       }
-      resolveAccount(locator) {
-        return this.api.login(locator.host, `${locator.owner}/${locator.repo}`);
+      async resolveAccount(locator) {
+        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
       }
       icon = PR_ICONS.open;
       status(items2) {
@@ -14580,8 +14584,9 @@ var init_issue = __esm({
           url: `https://${locator.host}/${locator.owner}/${locator.repo}/issues/${locator.number}`
         };
       }
-      resolveAccount(locator) {
-        return this.api.login(locator.host, `${locator.owner}/${locator.repo}`);
+      async resolveAccount(locator) {
+        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
       }
       status(items2) {
         const issue2 = items2.get("issue")?.projection;
@@ -20627,6 +20632,7 @@ var init_app = __esm({
           delete view.status;
           const status = safeStatus(json3(subscription.first_read_status_json, void 0));
           if (status) view.status = status;
+          view.icon = status?.icon.length ? [...status.icon] : safeIcon(adapter.icon);
           view.checkedAt = iso(subscription.first_read_at);
         }
         return { ...view, created: result.created };
@@ -21254,6 +21260,14 @@ var init_budget = __esm({
         const until = this.windows.get(key)?.deferredUntil ?? 0;
         return until > now ? until : 0;
       }
+      /** Check whether a read could reserve any calls without changing accounting. */
+      blockedUntil(key, limit, now) {
+        const window = this.windows.get(key);
+        if (!window) return 0;
+        const reset = window.start + HOUR_MS;
+        const exhaustedUntil = limit && now < reset && window.used + window.reserved >= limit.callsPerHour ? reset : 0;
+        return Math.max(exhaustedUntil, this.deferredUntil(key, now));
+      }
       defer(key, until, now) {
         const window = this.window(key, now);
         window.deferredUntil = Math.max(window.deferredUntil, until);
@@ -21288,6 +21302,12 @@ var init_budget = __esm({
 });
 
 // src/daemon/collector.ts
+function evidenceRouteKey(input) {
+  return JSON.stringify(typeof input === "string" ? [input] : [input.url, input.type]);
+}
+function rateLimitedUntil(group) {
+  return group?.last_error?.startsWith("rate-limit:") ? group.next_run_at : 0;
+}
 function ownChange(observation, account, urgency3, adapter) {
   if (urgency3 === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency3;
   if (adapter.keepsOwnUrgency?.(observation)) return urgency3;
@@ -21359,6 +21379,7 @@ var init_collector = __esm({
       inFlight = /* @__PURE__ */ new Map();
       directReads = 0;
       directAuthDeferrals = /* @__PURE__ */ new Map();
+      evidenceRoutes = /* @__PURE__ */ new Map();
       owner = ulid3();
       budgets = new CallBudgets();
       onEvidence = () => {
@@ -21368,11 +21389,20 @@ var init_collector = __esm({
         if (this.directReads >= MAX_DIRECT_READS) throw new RemoteError(ERR.refused, "Too many concurrent source reads");
         this.directReads++;
         try {
+          const deferred = this.preflightEvidence(input, this.clock.now());
+          if (deferred) return deferred;
           const resolved = await this.app.resolveSource(input);
           const { adapter, key, url: url2, locator } = resolved;
           const source = { type: adapter.type, key, url: url2 };
           if (!adapter.evidenceKind) throw new RemoteError(ERR.refused, `Source type ${adapter.type} produces no typed evidence`);
-          const { account, budgetKey } = await this.app.resolveAccount(resolved);
+          const { account, budgetKey, credentialVersion } = await this.app.resolveAccount(resolved);
+          if (adapter.plugin) {
+            const key2 = evidenceRouteKey(input);
+            this.evidenceRoutes.delete(key2);
+            this.evidenceRoutes.set(key2, { source, adapter, account, budgetKey });
+            const oldest = this.evidenceRoutes.keys().next().value;
+            if (this.evidenceRoutes.size > 512 && oldest !== void 0) this.evidenceRoutes.delete(oldest);
+          }
           const authKey = JSON.stringify([adapter.type, key, account]);
           const group = this.store.get(
             "SELECT last_error, next_run_at FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?",
@@ -21382,16 +21412,16 @@ var init_collector = __esm({
           );
           const now = this.clock.now();
           const watchAuthUntil = group?.last_error?.startsWith("auth:") ? group.next_run_at : 0;
-          const authUntil = Math.max(this.directAuthDeferrals.get(authKey) ?? 0, watchAuthUntil);
+          const directAuth = this.directAuthDeferrals.get(authKey);
+          const authUntil = Math.max(directAuth?.credentialVersion === credentialVersion ? directAuth?.until ?? 0 : 0, watchAuthUntil);
           if (authUntil > now) {
             const gap = this.app.accountGap(adapter.type, account);
             const message = gap ? `Source authentication is in backoff: ${gap.hint}` : "Source authentication is in backoff";
             return deferredEvidence(source, "auth", message, authUntil, now);
           }
           this.directAuthDeferrals.delete(authKey);
-          if (group?.last_error?.startsWith("rate-limit:") && group.next_run_at > now) {
-            return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff", group.next_run_at, now);
-          }
+          const retryAt = rateLimitedUntil(group);
+          if (retryAt > now) return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff", retryAt, now);
           const running = this.inFlight.get(account) ?? 0;
           if (running >= MAX_READS_PER_ACCOUNT) throw new RemoteError(ERR.refused, "Too many concurrent reads for this account");
           this.inFlight.set(account, running + 1);
@@ -21410,6 +21440,7 @@ var init_collector = __esm({
             checkpoints: /* @__PURE__ */ new Map(),
             cache: {},
             final: false,
+            direct: true,
             structured: true,
             snapshotRequired: true,
             cadenceS: adapter.defaults.cadenceS,
@@ -21427,12 +21458,43 @@ var init_collector = __esm({
               const oldest = this.directAuthDeferrals.keys().next().value;
               if (oldest !== void 0) this.directAuthDeferrals.delete(oldest);
             }
-            this.directAuthDeferrals.set(authKey, this.clock.now() + AUTH_RETRY_MS);
+            this.directAuthDeferrals.set(authKey, { until: this.clock.now() + AUTH_RETRY_MS, credentialVersion });
           }
           return evidenceView(source, result);
         } finally {
           this.directReads--;
         }
+      }
+      /** Plugin canonicalization can contact the provider. Honor known backoff before resolving again. */
+      preflightEvidence(input, now) {
+        const raw = typeof input === "string" ? input : input.url;
+        const type = typeof input === "string" ? void 0 : input.type;
+        const route = this.evidenceRoutes.get(evidenceRouteKey(input));
+        const sources = this.app.sources;
+        if (route && sources.has(route.source.type) && sources.get(route.source.type) === route.adapter) {
+          const group2 = this.store.get(
+            "SELECT * FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?",
+            route.source.type,
+            route.source.key,
+            route.account
+          );
+          const retryAt2 = Math.max(rateLimitedUntil(group2), this.budgets.blockedUntil(route.budgetKey, route.adapter.budget, now));
+          if (retryAt2 > now) return deferredEvidence(route.source, "rate-limit", "Source is in rate-limit backoff or its call budget is exhausted", retryAt2, now);
+        }
+        const groups = this.store.all("SELECT * FROM collection_groups WHERE source_url = ?", raw).filter((group2) => {
+          if (type && type !== group2.source_type || !sources.has(group2.source_type)) return false;
+          const adapter = sources.get(group2.source_type);
+          return adapter.plugin && adapter.evidenceKind && adapter.matches?.(raw);
+        });
+        const group = groups[0];
+        if (!group || groups.some((other) => other.source_type !== group.source_type || other.source_key !== group.source_key)) return void 0;
+        const retryAt = Math.min(...groups.map((entry) => Math.max(
+          rateLimitedUntil(entry),
+          this.budgets.blockedUntil(_Collector.budgetKey(entry), sources.get(entry.source_type).budget, now)
+        )));
+        if (retryAt <= now) return void 0;
+        const source = { type: group.source_type, key: group.source_key, url: group.source_url };
+        return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff or its call budget is exhausted", retryAt, now);
       }
       releaseAccount(account) {
         const running = this.inFlight.get(account) ?? 1;
@@ -23307,7 +23369,7 @@ var init_adapter = __esm({
         const result = { units: {}, cache: reply.cache };
         const key = input.key ?? JSON.stringify(input.locator);
         for (const [unit, outcome] of Object.entries(reply.units)) {
-          const normalized = this.unitResult(key, unit, outcome, input.checkpoints.has(unit));
+          const normalized = input.direct ? outcome : this.unitResult(`${key}\0${input.account}`, unit, outcome, input.checkpoints.has(unit));
           result.units[unit] = input.final && outcome.outcome === "partial" ? outcome : normalized;
         }
         if (reply.nextDueS) result.nextDueS = reply.nextDueS;

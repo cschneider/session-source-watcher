@@ -32,6 +32,15 @@ export class CallBudgets {
     return until > now ? until : 0;
   }
 
+  /** Check whether a read could reserve any calls without changing accounting. */
+  blockedUntil(key: string, limit: { callsPerHour: number } | undefined, now: number): number {
+    const window = this.windows.get(key);
+    if (!window) return 0;
+    const reset = window.start + HOUR_MS;
+    const exhaustedUntil = limit && now < reset && window.used + window.reserved >= limit.callsPerHour ? reset : 0;
+    return Math.max(exhaustedUntil, this.deferredUntil(key, now));
+  }
+
   defer(key: string, until: number, now: number): void {
     const window = this.window(key, now);
     window.deferredUntil = Math.max(window.deferredUntil, until);

@@ -36,6 +36,14 @@ interface Captured {
   activeUntil: number | null;
 }
 
+function evidenceRouteKey(input: WatchAddParams["source"]): string {
+  return JSON.stringify(typeof input === "string" ? [input] : [input.url, input.type]);
+}
+
+function rateLimitedUntil(group: Pick<GroupRow, "last_error" | "next_run_at"> | undefined): number {
+  return group?.last_error?.startsWith("rate-limit:") ? group.next_run_at : 0;
+}
+
 /**
  * Changes made with the account the watcher reads with are usually the session's own (or the
  * user's, who shares that account): they are batched unless another change sends them sooner.
@@ -57,7 +65,8 @@ export function ownChange(
 export class Collector {
   private readonly inFlight = new Map<string, number>();
   private directReads = 0;
-  private readonly directAuthDeferrals = new Map<string, number>();
+  private readonly directAuthDeferrals = new Map<string, { until: number; credentialVersion: string | undefined }>();
+  private readonly evidenceRoutes = new Map<string, { source: SourceEvidence["source"]; adapter: SourceAdapter; account: string; budgetKey: string }>();
   readonly owner = ulid();
   readonly budgets = new CallBudgets();
   onEvidence: (source: SourceEvidence["source"], result: ReadResult) => void = () => {};
@@ -74,27 +83,36 @@ export class Collector {
     if (this.directReads >= MAX_DIRECT_READS) throw new RemoteError(ERR.refused, "Too many concurrent source reads");
     this.directReads++;
     try {
+      const deferred = this.preflightEvidence(input, this.clock.now());
+      if (deferred) return deferred;
       const resolved = await this.app.resolveSource(input);
       const { adapter, key, url, locator } = resolved;
       const source = { type: adapter.type, key, url };
       if (!adapter.evidenceKind) throw new RemoteError(ERR.refused, `Source type ${adapter.type} produces no typed evidence`);
-      const { account, budgetKey } = await this.app.resolveAccount(resolved);
+      const { account, budgetKey, credentialVersion } = await this.app.resolveAccount(resolved);
+      if (adapter.plugin) {
+        const key = evidenceRouteKey(input);
+        this.evidenceRoutes.delete(key);
+        this.evidenceRoutes.set(key, { source, adapter, account, budgetKey });
+        const oldest = this.evidenceRoutes.keys().next().value;
+        if (this.evidenceRoutes.size > 512 && oldest !== undefined) this.evidenceRoutes.delete(oldest);
+      }
       const authKey = JSON.stringify([adapter.type, key, account]);
       const group = this.store.get<Pick<GroupRow, "last_error" | "next_run_at">>(
         "SELECT last_error, next_run_at FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?", adapter.type, key, account,
       );
       const now = this.clock.now();
       const watchAuthUntil = group?.last_error?.startsWith("auth:") ? group.next_run_at : 0;
-      const authUntil = Math.max(this.directAuthDeferrals.get(authKey) ?? 0, watchAuthUntil);
+      const directAuth = this.directAuthDeferrals.get(authKey);
+      const authUntil = Math.max(directAuth?.credentialVersion === credentialVersion ? directAuth?.until ?? 0 : 0, watchAuthUntil);
       if (authUntil > now) {
         const gap = this.app.accountGap(adapter.type, account);
         const message = gap ? `Source authentication is in backoff: ${gap.hint}` : "Source authentication is in backoff";
         return deferredEvidence(source, "auth", message, authUntil, now);
       }
       this.directAuthDeferrals.delete(authKey);
-      if (group?.last_error?.startsWith("rate-limit:") && group.next_run_at > now) {
-        return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff", group.next_run_at, now);
-      }
+      const retryAt = rateLimitedUntil(group);
+      if (retryAt > now) return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff", retryAt, now);
 
       const running = this.inFlight.get(account) ?? 0;
       if (running >= MAX_READS_PER_ACCOUNT) throw new RemoteError(ERR.refused, "Too many concurrent reads for this account");
@@ -105,7 +123,7 @@ export class Collector {
         key, locator, account, now, signal: controller.signal, deadline: now + deadlineMs,
         dueUnits: adapter.units.map((unit) => unit.name), categories: adapter.categories,
         items: new Map(), checkpoints: new Map(), cache: {}, final: false,
-        structured: true, snapshotRequired: true, cadenceS: adapter.defaults.cadenceS, startedAt: now,
+        direct: true, structured: true, snapshotRequired: true, cadenceS: adapter.defaults.cadenceS, startedAt: now,
       }, true).finally(() => this.releaseAccount(account));
       let result: Awaited<typeof read>;
       try {
@@ -120,12 +138,41 @@ export class Collector {
           const oldest = this.directAuthDeferrals.keys().next().value;
           if (oldest !== undefined) this.directAuthDeferrals.delete(oldest);
         }
-        this.directAuthDeferrals.set(authKey, this.clock.now() + AUTH_RETRY_MS);
+        this.directAuthDeferrals.set(authKey, { until: this.clock.now() + AUTH_RETRY_MS, credentialVersion });
       }
       return evidenceView(source, result);
     } finally {
       this.directReads--;
     }
+  }
+
+  /** Plugin canonicalization can contact the provider. Honor known backoff before resolving again. */
+  private preflightEvidence(input: WatchAddParams["source"], now: number): SourceEvidence | undefined {
+    const raw = typeof input === "string" ? input : input.url;
+    const type = typeof input === "string" ? undefined : input.type;
+    const route = this.evidenceRoutes.get(evidenceRouteKey(input));
+    const sources = this.app.sources;
+    if (route && sources.has(route.source.type) && sources.get(route.source.type) === route.adapter) {
+      const group = this.store.get<GroupRow>(
+        "SELECT * FROM collection_groups WHERE source_type = ? AND source_key = ? AND account = ?", route.source.type, route.source.key, route.account,
+      );
+      const retryAt = Math.max(rateLimitedUntil(group), this.budgets.blockedUntil(route.budgetKey, route.adapter.budget, now));
+      if (retryAt > now) return deferredEvidence(route.source, "rate-limit", "Source is in rate-limit backoff or its call budget is exhausted", retryAt, now);
+    }
+    // A canonical URL can be known from a watch even before the first direct read.
+    // With no resolved account, defer only if every matching group backs off.
+    const groups = this.store.all<GroupRow>("SELECT * FROM collection_groups WHERE source_url = ?", raw).filter((group) => {
+      if ((type && type !== group.source_type) || !sources.has(group.source_type)) return false;
+      const adapter = sources.get(group.source_type);
+      return adapter.plugin && adapter.evidenceKind && adapter.matches?.(raw);
+    });
+    const group = groups[0];
+    if (!group || groups.some((other) => other.source_type !== group.source_type || other.source_key !== group.source_key)) return undefined;
+    const retryAt = Math.min(...groups.map((entry) => Math.max(rateLimitedUntil(entry),
+      this.budgets.blockedUntil(Collector.budgetKey(entry), sources.get(entry.source_type).budget, now))));
+    if (retryAt <= now) return undefined;
+    const source = { type: group.source_type, key: group.source_key, url: group.source_url };
+    return deferredEvidence(source, "rate-limit", "Source is in rate-limit backoff or its call budget is exhausted", retryAt, now);
   }
 
   private releaseAccount(account: string): void {

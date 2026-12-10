@@ -65,6 +65,8 @@ export interface ReadInput<L> {
   cadenceS: number;
   now: number;
   structured?: boolean;
+  /** One-shot evidence read: do not modify an ongoing collection's normalization state. */
+  direct?: boolean;
   /**
    * A structured subscription has no snapshot yet, such as a new watch joining a source that is
    * already read, or one resumed: every unit is due; return complete evidence and do not answer
@@ -104,6 +106,8 @@ export interface ReadResult {
 export interface AccountRef {
   account: string;
   budgetKey: string;
+  /** In-memory identity of the credential used to resolve this account, when available. */
+  credentialVersion?: string;
 }
 
 export interface Canonical<L = unknown> {

@@ -184,8 +184,9 @@ export class PluginSource implements SourceAdapter<unknown> {
     const result: ReadResult = { units: {}, cache: reply.cache };
     const key = input.key ?? JSON.stringify(input.locator);
     for (const [unit, outcome] of Object.entries(reply.units)) {
-      const normalized = this.unitResult(key, unit, outcome, input.checkpoints.has(unit));
-      // Earlier chunks can establish normal coverage, but cannot prove a fresh final sweep.
+      // One-shot evidence must not reset or append to an ongoing scan. A partial reply
+      // also cannot prove a fresh final sweep, even if it completes the accumulated scan.
+      const normalized = input.direct ? outcome as UnitResult : this.unitResult(`${key}\0${input.account}`, unit, outcome, input.checkpoints.has(unit));
       result.units[unit] = input.final && outcome.outcome === "partial" ? outcome as UnitResult : normalized;
     }
     if (reply.nextDueS) result.nextDueS = reply.nextDueS;

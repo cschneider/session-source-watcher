@@ -447,6 +447,7 @@ export class App {
       delete view.status;
       const status = safeStatus(json<SourceStatus | undefined>(subscription.first_read_status_json, undefined));
       if (status) view.status = status;
+      view.icon = status?.icon.length ? [...status.icon] : safeIcon(adapter.icon);
       view.checkedAt = iso(subscription.first_read_at);
     }
     return { ...view, created: result.created };
