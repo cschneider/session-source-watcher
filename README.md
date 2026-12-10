@@ -222,7 +222,7 @@ the extension's activation configuration. For example:
 }
 ```
 
-All values are whole seconds:
+The timing values are whole seconds:
 
 - `batchSeconds`: maximum scheduled wait for batched and low-priority changes (5–30).
 - `githubIssuePollSeconds` and `githubPullRequestPollSeconds`: sleeping intervals
@@ -231,6 +231,10 @@ All values are whole seconds:
 - `activePollSeconds`: check interval during an active window (30–86,400).
 - `activeWindowSeconds`: time after starting, waking, or observing activity before
   sleeping (30–86,400).
+
+Two optional keys keep plugins current. `pluginList` is the absolute path of a plugin
+list, and `pluginSyncHours` (1–168, default 6) is how often the daemon syncs it; see
+[published releases and plugin lists](docs/plugin-api.md#published-releases-and-plugin-lists).
 
 Omitted values use the defaults shown. Invalid JSON, unknown keys and out-of-range
 values prevent the daemon from starting; the startup error identifies the file.

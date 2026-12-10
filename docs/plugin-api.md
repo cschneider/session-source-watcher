@@ -59,6 +59,7 @@ ssw plugin list                                          # state, files and acco
 ssw plugin disable <name> | enable <name>
 ssw plugin remove <name> [--purge]
 ssw plugin run <name> <command> [args...]                # interactive commands, such as sign-in
+ssw plugin sync [--list <file>]                          # keep listed plugins at their published release
 ```
 
 Installing a plugin is an explicit user action, the same trust level as
@@ -84,6 +85,38 @@ paths.
 
 The daemon notices `install`, `enable`, `disable` and `remove` immediately
 when it runs, and otherwise loads plugins when it starts.
+
+### Published releases and plugin lists
+
+A plugin repository on GitHub names its current release in `ssw-release.json`
+on its `release` branch:
+
+```json
+{ "name": "sample", "version": "1.2.0", "tag": "v1.2.0",
+  "asset": "sample-1.2.0.tgz", "sha256": "<SHA-256 of the asset>" }
+```
+
+`asset` is a `.tgz` attached to the GitHub release `tag` whose top-level
+`package/` directory is the plugin, as `npm pack` produces. Update the file in
+the release step, after the GitHub release exists. Work merged elsewhere is not
+picked up until the branch moves.
+
+A plugin list names the repositories to follow:
+
+```json
+{ "plugins": [ { "repo": "github.com/acme/sample-plugin" } ] }
+```
+
+`ssw plugin sync` reads each repository's release file with the GitHub CLI
+account that `github-accounts.json` maps to it, so private repositories work.
+It downloads the asset, checks it against `sha256`, checks that the package
+is the published name and version, and installs it when the plugin is missing
+or older. It never downgrades, and a disabled plugin stays disabled. One
+repository's failure does not stop the others. With `pluginList` set in
+[`settings.json`](../README.md#timing-settings), the daemon runs the same sync
+when it starts and every `pluginSyncHours` (default 6) and logs the outcome.
+Listing a repository is the same trust decision as installing its plugin: whoever
+can move its `release` branch decides what runs.
 
 ## Manifest: `plugin.json`
 
