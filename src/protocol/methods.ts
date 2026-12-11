@@ -337,6 +337,13 @@ export interface DaemonShutdown {
   supervisor: SupervisorInfo;
 }
 
+/** Result of `plugins.sync`: what each listed plugin did, and whether the plugins were reloaded. */
+export interface PluginSyncResult {
+  list: string;
+  outcomes: Array<{ repo: string; result: "installed" | "upgraded" | "current" | "failed"; name?: string; version?: string; previous?: string; error?: string }>;
+  reloaded: boolean;
+}
+
 /** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name (`plugin:github` for a plugin named github). */
 export const sourceRef = z.object({ id: z.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
 

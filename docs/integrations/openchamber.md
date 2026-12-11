@@ -75,6 +75,32 @@ Use one wait mechanism per source. OpenChamber's built-in PR wait wakes a
 session once; a watcher subscription is ongoing and starts a turn for each
 update.
 
+## Watcher page
+
+The extension adds a full-screen **Watcher** page (sidebar menu → Watcher), laid out like
+OpenChamber's MCP list. The header shows a green dot while the daemon answers, its release, uptime, connected IPC
+clients, how it is supervised, badges for connections that need sign-in and overdue collectors,
+and its totals (live watches with the active ones, agent sessions with watches, collectors,
+overdue collectors, pending deliveries, sign-in problems). Its buttons are **Check all now**,
+**Update plugins** (`plugins.sync`, with each plugin's result shown in place), **Prune
+finished…** (a dry-run preview, then removal of exactly the previewed watches), **Restart…** (with
+confirmation) and a read-only **Settings** view of the effective settings. The page offers no
+Stop. Below it, every source (built-in or plugin)
+is a row with its version, state, an enable switch and its connections; expanding it lists each
+connection (one per server and account) with its sign-in state, the problem and its fix, the call
+budget and collector counts per source type. **Authorize** starts the source's sign-in in place:
+it shows the device code, browser link or command to run, and can be cancelled. The page updates
+when a connection's sign-in state changes and rereads the totals every 15 seconds.
+
+The page is a `contributes.page`, not a rail panel or a Settings card: it covers the whole
+watcher rather than one chat, and needs room for the expandable list. Its actions go through the
+extension's service to the daemon as a `ui` client. Only the page reaches these routes; the
+agent's tools in the OpenCode plugin cannot restart the daemon, update plugins, prune, enable or
+disable sources, or sign accounts in.
+
+`node scripts/watcher-page-screenshot.mjs <dir> --redact` renders the page against the daemon
+that `SSW_STATE_DIR` names; point it at a copy of your state, not the live directory.
+
 ## Delivery and recovery
 
 - The authenticated [watcher IPC](../ipc-v1.md) binds the persistent OpenCode

@@ -36,6 +36,7 @@ const built = JSON.parse(readFileSync("dist/openchamber-extension/package.json",
 const contributes = structuredClone(built.contributes);
 contributes.opencodePlugin = `${prefix}/${contributes.opencodePlugin}`;
 contributes.panel.entry = `${prefix}/${contributes.panel.entry}`;
+contributes.page.entry = `${prefix}/${contributes.page.entry}`;
 contributes.service.entry = `${prefix}/${contributes.service.entry}`;
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const manifest = { ...built, contributes };

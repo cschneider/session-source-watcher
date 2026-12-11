@@ -9,6 +9,7 @@ const { WATCH_SCRIPT, watchPage } = await import(`data:text/javascript;base64,${
 const root = "dist/openchamber-extension";
 await mkdir(`${root}/plugin`, { recursive: true });
 await mkdir(`${root}/panel`, { recursive: true });
+await mkdir(`${root}/page`, { recursive: true });
 const common = {
   bundle: true, platform: "node", format: "esm", target: "node22", legalComments: "eof",
   define: { __SSW_VERSION__: JSON.stringify(version) },
@@ -19,6 +20,8 @@ await Promise.all([
   build({ ...common, entryPoints: ["src/cli/main.ts"], outfile: `${root}/plugin/ssw.mjs` }),
   build({ ...common, entryPoints: ["src/adapters/openchamber/service.ts"], outfile: `${root}/service/main.mjs` }),
   build({ bundle: true, format: "iife", platform: "browser", legalComments: "eof", entryPoints: ["src/adapters/openchamber/panel.ts"], outfile: `${root}/panel/bridge.js` }),
+  build({ bundle: true, format: "iife", platform: "browser", legalComments: "eof", entryPoints: ["src/adapters/openchamber/watcher-page.ts"], outfile: `${root}/page/main.js` }),
+  writeFile(`${root}/page/index.html`, '<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Watcher</title></head>\n<body><div id="app"></div><script src="main.js"></script></body></html>\n'),
   writeFile(`${root}/panel/index.html`, watchPage('<script src="bridge.js"></script><script src="main.js"></script>')),
   writeFile(`${root}/panel/main.js`, WATCH_SCRIPT),
   copyFile("node_modules/@openchamber/sdk/LICENSE", `${root}/LICENSE-openchamber-sdk`),
@@ -32,6 +35,7 @@ const manifest = {
     contributes: {
       opencodePlugin: "plugin",
       panel: { id: "session-source-watcher", name: "Watches", icon: "eye", entry: "panel/index.html", mobile: true },
+      page: { entry: "page/index.html", title: "Watcher", mobile: true },
       service: { entry: "service/main.mjs", runtime: "host", provides: ["opencode"] },
     },
   },

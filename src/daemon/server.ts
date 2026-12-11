@@ -28,7 +28,7 @@ import {
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
 import { connectionRef, pluginRef, pruneParams, shutdownParams, sourceRef, type AuthorizeProgressStep, type ConnectionAuthorizeProgress,
-  type ConnectionAuthorizeStarted, type DaemonInfo, type DaemonShutdown } from "../protocol/methods.js";
+  type ConnectionAuthorizeStarted, type DaemonInfo, type DaemonShutdown, type PluginSyncResult } from "../protocol/methods.js";
 import type { AuthorizeStep } from "../plugin/protocol.js";
 import { stopRefusal, type SupervisorInfo } from "./supervisor.js";
 import { z } from "zod";
@@ -90,6 +90,8 @@ export class IpcServer {
   supervisor: SupervisorInfo = { kind: "detached", restart: "respawn", restartsAfterStop: false };
   /** Starts a planned stop; called after the reply is sent. */
   onShutdown: (restart: boolean, drainMs: number) => void = () => {};
+  /** `plugins.sync`: set by the daemon. */
+  syncPlugins: (() => Promise<PluginSyncResult>) | undefined;
   private shutdownRequested: DaemonShutdown | undefined;
 
   constructor(
@@ -428,6 +430,11 @@ export class IpcServer {
         const running = this.authorizations.get(parse(connectionRef, params).id.toLowerCase());
         running?.controller.abort();
         return { cancelled: running !== undefined };
+      }
+      case "plugins.sync": {
+        this.user(peer);
+        if (!this.syncPlugins) throw new RemoteError(ERR.refused, "Plugin sync is not available");
+        return this.syncPlugins();
       }
       case "sources.enable":
       case "sources.disable": {

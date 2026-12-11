@@ -1261,6 +1261,8 @@ export class App {
     return {
       sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
       watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
+      liveWatches: count("SELECT count(*) AS n FROM subscriptions WHERE state IN ('active', 'paused', 'suspended')"),
+      watchingSessions: count("SELECT count(DISTINCT binding_id) AS n FROM subscriptions WHERE state IN ('active', 'paused', 'suspended')"),
       expiredWatches: Object.fromEntries(this.store.all<{ reason: string; n: number }>(
         "SELECT COALESCE(end_reason, 'unknown') AS reason, count(*) AS n FROM subscriptions WHERE state = 'expired' GROUP BY 1",
       ).map((row) => [row.reason, row.n])),
