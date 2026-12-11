@@ -442,7 +442,7 @@ export class GitHubWorkflowRunSource implements SourceAdapter<WorkflowRunLocator
         summary: { what: "pending deployment", name: str(entry.environment.name), detail: entry.current_user_can_approve ? "you can approve" : "awaiting approval" },
       })) };
     } catch (error) {
-      if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "not-found")) {
+      if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "denied" || error.kind === "not-found")) {
         cache["approvals.denied"] = "No access to pending deployments; environments unknown.";
         return { outcome: "partial", items: [unreadable(cache["approvals.denied"])] };
       }

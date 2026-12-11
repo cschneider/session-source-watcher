@@ -44,7 +44,7 @@ Provider responses rarely arrive as clean data. Expect and handle:
 | Pitfall | Rule |
 | --- | --- |
 | The payload is JSON inside a text field, inside a content list, or written to a file because it was too large | Declare exactly where the payload is for each read and extract it from there only. Do not search the response for something that looks like data. |
-| Errors in several shapes: an error flag, an error field, `ok: false`, a non-success result type, an HTTP status, or an error message in the text | Check every error shape the provider documents before parsing; an error is `failed` with its kind (`auth`, `not-found`, `rate-limit`, `network`, `server`). |
+| Errors in several shapes: an error flag, an error field, `ok: false`, a non-success result type, an HTTP status, or an error message in the text | Check every error shape the provider documents before parsing; an error is `failed` with its kind (`auth`, `denied`, `not-found`, `rate-limit`, `network`, `server`). |
 | A proxy or gateway caps the response and marks it only with a truncation flag and character counts inside the envelope | Inspect envelopes for truncation metadata before parsing. A truncated response is `partial`; it never counts as complete, even when the visible part parses. Validate the metadata itself. |
 | A list header states a count that does not match the items | Compare declared counts with what was parsed; a mismatch is `partial`. |
 | Required fields are missing or of the wrong type | The item, or the read, is `partial` with a diagnostic; do not substitute defaults that could create or suppress a change. |

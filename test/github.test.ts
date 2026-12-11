@@ -435,6 +435,47 @@ describe("GitHub pull-request source", () => {
     assert.equal(requests.filter((r) => r.startsWith("/notifications")).length, 1, "an account without access is skipped for a while");
   });
 
+  it("classifies a 403 by what GitHub refuses: one resource, single sign-on, an IP allow list or a secondary rate limit", async () => {
+    const api = new GitHubApi({ token: async () => "t", apiBase: { "github.com": base } });
+    const failure = async (route: Route) => {
+      routes.set("/repos/octo/locked", route);
+      try {
+        await api.get("github.com", "/repos/octo/locked", { signal: AbortSignal.timeout(5000) });
+      } catch (error) {
+        return error as { kind: string; message: string; retryAfterS?: number };
+      }
+      assert.fail("expected a GitHub error");
+    };
+    const plain = await failure({ status: 403, body: { message: "Resource not accessible by integration" } });
+    assert.equal(plain.kind, "denied");
+    assert.equal(plain.message, "GitHub denied access to this resource (403): Resource not accessible by integration");
+    const ip = await failure({ status: 403, body: { message: "Although you appear to have the correct authorization credentials, the `octo` organization has an IP allow list enabled, and your IP address is not permitted to access this resource." } });
+    assert.equal(ip.kind, "denied");
+    assert.match(ip.message, /permitted IP addresses \(403\); connect to a permitted network, such as the corporate VPN/);
+    const sso = await failure({ status: 403, headers: { "x-github-sso": "required; url=https://github.com/orgs/octo/sso?authorization_request=x" }, body: { message: "Resource protected by organization SAML enforcement." } });
+    assert.equal(sso.kind, "denied");
+    assert.match(sso.message, /authorize the token at https:\/\/github\.com\/orgs\/octo\/sso\?authorization_request=x$/);
+    const secondary = await failure({ status: 403, body: { message: "You have exceeded a secondary rate limit." } });
+    assert.equal(secondary.kind, "rate-limit");
+    assert.equal(secondary.retryAfterS, 60);
+    const login = await failure({ status: 401, body: { message: "Bad credentials" } });
+    assert.equal(login.kind, "auth");
+  });
+
+  it("reports a refused check endpoint as a resource denial and still reads the other units", async () => {
+    routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha, ref: "fix-cache" } }) });
+    routes.set(`${repo}/pulls/7/reviews`, { body: [] });
+    routes.set(`${repo}/issues/7/comments`, { body: [] });
+    routes.set(`${repo}/pulls/7/comments`, { body: [] });
+    routes.set(`${repo}/commits/${sha}/check-runs`, { status: 403, body: { message: "Resource not accessible" } });
+    routes.set(`${repo}/commits/${sha}/status`, { body: { statuses: [] } });
+    const result = await source().read(input({ dueUnits: ["state", "reviews", "comments.issue", "comments.review", "checks", "statuses"] }));
+    assert.equal(result.error?.kind, "denied");
+    assert.equal(result.units["checks"]?.outcome, "failed");
+    assert.equal(result.units["statuses"]?.outcome, "full", "a denial does not stop the other units");
+    routes.delete(`${repo}/commits/${sha}/check-runs`);
+  });
+
   it("canonicalizes pull request URLs", () => {
     const s = source();
     assert.equal(s.canonicalize("https://github.com/Octo/App/pull/7").key, "github.com/octo/app#7");

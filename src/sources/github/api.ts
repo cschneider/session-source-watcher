@@ -104,6 +104,33 @@ function rateLimitError(headers: Headers, status: number): GitHubError {
   return new GitHubError("rate-limit", `GitHub rate limit reached (${status})`, Math.ceil(wait));
 }
 
+/**
+ * A 403 that is not a rate limit: GitHub refuses this resource, not the credentials (those fail
+ * with 401). The message says why when GitHub does: SAML single sign-on the token is not
+ * authorized for, or an organization's IP allow list.
+ */
+async function forbiddenError(response: Response, host: string): Promise<GitHubError> {
+  let message = "";
+  try {
+    const body = JSON.parse(await response.text()) as { message?: unknown };
+    if (typeof body.message === "string") message = body.message.replace(/\s+/g, " ").trim().slice(0, 300);
+  } catch {
+    // No readable body: the status alone.
+  }
+  if (/secondary rate limit|abuse detection/i.test(message)) return new GitHubError("rate-limit", `GitHub secondary rate limit reached (403)`, 60);
+  const sso = response.headers.get("x-github-sso") ?? "";
+  const ssoUrl = /url=(\S+)/.exec(sso)?.[1];
+  if (/required/i.test(sso)) {
+    return new GitHubError("denied", ssoUrl
+      ? `GitHub requires SAML single sign-on for this organization (403); authorize the token at ${ssoUrl}`
+      : `GitHub requires SAML single sign-on for this organization (403); authorize the token for it with "gh auth refresh --hostname ${host}"`);
+  }
+  if (/IP allow list|IP address is not permitted/i.test(message)) {
+    return new GitHubError("denied", `GitHub: the organization allows access only from permitted IP addresses (403); connect to a permitted network, such as the corporate VPN. ${message}`.trim());
+  }
+  return new GitHubError("denied", `GitHub denied access to this resource (403)${message ? `: ${message}` : ""}`);
+}
+
 export function apiBaseFor(host: string, overrides: Record<string, string> = {}): string {
   const env = process.env["SSW_GITHUB_API_BASE"];
   if (overrides[host]) return overrides[host]!;
@@ -211,7 +238,7 @@ export class GitHubApi {
       throw rateLimitError(response.headers, response.status);
     }
     if (response.status === 401) throw new GitHubError("auth", "GitHub rejected the credentials (401)");
-    if (response.status === 403) throw new GitHubError("auth", "GitHub denied access (403)");
+    if (response.status === 403) throw await forbiddenError(response, host);
     if (response.status === 404) throw new GitHubError("not-found", "GitHub resource not found (404)");
     throw new GitHubError("server", `GitHub returned ${response.status}`);
   }

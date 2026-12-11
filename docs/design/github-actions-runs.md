@@ -101,8 +101,9 @@ the run's URL.
 - The repository's notification feed does not report runs reliably, so the
   source offers no `hints`; polling is the only trigger.
 
-Errors follow the other GitHub sources: `401`/`403` are `auth` and stop the
-group with a visible gap; `404` is `not-found`; rate limits defer every
+Errors follow the other GitHub sources: `401` is `auth` and stops the group
+with a visible gap; a `403` that is not a rate limit is `denied` for that
+resource only (see [IPC](../ipc-v1.md#github-access-errors)); `404` is `not-found`; rate limits defer every
 GitHub source of the account. A `404` on a run that was read before is
 reported as a gap, not as a terminal state, because a token that lost access
 also yields `404`. After a `404` on the `run` unit, the read also requests

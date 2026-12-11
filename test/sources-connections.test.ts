@@ -233,6 +233,65 @@ describe("sources and connections", () => {
     }
   });
 
+  it("keeps a 403 on one resource on that watch, and denies the connection only when every watch is refused", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const cli = await user(h.paths);
+    const changes: ConnectionChange[] = [];
+    cli.onNotification = (method, params) => {
+      if (method === "connection.changed") changes.push(params as ConnectionChange);
+    };
+    const group = (key: string) => h.daemon.store.get<GroupRow>("SELECT * FROM collection_groups WHERE source_key = ?", key)!;
+    try {
+      await cli.request("connections.observe");
+      const locked = await chat.request<WatchView>("watch.add", { source: "gh://github.com/oss/locked" });
+      await chat.request("watch.add", { source: "gh://github.com/oss/open" });
+      await chat.request("watch.add", { source: "gh://github.com/oss/other" });
+      await h.daemon.collect();
+      const denial = { kind: "denied" as const, message: "GitHub denied access to this resource (403): Not permitted" };
+      h.source.failFor.set("github.com/oss/locked", denial);
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      await flush();
+
+      const oss = find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user");
+      assert.equal(oss.auth.state, "ready", "one refused resource is not an account problem");
+      assert.equal(oss.problem, undefined);
+      assert.equal(changes.length, 0, "no sign-in alert");
+      const watches = (await chat.request<{ watches: WatchView[] }>("watch.list")).watches;
+      const view = watches.find((watch) => watch.id === locked.id)!;
+      assert.equal(view.health, "blocked");
+      assert.deepEqual(view.problem, { kind: "denied", message: denial.message });
+      assert.ok(watches.filter((watch) => watch.id !== locked.id).every((watch) => watch.health === "fresh" && !watch.problem));
+      const retry = group("github.com/oss/locked").next_run_at - h.clock.now();
+      assert.ok(retry > 0 && retry <= 30 * 60_000, "a denial backs off like a failing read, not a day like a sign-in");
+
+      // Refused everywhere: the connection is denied, with a fix that is not a sign-in.
+      const ip = { kind: "denied" as const, message: "GitHub: the organization allows access only from permitted IP addresses (403); connect to a permitted network, such as the corporate VPN." };
+      for (const key of ["github.com/oss/locked", "github.com/oss/open", "github.com/oss/other"]) h.source.failFor.set(key, ip);
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      await flush();
+      const denied = find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user");
+      assert.equal(denied.auth.state, "denied");
+      assert.match(denied.auth.message ?? "", /permitted IP addresses.*\(all 3 polled watches\)$/);
+      assert.deepEqual(changes.map((c) => [c.kind, c.state, c.fix]), [
+        ["problem", "denied", "Connect to a network the organization permits, such as the corporate VPN"]]);
+
+      h.source.failFor.clear();
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      await flush();
+      assert.equal(find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user").auth.state, "ready");
+      assert.deepEqual(changes.at(-1)?.kind, "recovered");
+    } finally {
+      chat.close();
+      cli.close();
+    }
+  });
+
   it("keeps GitHub rate limits and backoff per server and login", async () => {
     const chat = await FakeAdapter.connect(h.paths, "chat");
     const cli = await user(h.paths);

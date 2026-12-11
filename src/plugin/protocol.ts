@@ -187,7 +187,7 @@ export const readResult = def("ReadResult", z.object({
   calls: z.number().int().nonnegative().max(10_000).optional(),
   rateLimit: z.object({ remaining: z.number().int().nonnegative(), limit: z.number().int().positive(), resetAt: epochMs }).strict().optional(),
   error: z.object({
-    kind: z.enum(["auth", "not-found", "rate-limit", "network", "server"]),
+    kind: z.enum(["auth", "denied", "not-found", "rate-limit", "network", "server"]),
     message: text(500),
     retryAfterS: z.number().int().positive().max(86_400).optional(),
   }).strict().optional(),

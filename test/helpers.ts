@@ -25,6 +25,8 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
   items: ObservedItem[] = [];
   terminal: string | undefined;
   fail: ReadResult["error"] | undefined;
+  /** Failures of single resources by source key; they take precedence over `fail`. */
+  failFor = new Map<string, NonNullable<ReadResult["error"]>>();
   reads = 0;
   lastInput: ReadInput<{ name: string }> | undefined;
   /** Status for tests; undefined disables the status feature. */
@@ -67,7 +69,8 @@ export class FakeSource implements SourceAdapter<{ name: string }> {
     this.reads++;
     this.lastInput = input;
     if (this.duringRead) await this.duringRead();
-    if (this.fail) return { units: { state: { outcome: "failed", error: this.fail.message } }, cache: input.cache, error: this.fail };
+    const fail = (input.key !== undefined ? this.failFor.get(input.key) : undefined) ?? this.fail;
+    if (fail) return { units: { state: { outcome: "failed", error: fail.message } }, cache: input.cache, error: fail };
     const units: Record<string, UnitResult> = {
       state: { outcome: "full", items: this.items.filter((i) => i.category === "state") },
       comments: this.partial

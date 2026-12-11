@@ -160,7 +160,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
           if (at !== undefined && at > member.lastReadAt) due.push(member.key);
         }
       } catch (error) {
-        if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "not-found")) this.hintsOff.set(id, now + 3_600_000);
+        if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "denied" || error.kind === "not-found")) this.hintsOff.set(id, now + 3_600_000);
         else if (error instanceof GitHubError && error.kind === "rate-limit") this.hintsOff.set(id, now + (error.retryAfterS ?? 600) * 1000);
         else throw error;
       }
@@ -295,6 +295,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     const result: ReadResult = { units, cache, nextDueS };
     const signal = input.signal;
     let stop: GitHubError | undefined;
+    let denied: GitHubError | undefined;
 
     // 1. Pull request state, every tick, conditional.
     let pr: Json | undefined;
@@ -368,6 +369,8 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
         const gh = error instanceof GitHubError ? error : new GitHubError("server", String(error));
         units[unit] = { outcome: "failed", error: gh.message };
         if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
+        // One refused endpoint, such as checks, leaves the other units readable.
+        else if (gh.kind === "denied") denied ??= gh;
       }
       nextDueS[unit] = nextS;
     };
@@ -412,6 +415,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       }
     }
     if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+    stop ??= denied;
     if (stop) result.error = { kind: stop.kind, message: stop.message, ...(stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {}) };
     return result;
   }

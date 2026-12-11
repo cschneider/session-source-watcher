@@ -251,6 +251,12 @@ export interface WatchView {
   endReason?: string;
   state: string;
   health: string;
+  /**
+   * Why this watch's resource cannot be read while its connection works: `denied` when the
+   * provider refuses this resource (GitHub 403), with the provider's reason. A connection-wide
+   * sign-in problem is reported on the connection instead.
+   */
+  problem?: { kind: "denied"; message: string };
   revision: number;
   expiresAt: string | null;
   until: string[];

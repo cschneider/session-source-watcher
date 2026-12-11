@@ -732,6 +732,7 @@
               "type": "string",
               "enum": [
                 "auth",
+                "denied",
                 "not-found",
                 "rate-limit",
                 "network",

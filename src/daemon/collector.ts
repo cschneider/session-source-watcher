@@ -707,6 +707,11 @@ export class Collector {
         if (result.error.kind === "auth") {
           health = "blocked";
           nextRun = now + AUTH_RETRY_MS;
+        } else if (result.error.kind === "denied") {
+          // Only this resource is refused; access can return (a permitted network, granted access),
+          // so it backs off like a failing read instead of waiting a day like a sign-in.
+          health = "blocked";
+          nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1000 * 2 ** failures);
         } else if (result.error.retryAfterS) {
           nextRun = now + result.error.retryAfterS * 1000;
         } else {
