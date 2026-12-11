@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
+/**
+ * Schema versions whose migration is additive: it only adds nullable or defaulted columns, tables or
+ * indexes and backfills them, so a release that knows only the previous schema still works on the
+ * result. Every other migration raises the minimum compatible schema to its own version.
+ */
+export const ADDITIVE: ReadonlySet<number> = new Set([14, 15]);
+
+/** The lowest schema a release must know to use a database at `version`. */
+export function minimumSchema(version: number): number {
+  let minimum = version;
+  while (minimum > 0 && ADDITIVE.has(minimum)) minimum--;
+  return minimum;
+}
+
+/** Meta key holding the minimum compatible schema the newest migration recorded. */
+export const MINIMUM_KEY = "schema.minimum";
+
 /** Ordered migrations; index + 1 is the schema version. */
 export const MIGRATIONS: readonly string[] = [
   `

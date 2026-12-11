@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { MIGRATIONS } from "./schema.js";
+import { MIGRATIONS, MINIMUM_KEY, minimumSchema } from "./schema.js";
 
 export type Row = Record<string, SQLInputValue>;
 export type Param = SQLInputValue | undefined;
@@ -22,13 +22,23 @@ export class Store {
 
   private migrate(): void {
     const current = this.version;
-    if (current > MIGRATIONS.length) {
-      throw new Error(`Database schema ${current} is newer than this watcher supports (${MIGRATIONS.length}).`);
+    const known = MIGRATIONS.length;
+    if (current > known) {
+      // A newer release migrated this database. Its additive migrations leave it usable here, with
+      // their columns and tables ignored; a database without a recorded minimum predates the rule.
+      const row = this.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", MINIMUM_KEY);
+      const minimum = row ? Number(row.value) : current;
+      if (!(minimum <= known)) {
+        throw new Error(`Database schema ${current} needs a watcher that supports schema ${minimum} or newer; this one supports ${known}. Update the watcher, or restore a state backup from before the upgrade.`);
+      }
+      return;
     }
-    for (let index = current; index < MIGRATIONS.length; index++) {
+    for (let index = current; index < known; index++) {
       this.tx(() => {
         this.db.exec(MIGRATIONS[index]!);
         this.db.exec(`PRAGMA user_version = ${index + 1}`);
+        this.run("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+          MINIMUM_KEY, String(minimumSchema(index + 1)));
       });
     }
   }
