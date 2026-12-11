@@ -280,7 +280,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.25" : "dev";
+    RELEASE = true ? "0.6.26" : "dev";
   }
 });
 
@@ -502,129 +502,6 @@ var init_api = __esm({
         }
       }
     };
-  }
-});
-
-// src/core/diff.ts
-import { createHash as createHash2 } from "node:crypto";
-function stableStringify(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
-}
-function fingerprint(projection) {
-  return createHash2("sha256").update(stableStringify(projection)).digest("hex").slice(0, 32);
-}
-function diffRead(units, known, baselineUnits, rebaselineUnits = /* @__PURE__ */ new Set()) {
-  const observations = [];
-  const items2 = /* @__PURE__ */ new Map();
-  for (const [unit, result] of Object.entries(units)) {
-    if (result.outcome === "unchanged" || result.outcome === "failed") continue;
-    const baseline = baselineUnits.has(unit);
-    const rebaseline = rebaselineUnits.has(unit);
-    const seen = /* @__PURE__ */ new Set();
-    for (const observed of result.items) {
-      const item = { ...observed, summary: { ...observed.summary, category: observed.category } };
-      seen.add(item.key);
-      const print = fingerprint(item.projection);
-      const prior = items2.get(item.key) ?? known.get(item.key);
-      if (prior && !prior.removed && prior.fingerprint === print) {
-        const summaryChanged = "summary" in prior && stableStringify(prior.summary) !== stableStringify(item.summary);
-        if (prior.missingCount > 0 || summaryChanged || prior.version !== item.version) {
-          items2.set(item.key, { ...toWrite(prior), summary: item.summary, missingCount: 0, version: item.version });
-        }
-        continue;
-      }
-      if (rebaseline && prior && !prior.removed && prior.version !== void 0 && prior.version === item.version) {
-        items2.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0 });
-        continue;
-      }
-      if (prior && !prior.removed && sameSharedFields(prior.projection, item.projection)) {
-        items2.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0, version: item.version });
-        continue;
-      }
-      const revision = (prior?.revision ?? 0) + 1;
-      items2.set(item.key, {
-        key: item.key,
-        unit,
-        revision,
-        fingerprint: print,
-        version: item.version,
-        projection: item.projection,
-        summary: item.summary,
-        missingCount: 0,
-        removed: false
-      });
-      if (baseline) continue;
-      const upgraded = rebaseline && prior && !prior.removed && item.version === void 0;
-      observations.push({
-        itemKey: item.key,
-        unit,
-        revision,
-        kind: classify(prior, item),
-        category: item.category,
-        version: item.version,
-        actor: item.actor,
-        ...item.actorIsSelf ? { actorIsSelf: true } : {},
-        ...item.keepOwnUrgency ? { keepOwnUrgency: true } : {},
-        ...item.urgency ? { urgency: item.urgency } : {},
-        occurredAt: item.occurredAt,
-        summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
-        previous: prior && !prior.removed ? prior.summary : void 0
-      });
-    }
-    if (result.outcome !== "full") continue;
-    for (const prior of known.values()) {
-      if (prior.unit !== unit || prior.removed || seen.has(prior.key)) continue;
-      if (result.scope !== void 0 && !prior.key.startsWith(result.scope)) continue;
-      const missingCount = prior.missingCount + 1;
-      if (missingCount < 2 || baseline) {
-        items2.set(prior.key, { ...toWrite(prior), missingCount });
-        continue;
-      }
-      const revision = prior.revision + 1;
-      items2.set(prior.key, { ...toWrite(prior), revision, missingCount, removed: true });
-      observations.push({
-        itemKey: prior.key,
-        unit,
-        revision,
-        kind: "removed",
-        category: String(prior.summary["category"] ?? unit),
-        summary: prior.summary
-      });
-    }
-  }
-  return { observations, items: [...items2.values()] };
-}
-function classify(prior, item) {
-  if (!prior || prior.removed) return "created";
-  for (const field of item.transitionFields ?? []) {
-    if (stableStringify(prior.projection[field]) !== stableStringify(item.projection[field])) return "transition";
-  }
-  return "updated";
-}
-function sameSharedFields(before, after) {
-  const shared = Object.keys(before).filter((key) => key in after);
-  if (shared.length === Object.keys(before).length && shared.length === Object.keys(after).length) return false;
-  return shared.length > 0 && shared.every((key) => stableStringify(before[key]) === stableStringify(after[key]));
-}
-function toWrite(item) {
-  return {
-    key: item.key,
-    unit: item.unit,
-    revision: item.revision,
-    fingerprint: item.fingerprint,
-    version: item.version,
-    projection: item.projection,
-    summary: item.summary,
-    missingCount: item.missingCount,
-    removed: item.removed
-  };
-}
-var init_diff = __esm({
-  "src/core/diff.ts"() {
-    "use strict";
   }
 });
 
@@ -12237,6 +12114,129 @@ var init_v4 = __esm({
   }
 });
 
+// src/core/diff.ts
+import { createHash as createHash2 } from "node:crypto";
+function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+}
+function fingerprint(projection) {
+  return createHash2("sha256").update(stableStringify(projection)).digest("hex").slice(0, 32);
+}
+function diffRead(units, known, baselineUnits, rebaselineUnits = /* @__PURE__ */ new Set()) {
+  const observations = [];
+  const items2 = /* @__PURE__ */ new Map();
+  for (const [unit, result] of Object.entries(units)) {
+    if (result.outcome === "unchanged" || result.outcome === "failed") continue;
+    const baseline = baselineUnits.has(unit);
+    const rebaseline = rebaselineUnits.has(unit);
+    const seen = /* @__PURE__ */ new Set();
+    for (const observed of result.items) {
+      const item = { ...observed, summary: { ...observed.summary, category: observed.category } };
+      seen.add(item.key);
+      const print = fingerprint(item.projection);
+      const prior = items2.get(item.key) ?? known.get(item.key);
+      if (prior && !prior.removed && prior.fingerprint === print) {
+        const summaryChanged = "summary" in prior && stableStringify(prior.summary) !== stableStringify(item.summary);
+        if (prior.missingCount > 0 || summaryChanged || prior.version !== item.version) {
+          items2.set(item.key, { ...toWrite(prior), summary: item.summary, missingCount: 0, version: item.version });
+        }
+        continue;
+      }
+      if (rebaseline && prior && !prior.removed && prior.version !== void 0 && prior.version === item.version) {
+        items2.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0 });
+        continue;
+      }
+      if (prior && !prior.removed && sameSharedFields(prior.projection, item.projection)) {
+        items2.set(item.key, { ...toWrite(prior), fingerprint: print, projection: item.projection, summary: item.summary, missingCount: 0, version: item.version });
+        continue;
+      }
+      const revision = (prior?.revision ?? 0) + 1;
+      items2.set(item.key, {
+        key: item.key,
+        unit,
+        revision,
+        fingerprint: print,
+        version: item.version,
+        projection: item.projection,
+        summary: item.summary,
+        missingCount: 0,
+        removed: false
+      });
+      if (baseline) continue;
+      const upgraded = rebaseline && prior && !prior.removed && item.version === void 0;
+      observations.push({
+        itemKey: item.key,
+        unit,
+        revision,
+        kind: classify(prior, item),
+        category: item.category,
+        version: item.version,
+        actor: item.actor,
+        ...item.actorIsSelf ? { actorIsSelf: true } : {},
+        ...item.keepOwnUrgency ? { keepOwnUrgency: true } : {},
+        ...item.urgency ? { urgency: item.urgency } : {},
+        occurredAt: item.occurredAt,
+        summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
+        previous: prior && !prior.removed ? prior.summary : void 0
+      });
+    }
+    if (result.outcome !== "full") continue;
+    for (const prior of known.values()) {
+      if (prior.unit !== unit || prior.removed || seen.has(prior.key)) continue;
+      if (result.scope !== void 0 && !prior.key.startsWith(result.scope)) continue;
+      const missingCount = prior.missingCount + 1;
+      if (missingCount < 2 || baseline) {
+        items2.set(prior.key, { ...toWrite(prior), missingCount });
+        continue;
+      }
+      const revision = prior.revision + 1;
+      items2.set(prior.key, { ...toWrite(prior), revision, missingCount, removed: true });
+      observations.push({
+        itemKey: prior.key,
+        unit,
+        revision,
+        kind: "removed",
+        category: String(prior.summary["category"] ?? unit),
+        summary: prior.summary
+      });
+    }
+  }
+  return { observations, items: [...items2.values()] };
+}
+function classify(prior, item) {
+  if (!prior || prior.removed) return "created";
+  for (const field of item.transitionFields ?? []) {
+    if (stableStringify(prior.projection[field]) !== stableStringify(item.projection[field])) return "transition";
+  }
+  return "updated";
+}
+function sameSharedFields(before, after) {
+  const shared = Object.keys(before).filter((key) => key in after);
+  if (shared.length === Object.keys(before).length && shared.length === Object.keys(after).length) return false;
+  return shared.length > 0 && shared.every((key) => stableStringify(before[key]) === stableStringify(after[key]));
+}
+function toWrite(item) {
+  return {
+    key: item.key,
+    unit: item.unit,
+    revision: item.revision,
+    fingerprint: item.fingerprint,
+    version: item.version,
+    projection: item.projection,
+    summary: item.summary,
+    missingCount: item.missingCount,
+    removed: item.removed
+  };
+}
+var init_diff = __esm({
+  "src/core/diff.ts"() {
+    "use strict";
+  }
+});
+
 // src/core/evidenceKinds.ts
 function evidenceField(value) {
   return external_exports.union([
@@ -12301,6 +12301,24 @@ function changeFromPullRequest(pr) {
     mergeability: pr.mergeability,
     mergedAt
   };
+}
+function pullRequestFromChange(change) {
+  const field = (name3) => change[name3] ?? { coverage: "unavailable", reason: "missing" };
+  const review = field("reviewDecision");
+  const merged = field("mergedAt");
+  return {
+    type: "github.pull_request",
+    observedAt: change.observedAt,
+    state: field("state"),
+    draft: field("draft"),
+    headSha: field("headSha"),
+    reviewDecision: review.coverage === "complete" ? { coverage: "complete", value: review.value === null ? null : review.value.toUpperCase() } : review,
+    mergeability: field("mergeability"),
+    mergedAt: merged.coverage === "complete" ? { coverage: "complete", value: merged.value === null ? null : new Date(merged.value).toISOString() } : merged
+  };
+}
+function isChangeV1(snapshot) {
+  return isKindSnapshot(snapshot) && snapshot.kind === "change" && snapshot.kindVersion === 1;
 }
 var reason, name, epochMs, people, issueFields, changeFields, threadFields, extensionRef, KINDS, SUPPORTED_KINDS;
 var init_evidenceKinds = __esm({
@@ -12513,6 +12531,21 @@ function def(defId, schema, description) {
   registry2.add(schema, { id: defId, ...description ? { description } : {} });
   return schema;
 }
+function boundItemContext(entries) {
+  const itemContext2 = [];
+  let total = 0;
+  let itemContextComplete = true;
+  for (const entry of entries) {
+    const bytes = Buffer.byteLength(JSON.stringify(entry));
+    if (bytes > ITEM_CONTEXT_LIMITS.itemBytes || total + bytes > ITEM_CONTEXT_LIMITS.totalBytes) {
+      itemContextComplete = false;
+      continue;
+    }
+    total += bytes;
+    itemContext2.push(entry);
+  }
+  return { itemContext: itemContext2, itemContextComplete };
+}
 function method(nameOf) {
   return METHODS.find((entry) => entry.name === nameOf);
 }
@@ -12682,6 +12715,7 @@ var init_protocol = __esm({
       evidence: evidence.optional(),
       terminal: external_exports.string().min(1).max(50).optional(),
       terminalEvent: external_exports.object({ category, summary }).strict().optional(),
+      finishedReport: external_exports.object({ category, summary, urgency: urgency.optional() }).strict().optional().describe("With terminal: how to report the finish to a watch added after the source had finished, such as a failed run with its failing jobs"),
       calls: external_exports.number().int().nonnegative().max(1e4).optional(),
       rateLimit: external_exports.object({ remaining: external_exports.number().int().nonnegative(), limit: external_exports.number().int().positive(), resetAt: epochMs2 }).strict().optional(),
       error: external_exports.object({
@@ -12718,6 +12752,7 @@ var init_protocol = __esm({
       account: id().describe("The account name resolveAccount returns"),
       label: text(200).describe("Display name, such as the user's name and the server"),
       server: text(200).optional().describe("Provider server, such as jira.example.com"),
+      budgetKey: id().optional().describe("The budgetKey resolveAccount returns for this account; distinguishes the same account name on different servers"),
       covers: external_exports.array(text(200)).max(100).optional().describe("Scopes this account is used for, such as projects or workspaces"),
       state: accountState,
       message: text(500).optional(),
@@ -13589,6 +13624,246 @@ var init_host = __esm({
       async close() {
         this.stopped = true;
         await this.stop();
+      }
+    };
+  }
+});
+
+// src/plugin/inProcess.ts
+import { PassThrough } from "node:stream";
+function wire(value) {
+  return value === void 0 ? value : JSON.parse(JSON.stringify(value));
+}
+function stdioTransport(plugin) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const exits = [];
+  let exited = false;
+  const exit = (code) => {
+    if (exited) return;
+    exited = true;
+    stdout.end();
+    for (const listener of exits.splice(0)) listener(code);
+  };
+  const controllers = /* @__PURE__ */ new Map();
+  const write = (message) => {
+    if (!exited) stdout.write(`${JSON.stringify(message)}
+`);
+  };
+  const context = { notify: (method2, params) => write({ jsonrpc: "2.0", method: method2, params }) };
+  let buffer = "";
+  stdin.setEncoding("utf8");
+  stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line2 = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      if (!line2.trim()) continue;
+      let message;
+      try {
+        message = JSON.parse(line2);
+      } catch {
+        continue;
+      }
+      const params = message.params ?? {};
+      if (message.id === void 0) {
+        if (message.method === "cancel") controllers.get(String(params["requestId"]))?.abort();
+        else if (message.method) plugin.notify?.(message.method, params);
+        continue;
+      }
+      const id4 = message.id;
+      const controller = new AbortController();
+      controllers.set(String(params["requestId"] ?? id4), controller);
+      void (async () => {
+        try {
+          const result = message.method === "initialize" ? await plugin.initialize(params, context) : await plugin.handle(String(message.method), params, { ...context, signal: controller.signal });
+          write({ jsonrpc: "2.0", id: id4, result: result ?? {} });
+          if (message.method === "shutdown") setImmediate(() => exit(0));
+        } catch (error40) {
+          const code = error40 instanceof PluginError ? error40.code : controller.signal.aborted ? PLUGIN_ERR.cancelled : -32e3;
+          write({ jsonrpc: "2.0", id: id4, error: { code, message: (error40 instanceof Error ? error40.message : String(error40)).slice(0, 500) } });
+        } finally {
+          controllers.delete(String(params["requestId"] ?? id4));
+        }
+      })();
+    }
+  });
+  stdin.on("end", () => exit(0));
+  return {
+    stdin,
+    stdout,
+    stderr,
+    pid: void 0,
+    kill: () => {
+      exit(null);
+      return true;
+    },
+    once: (_event, listener) => {
+      if (exited) listener(0);
+      else exits.push(listener);
+    }
+  };
+}
+var PluginError, InProcessHost;
+var init_inProcess = __esm({
+  "src/plugin/inProcess.ts"() {
+    "use strict";
+    init_version();
+    init_connection();
+    init_host();
+    init_protocol();
+    PluginError = class extends Error {
+      constructor(code, message, data) {
+        super(message);
+        this.code = code;
+        this.data = data;
+      }
+    };
+    InProcessHost = class {
+      constructor(plugin, options) {
+        this.plugin = plugin;
+        this.options = options;
+        this.disabledReason = options.disabled;
+      }
+      generation = 0;
+      nextId = 1;
+      initialized;
+      capabilitiesSeen;
+      disabledReason;
+      stopped = false;
+      outstanding = /* @__PURE__ */ new Map();
+      get name() {
+        return this.plugin.manifest.name;
+      }
+      now() {
+        return this.options.now?.() ?? Date.now();
+      }
+      get state() {
+        if (this.disabledReason !== void 0) return "disabled";
+        if (this.stopped) return "stopped";
+        return this.capabilitiesSeen ? "running" : "stopped";
+      }
+      get currentGeneration() {
+        return this.generation;
+      }
+      get pid() {
+        return void 0;
+      }
+      get capabilities() {
+        return this.capabilitiesSeen;
+      }
+      get disabled() {
+        return this.disabledReason;
+      }
+      disable(reason2) {
+        if (this.disabledReason !== void 0) return;
+        this.disabledReason = reason2;
+        this.options.log.warn(`plugin ${this.name} disabled: ${reason2}`);
+      }
+      log(level, message) {
+        const text3 = `plugin ${this.name}: ${message}`;
+        if (level === "error") this.options.log.error(text3);
+        else if (level === "warn") this.options.log.warn(text3);
+        else if (level === "info") this.options.log.info(text3);
+      }
+      context() {
+        return {
+          notify: (name3, params) => {
+            const definition = method(name3);
+            if (!definition || definition.direction !== "plugin-to-daemon") return this.log("warn", `unknown notification ${name3.slice(0, 50)}`);
+            const valid = check2(definition.params, wire(params), `${name3}.params`);
+            if (!valid.ok) return this.log("warn", `invalid notification: ${valid.error}`);
+            if (name3 === "log") {
+              const { level, message } = valid.value;
+              return this.log(level, message);
+            }
+            this.options.onNotification(name3, valid.value);
+          }
+        };
+      }
+      ensure(name3) {
+        if (this.disabledReason !== void 0 && name3 !== "canonicalize") return Promise.reject(new HostError("disabled", `Plugin ${this.name} is disabled: ${this.disabledReason}`));
+        if (this.stopped) return Promise.reject(new HostError("stopped", `Plugin ${this.name} is stopped`));
+        this.initialized ??= (async () => {
+          this.generation++;
+          const params = { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS, capabilities: DAEMON_CAPABILITIES };
+          const definition = method("initialize");
+          const reply = check2(definition.result, wire(await this.plugin.initialize(wire(params), this.context())), "initialize.result");
+          if (!reply.ok) {
+            this.disable(`initialize: ${reply.error}`);
+            throw new HostError("protocol", `Invalid initialize reply from ${this.name}: ${reply.error}`);
+          }
+          const init = reply.value;
+          const declared = this.plugin.manifest.sources.map((source) => source.type).sort();
+          if (init.name !== this.plugin.manifest.name || init.version !== this.plugin.manifest.version || JSON.stringify([...init.sources].sort()) !== JSON.stringify(declared)) {
+            this.disable("initialize does not match the manifest");
+            throw new HostError("disabled", `Plugin ${this.name} is disabled: initialize does not match the manifest`);
+          }
+          this.capabilitiesSeen = init.capabilities ?? {};
+        })().catch((error40) => {
+          this.initialized = void 0;
+          throw error40;
+        });
+        return this.initialized;
+      }
+      async start() {
+        await this.ensure();
+      }
+      async request(name3, params, deadline, onId) {
+        await this.ensure(name3);
+        const id4 = `${this.generation}-${this.nextId++}`;
+        const body2 = WITH_REQUEST_ID.has(name3) ? { ...params, requestId: id4 } : params;
+        const definition = method(name3);
+        if (definition) {
+          const valid = check2(definition.params, wire(body2), `${name3}.params`);
+          if (!valid.ok) throw new HostError("protocol", `Daemon request is invalid: ${valid.error}`);
+        }
+        onId?.(id4);
+        const controller = new AbortController();
+        this.outstanding.set(id4, controller);
+        let timer;
+        const expired = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new HostError("timeout", `${name3} timed out`));
+          }, Math.max(0, deadline - this.now()));
+          timer.unref?.();
+        });
+        try {
+          const raw = await Promise.race([this.plugin.handle(name3, wire(body2), { ...this.context(), signal: controller.signal }), expired]);
+          if (!definition?.result) return wire(raw);
+          const result = check2(name3 === "read" ? runtimeReadResult : definition.result, wire(raw), `${name3}.result`);
+          if (!result.ok) {
+            this.log("error", `invalid reply: ${result.error}`);
+            throw new HostError("protocol", `Invalid ${name3} reply from ${this.name}: ${result.error}`);
+          }
+          return result.value;
+        } catch (error40) {
+          if (error40 instanceof HostError || error40 instanceof RemoteError) throw error40;
+          if (error40 instanceof PluginError) throw new RemoteError(error40.code, error40.message.slice(0, 500), error40.data);
+          if (controller.signal.aborted) throw new RemoteError(PLUGIN_ERR.cancelled, "Cancelled");
+          throw new RemoteError(-32e3, (error40 instanceof Error ? error40.message : String(error40)).slice(0, 500));
+        } finally {
+          clearTimeout(timer);
+          this.outstanding.delete(id4);
+        }
+      }
+      notify(name3, params) {
+        if (name3 === "cancel") {
+          this.outstanding.get(String(params["requestId"]))?.abort();
+          return;
+        }
+        if (this.capabilitiesSeen) this.plugin.notify?.(name3, wire(params));
+      }
+      /** Nothing runs between requests; in-flight requests finish on their own. */
+      async drain() {
+      }
+      async close() {
+        this.stopped = true;
+        for (const controller of this.outstanding.values()) controller.abort();
+        await this.plugin.shutdown?.().catch(() => void 0);
       }
     };
   }
@@ -17987,9 +18262,10 @@ var init_settings = __esm({
     init_zod();
     settingsSchema = external_exports2.object({
       batchSeconds: external_exports2.number().int().min(5).max(30).default(30),
-      githubIssuePollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
-      githubPullRequestPollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
-      githubWorkflowRunPollSeconds: external_exports2.number().int().min(30).max(86400).default(60),
+      /** Aliases of `pollSeconds` for `github.issue`, `github.pull_request` and `github.workflow_run`. */
+      githubIssuePollSeconds: external_exports2.number().int().min(30).max(86400).optional(),
+      githubPullRequestPollSeconds: external_exports2.number().int().min(30).max(86400).optional(),
+      githubWorkflowRunPollSeconds: external_exports2.number().int().min(30).max(86400).optional(),
       /** Sleeping interval per source type, such as `{"github.issue": 600}`; wins over the github*PollSeconds aliases. */
       pollSeconds: external_exports2.record(external_exports2.string().regex(/^[a-z][a-z0-9-]{0,63}(\.[a-z][a-z0-9_-]{0,63})?$/), external_exports2.number().int().min(30).max(86400)).default({}),
       activePollSeconds: external_exports2.number().int().min(30).max(86400).default(30),
@@ -18003,7 +18279,16 @@ var init_settings = __esm({
       disconnectedWatchExpiryDays: external_exports2.number().int().min(1).max(365).default(14),
       /** Days removed, expired and completed watches and completed collectors are kept before deletion. */
       finishedWatchRetentionDays: external_exports2.number().int().min(1).max(3650).default(30)
-    }).strict();
+    }).strict().transform((settings) => {
+      const aliases = {
+        "github.issue": settings.githubIssuePollSeconds,
+        "github.pull_request": settings.githubPullRequestPollSeconds,
+        "github.workflow_run": settings.githubWorkflowRunPollSeconds
+      };
+      const pollSeconds = { ...settings.pollSeconds };
+      for (const [type, seconds] of Object.entries(aliases)) if (seconds !== void 0) pollSeconds[type] ??= seconds;
+      return { ...settings, pollSeconds };
+    });
   }
 });
 
@@ -18054,8 +18339,9 @@ var init_registry = __esm({
       all() {
         return [...this.adapters.values()];
       }
+      /** Sources not installed by the user: built-in adapters and plugins built into the daemon. */
       builtIn() {
-        return this.all().filter((adapter) => !adapter.plugin);
+        return this.all().filter((adapter) => !adapter.plugin || adapter.inProcess);
       }
       has(type) {
         return this.adapters.has(type);
@@ -18073,14 +18359,14 @@ var init_registry = __esm({
       async resolve(input, type, signal) {
         const slack = !type && isSlackUrl(input);
         const all = this.all();
-        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
+        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...all.filter((adapter) => adapter.plugin && !adapter.inProcess && adapter.matches?.(input))];
         let failure;
         for (const adapter of candidates) {
           try {
             return { adapter, ...await adapter.canonicalize(input, signal) };
           } catch (error40) {
             const message = error40 instanceof Error ? error40.message : String(error40);
-            if (adapter.plugin) throw new Error(message);
+            if (adapter.plugin && !adapter.inProcess) throw new Error(message);
             failure ??= message;
           }
         }
@@ -18088,1290 +18374,6 @@ var init_registry = __esm({
           throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
         }
         throw new Error(failure ?? `Unsupported source: ${input}`);
-      }
-    };
-  }
-});
-
-// src/core/evidence.ts
-function unavailablePullRequestEvidence(observedAt) {
-  const gap = { coverage: "unavailable", reason: "state-read-failed" };
-  return { type: "github.pull_request", observedAt, state: gap, draft: gap, headSha: gap, reviewDecision: gap, mergeability: gap, mergedAt: gap };
-}
-var PR_EVIDENCE_UNITS;
-var init_evidence = __esm({
-  "src/core/evidence.ts"() {
-    "use strict";
-    PR_EVIDENCE_UNITS = ["state", "draft", "headSha", "reviewDecision", "mergeability", "mergedAt"];
-  }
-});
-
-// src/sources/github/pullRequest.ts
-import { createHash as createHash5 } from "node:crypto";
-function complete(value) {
-  return { coverage: "complete", value };
-}
-function unavailable(reason2) {
-  return { coverage: "unavailable", reason: reason2 };
-}
-function str(value) {
-  return typeof value === "string" ? value : value === null || value === void 0 ? "" : String(value);
-}
-function time3(value) {
-  const ms = Date.parse(str(value));
-  return Number.isFinite(ms) ? ms : void 0;
-}
-function login(value) {
-  return str(value?.["login"]);
-}
-function body(value) {
-  const full = str(value);
-  return { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash5("sha256").update(full).digest("hex") };
-}
-function text2(value) {
-  return str(value).slice(0, TEXT_LIMIT);
-}
-function parsePullRequestUrl(input) {
-  let url2;
-  try {
-    url2 = new URL(input.includes("://") ? input : `https://${input}`);
-  } catch {
-    throw new Error(`Not a pull request URL: ${input}`);
-  }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/.exec(url2.pathname);
-  if (url2.protocol !== "https:" || !match) throw new Error(`Not a pull request URL: ${input}`);
-  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
-}
-var MAX_PAGES, OVERLAP_MS, FULL_COMMENTS_EVERY_MS, TEXT_LIMIT, FAILING, UNITS, REVIEW_STATES, REVIEW_DECISION, circle, PR_ICONS, NOTIFICATION_POLL_S, NOTIFICATION_WINDOW_MS, NOTIFICATION_PAGES, GitHubPullRequestSource;
-var init_pullRequest = __esm({
-  "src/sources/github/pullRequest.ts"() {
-    "use strict";
-    init_evidence();
-    init_api();
-    MAX_PAGES = 10;
-    OVERLAP_MS = 6e4;
-    FULL_COMMENTS_EVERY_MS = 36e5;
-    TEXT_LIMIT = 2e3;
-    FAILING = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"]);
-    UNITS = [
-      { name: "state", category: "state", model: "snapshot" },
-      { name: "reviews", category: "reviews", model: "snapshot" },
-      { name: "comments.issue", category: "comments", model: "delta" },
-      { name: "comments.review", category: "comments", model: "delta" },
-      { name: "checks", category: "checks", model: "snapshot" },
-      { name: "statuses", category: "checks", model: "snapshot" }
-    ];
-    REVIEW_STATES = {
-      APPROVED: "approved",
-      CHANGES_REQUESTED: "changes requested",
-      COMMENTED: "commented",
-      DISMISSED: "dismissed",
-      PENDING: "pending"
-    };
-    REVIEW_DECISION = `query PullRequestDecision($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid reviewDecision } }
-}`;
-    circle = (cx, cy) => ({ shape: "circle", attrs: { cx, cy, r: 1.6 } });
-    PR_ICONS = {
-      open: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" } }],
-      merged: [circle(4, 3.5), circle(4, 12.5), circle(12, 8), { shape: "path", attrs: { d: "M4 5.1v5.8M4 5.1c0 2.5 2.5 2.9 6.4 2.9" } }],
-      closed: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M10.2 3l3.6 3.6M13.8 3l-3.6 3.6" } }]
-    };
-    NOTIFICATION_POLL_S = 60;
-    NOTIFICATION_WINDOW_MS = 60 * 6e4;
-    NOTIFICATION_PAGES = 5;
-    GitHubPullRequestSource = class {
-      constructor(api = new GitHubApi()) {
-        this.api = api;
-      }
-      type = "github.pull_request";
-      categories = ["state", "commits", "reviews", "comments", "checks"];
-      units = UNITS;
-      defaults = { cadenceS: 120, minCadenceS: 30, until: ["merged", "closed"] };
-      evidenceKind = { kind: "change", kindVersion: 1 };
-      hosts = ["https://github.com"];
-      /** Accounts whose notification feed is unavailable (for example a token without access), until a time. */
-      hintsOff = /* @__PURE__ */ new Map();
-      /**
-       * Reads each account's notification feed (read-only; nothing is marked as read) and returns the
-       * watched pull requests with a notification newer than their last read. Covers pull requests
-       * the account participates in or watches; others are found by regular polling.
-       */
-      async hints(groups, signal, now) {
-        const byAccount = /* @__PURE__ */ new Map();
-        for (const group of groups) {
-          const id4 = `${group.locator.host}|${group.account}`;
-          byAccount.set(id4, [...byAccount.get(id4) ?? [], group]);
-        }
-        const due = [];
-        let wait = NOTIFICATION_POLL_S;
-        for (const [id4, members] of byAccount) {
-          if ((this.hintsOff.get(id4) ?? 0) > now) continue;
-          const first = members[0].locator;
-          const oldest = Math.min(...members.map((member) => member.lastReadAt || now - NOTIFICATION_WINDOW_MS));
-          const since = new Date(Math.max(oldest - 6e4, now - NOTIFICATION_WINDOW_MS)).toISOString();
-          try {
-            const threads = [];
-            let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
-            for (let page = 0; next && page < NOTIFICATION_PAGES; page++) {
-              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
-              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
-              threads.push(...response.body ?? []);
-              next = response.next;
-            }
-            const updated = /* @__PURE__ */ new Map();
-            for (const thread of threads) {
-              const subject = thread["subject"];
-              if (str(subject?.["type"]) !== "PullRequest") continue;
-              const match = /\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(str(subject?.["url"]));
-              if (!match) continue;
-              const key = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
-              updated.set(key, Math.max(updated.get(key) ?? 0, Date.parse(str(thread["updated_at"])) || 0));
-            }
-            for (const member of members) {
-              const at = updated.get(member.key.toLowerCase());
-              if (at !== void 0 && at > member.lastReadAt) due.push(member.key);
-            }
-          } catch (error40) {
-            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) this.hintsOff.set(id4, now + 36e5);
-            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(id4, now + (error40.retryAfterS ?? 600) * 1e3);
-            else throw error40;
-          }
-        }
-        return { due, nextAt: now + wait * 1e3 };
-      }
-      canonicalize(input) {
-        const raw = typeof input === "string" ? input : str(input?.["url"]);
-        const locator = parsePullRequestUrl(raw);
-        return {
-          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
-          locator,
-          url: `https://${locator.host}/${locator.owner}/${locator.repo}/pull/${locator.number}`
-        };
-      }
-      async resolveAccount(locator) {
-        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-        return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
-      }
-      icon = PR_ICONS.open;
-      status(items2) {
-        const pr = items2.get("pr")?.projection;
-        const state = typeof pr?.["state"] === "string" ? pr["state"] : void 0;
-        if (!pr || !state) return void 0;
-        const merged = (summary2) => ({ state: "merged", label: "Merged", summary: summary2, turn: "none", tone: "done", icon: PR_ICONS.merged });
-        if (state === "merged") return merged(items2.get("pr")?.summary["actor"] ? `merged by @${items2.get("pr").summary["actor"]}` : "merged");
-        if (state === "closed") return { state: "closed", label: "Closed", summary: "closed without merging", turn: "none", tone: "closed", icon: PR_ICONS.closed };
-        const reviews = /* @__PURE__ */ new Map();
-        for (const [key, item] of items2) {
-          if (!key.startsWith("review:")) continue;
-          const decision = String(item.projection["state"] ?? "");
-          const actor = String(item.summary["actor"] ?? "");
-          if (actor && (decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "DISMISSED")) reviews.set(actor, decision);
-        }
-        const approvals = [...reviews.values()].filter((d) => d === "APPROVED").length;
-        const requesters = [...reviews].filter(([, d]) => d === "CHANGES_REQUESTED").map(([actor]) => `@${actor}`);
-        const sha2 = String(items2.get("head")?.projection["sha"] ?? "");
-        let total = 0;
-        let done = 0;
-        const failing = [];
-        for (const [key, item] of items2) {
-          if (!sha2 || !(key.startsWith(`check:${sha2}:`) || key.startsWith(`status:${sha2}:`))) continue;
-          total++;
-          const name3 = String(item.summary["what"] ?? "").replace(/^(check|status) /, "");
-          if (key.startsWith("check:")) {
-            if (item.projection["status"] === "completed") done++;
-            if (FAILING.has(String(item.projection["conclusion"] ?? ""))) failing.push(name3);
-          } else {
-            const s = String(item.projection["state"] ?? "");
-            if (s !== "pending") done++;
-            if (s === "failure" || s === "error") failing.push(name3);
-          }
-        }
-        const checks = !total ? "" : failing.length ? `${failing.length} check${failing.length > 1 ? "s" : ""} failing (${failing.slice(0, 3).join(", ")})` : done < total ? `checks ${done}/${total} done` : `${total}/${total} checks passed`;
-        const parts = (...values) => values.filter(Boolean).join(" \xB7 ");
-        const reviewText = requesters.length ? `${requesters.slice(0, 3).join(", ")} requested changes` : approvals ? `${approvals} approval${approvals > 1 ? "s" : ""}` : "no reviews yet";
-        const readiness = items2.get("merge")?.projection["readiness"];
-        const open = (status, label, turn, tone, summary2) => ({
-          state: status,
-          label,
-          summary: summary2,
-          turn,
-          tone,
-          icon: PR_ICONS.open
-        });
-        if (pr["draft"] === true) return open("draft", "Draft", "session", "draft", parts(checks, reviewText));
-        if (readiness === "conflicts") return open("conflicts", "Merge conflicts", "session", "attention", parts("conflicts with the base branch", checks));
-        if (failing.length) return open("checks-failing", "Checks failing", "session", "attention", parts(checks, reviewText));
-        if (requesters.length) return open("changes-requested", "Changes requested", "session", "attention", parts(reviewText, checks));
-        if (total && done < total) return open("checks-running", "Checks running", "others", "active", parts(checks, reviewText));
-        if (readiness === "ready") return open("ready", "Ready to merge", "session", "active", parts(reviewText, checks));
-        if (readiness === "behind") return open("behind", "Behind base", "session", "attention", parts("the base branch has newer commits", checks));
-        if (readiness === "pending") return void 0;
-        return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
-      }
-      /** The session's own commits and merges still matter to it, so they keep their urgency. */
-      keepsOwnUrgency(observation) {
-        return observation.category === "commits" || observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged";
-      }
-      urgency(category2, summary2, kind) {
-        if (summary2["what"] === "merge readiness") return "passive";
-        if (kind === "transition" || kind === "removed" && category2 === "reviews") return "immediate";
-        if (kind === "removed" && category2 === "comments") return "passive";
-        switch (category2) {
-          case "commits":
-            return "immediate";
-          case "reviews":
-            if (summary2["detail"] === "commented" && !summary2["quote"]) return "passive";
-            return "immediate";
-          case "checks":
-            if (summary2["failing"] === 1) return "immediate";
-            return "passive";
-          case "state":
-            return "batched";
-          default:
-            return "batched";
-        }
-      }
-      async read(input) {
-        const { locator } = input;
-        const base = `/repos/${locator.owner}/${locator.repo}`;
-        const units = {};
-        const cache = { ...input.cache };
-        const nextDueS = {};
-        const wanted = (unit) => {
-          const category2 = UNITS.find((u) => u.name === unit)?.category;
-          return unit === "state" || category2 !== void 0 && input.categories.includes(category2);
-        };
-        const due = (unit) => wanted(unit) && (input.final || input.dueUnits.includes(unit));
-        const result = { units, cache, nextDueS };
-        const signal = input.signal;
-        let stop;
-        let pr;
-        let updatedHint = false;
-        let headChanged = false;
-        let headSha = str(input.items.get("head")?.projection["sha"]);
-        try {
-          const response = await this.api.get(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? void 0 : cache["state.v2"], signal });
-          if (response.status === 304) {
-            units["state"] = { outcome: "unchanged" };
-          } else {
-            pr = response.body;
-            if (response.etag) cache["state.v2"] = response.etag;
-            const updatedAt = str(pr["updated_at"]);
-            updatedHint = cache["state.updatedAt"] !== updatedAt;
-            cache["state.updatedAt"] = updatedAt;
-            const previousHead = headSha;
-            headSha = str(pr["head"]?.["sha"]);
-            headChanged = !!previousHead && !!headSha && headSha !== previousHead;
-            delete cache["head.activeUntil"];
-            const items2 = this.stateItems(pr, input.items.get("merge"));
-            const headRef = str(pr["head"]?.["ref"]);
-            const headRepo = str(pr["head"]?.["repo"]?.["full_name"]);
-            if (headSha && headSha !== previousHead && headRef && headRepo) {
-              try {
-                const activity = await this.api.get(
-                  locator.host,
-                  `/repos/${headRepo}/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}&activity_type=push&per_page=10`,
-                  { signal }
-                );
-                const push = (activity.body ?? []).find((entry) => str(entry["after"]) === headSha);
-                const pusher = login(push?.["actor"]);
-                const head = items2.find((item) => item.key === "head");
-                if (head && pusher) {
-                  head.actor = pusher;
-                  head.summary = { ...head.summary, actor: pusher };
-                }
-              } catch {
-              }
-            }
-            units["state"] = { outcome: "full", items: items2 };
-          }
-          nextDueS["state"] = input.cadenceS;
-        } catch (error40) {
-          if (input.structured) result.evidence = unavailablePullRequestEvidence(input.now);
-          return this.fail(result, error40, "state");
-        }
-        const prState = pr ?? input.items.get("pr")?.projection;
-        const merged = pr ? pr["merged"] === true : prState?.["state"] === "merged";
-        const state = pr ? str(pr["state"]) : str(prState?.["state"]);
-        result.terminal = merged ? "merged" : state === "closed" ? "closed" : void 0;
-        const nearlyDue = (unit) => {
-          const next = input.checkpoints.get(unit)?.nextDueAt;
-          return next !== void 0 && next <= input.now + 1e4;
-        };
-        const hinted = (unit) => wanted(unit) && (updatedHint || due(unit) || nearlyDue(unit) || headChanged);
-        const run2 = async (unit, fn, nextS) => {
-          if (stop) return;
-          try {
-            units[unit] = await fn();
-          } catch (error40) {
-            const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
-            units[unit] = { outcome: "failed", error: gh.message };
-            if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
-          }
-          nextDueS[unit] = nextS;
-        };
-        if (hinted("reviews")) {
-          await run2("reviews", () => this.reviews(input, base, cache), input.cadenceS);
-        }
-        if (hinted("comments.issue")) {
-          await run2("comments.issue", () => this.comments(input, `${base}/issues/${locator.number}/comments`, "comment", "comments.issue"), input.cadenceS);
-        }
-        if (hinted("comments.review")) {
-          await run2(
-            "comments.review",
-            () => this.comments(input, `${base}/pulls/${locator.number}/comments`, "review-comment", "comments.review", "&sort=updated&direction=asc"),
-            input.cadenceS
-          );
-        }
-        if (headSha && (due("checks") || due("statuses") || nearlyDue("checks") || nearlyDue("statuses") || headChanged)) {
-          if (wanted("checks")) {
-            await run2("checks", async () => {
-              const items2 = await this.checks(input, base, headSha, cache);
-              if (items2 === "unchanged") return { outcome: "unchanged" };
-              return { outcome: "full", items: items2, scope: `check:${headSha}:` };
-            }, input.cadenceS);
-            await run2("statuses", async () => {
-              const items2 = await this.statuses(input, base, headSha, cache);
-              if (items2 === "unchanged") return { outcome: "unchanged" };
-              return { outcome: "full", items: items2, scope: `status:${headSha}:` };
-            }, input.cadenceS);
-          }
-        }
-        if (input.structured) {
-          if (pr) {
-            const { snapshot, rateLimitError: rateLimitError2 } = await this.evidence(pr, input, stop);
-            result.evidence = snapshot;
-            stop ??= rateLimitError2;
-          } else {
-            result.evidence = unavailablePullRequestEvidence(input.now);
-          }
-        }
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
-        return result;
-      }
-      async evidence(pr, input, stopped) {
-        const snapshot = unavailablePullRequestEvidence(input.now);
-        const { host: host2, owner, repo, number: number4 } = input.locator;
-        const state = pr["state"];
-        const merged = pr["merged"];
-        const rawSha = pr["head"]?.["sha"];
-        const mergeability = pr["mergeable_state"];
-        const mergedAt = pr["merged_at"];
-        const draft = pr["draft"];
-        snapshot.state = typeof merged === "boolean" && (state === "closed" || state === "open" && !merged) ? complete(merged ? "merged" : state) : unavailable("invalid-state");
-        snapshot.draft = typeof draft === "boolean" ? complete(draft) : unavailable("invalid-draft");
-        snapshot.headSha = typeof rawSha === "string" && /^[0-9a-f]{40}$/i.test(rawSha) ? complete(rawSha.toLowerCase()) : unavailable("invalid-head");
-        snapshot.mergeability = snapshot.state.coverage === "complete" && snapshot.state.value !== "open" ? complete(null) : mergeability === "unknown" ? { coverage: "unknown", reason: "provider-computing" } : typeof mergeability === "string" && /^(behind|blocked|clean|dirty|draft|has_hooks|unstable)$/.test(mergeability) ? complete(mergeability) : unavailable("invalid-mergeability");
-        const mergeTime = typeof mergedAt === "string" ? Date.parse(mergedAt) : NaN;
-        snapshot.mergedAt = snapshot.state.coverage === "complete" && snapshot.state.value !== "merged" && mergedAt === null ? complete(null) : merged === true && Number.isFinite(mergeTime) ? complete(new Date(mergeTime).toISOString()) : unavailable("invalid-merge-time");
-        snapshot.reviewDecision = unavailable("review-decision-not-read");
-        if (snapshot.headSha.coverage !== "complete" || stopped) return { snapshot };
-        try {
-          const data = await this.api.graphql(
-            host2,
-            REVIEW_DECISION,
-            { owner, repo, number: number4 },
-            { signal: input.signal, scope: `${owner}/${repo}` }
-          );
-          const review = data.repository?.pullRequest;
-          const decision = review?.reviewDecision;
-          snapshot.reviewDecision = typeof review?.headRefOid !== "string" ? unavailable("invalid-review-head") : review.headRefOid.toLowerCase() !== snapshot.headSha.value ? { coverage: "unknown", reason: "head-changed-during-read" } : decision === null || decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "REVIEW_REQUIRED" ? complete(decision) : unavailable("invalid-review-decision");
-        } catch (error40) {
-          snapshot.reviewDecision = unavailable(error40 instanceof GitHubError ? `review-decision-${error40.kind}` : "review-decision-failed");
-          if (error40 instanceof GitHubError && error40.kind === "rate-limit") return { snapshot, rateLimitError: error40 };
-        }
-        return { snapshot };
-      }
-      fail(result, error40, unit) {
-        const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
-        result.units[unit] = { outcome: "failed", error: gh.message };
-        result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        return result;
-      }
-      stateItems(pr, previous) {
-        const head = pr["head"];
-        const base = pr["base"];
-        const merged = pr["merged"] === true;
-        const state = merged ? "merged" : str(pr["state"]);
-        const htmlUrl = str(pr["html_url"]);
-        const sha2 = str(head?.["sha"]);
-        const commitCount = pr["commits"];
-        return [
-          {
-            key: "pr",
-            category: "state",
-            version: str(pr["updated_at"]),
-            projection: {
-              state,
-              draft: pr["draft"] === true,
-              title: text2(pr["title"]).slice(0, 200),
-              baseRef: str(base?.["ref"]),
-              headRef: str(head?.["ref"])
-            },
-            transitionFields: ["state", "draft"],
-            actor: merged ? login(pr["merged_by"]) : void 0,
-            occurredAt: time3(pr["merged_at"] ?? pr["closed_at"] ?? pr["updated_at"]),
-            summary: {
-              what: "pull request",
-              detail: pr["draft"] === true && state === "open" ? "draft" : state,
-              actor: merged ? login(pr["merged_by"]) : "",
-              url: htmlUrl,
-              settled: 1,
-              ...typeof commitCount === "number" && Number.isSafeInteger(commitCount) && commitCount >= 0 ? { commitCount } : {},
-              // Repository of the head branch (a fork for cross-repository pull requests), for own-push matching.
-              headRepo: str(head?.["repo"]?.["full_name"])
-            }
-          },
-          this.readinessItem(pr, state, htmlUrl, previous),
-          {
-            key: "head",
-            category: "commits",
-            version: sha2,
-            projection: { sha: sha2 },
-            summary: { what: "new commit", detail: sha2.slice(0, 7), url: `${htmlUrl}/commits/${sha2}` }
-          }
-        ];
-      }
-      /**
-       * Whether the pull request can be merged, from GitHub's mergeable_state. GitHub computes it
-       * asynchronously and reports "unknown" meanwhile; the previous value is kept then.
-       */
-      readinessItem(pr, state, htmlUrl, previous) {
-        const known = {
-          clean: "ready",
-          dirty: "conflicts",
-          behind: "behind",
-          blocked: "not-ready",
-          unstable: "not-ready",
-          has_hooks: "not-ready",
-          draft: "draft"
-        };
-        const prior = typeof previous?.projection["readiness"] === "string" ? previous.projection["readiness"] : "pending";
-        const readiness = state !== "open" ? "closed" : pr["draft"] === true ? "draft" : known[str(pr["mergeable_state"])] ?? prior;
-        const detail = {
-          ready: "ready to merge",
-          conflicts: "has merge conflicts",
-          behind: "behind its base branch",
-          "not-ready": "not ready to merge yet",
-          draft: "draft",
-          closed: state,
-          pending: "readiness not computed yet"
-        };
-        return {
-          key: "merge",
-          category: "state",
-          projection: { readiness },
-          summary: { what: "merge readiness", detail: detail[readiness] ?? readiness, url: htmlUrl }
-        };
-      }
-      async pages(input, path, etag) {
-        const items2 = [];
-        let next = path;
-        let firstEtag;
-        for (let page = 0; next && page < MAX_PAGES; page++) {
-          const response = await this.api.get(input.locator.host, next, {
-            etag: page === 0 ? etag : void 0,
-            signal: input.signal
-          });
-          if (response.status === 304) return { items: items2, complete: true, unchanged: true };
-          if (page === 0) firstEtag = response.etag;
-          items2.push(...response.body ?? []);
-          next = response.next;
-        }
-        return { items: items2, complete: next === void 0, etag: firstEtag, unchanged: false };
-      }
-      async reviews(input, base, cache) {
-        const read = await this.pages(input, `${base}/pulls/${input.locator.number}/reviews?per_page=100`, cache["reviews"]);
-        if (read.unchanged) return { outcome: "unchanged" };
-        const items2 = read.items.map((review) => {
-          const state = str(review["state"]);
-          return {
-            key: `review:${str(review["id"])}`,
-            category: "reviews",
-            version: str(review["id"]),
-            projection: { state, submittedAt: str(review["submitted_at"]), ...body(review["body"]) },
-            actor: login(review["user"]),
-            occurredAt: time3(review["submitted_at"]),
-            summary: {
-              what: "review",
-              detail: REVIEW_STATES[state] ?? state.toLowerCase(),
-              actor: login(review["user"]),
-              quote: str(review["body"]),
-              url: str(review["html_url"]),
-              settled: 1
-            }
-          };
-        });
-        if (!read.complete) return { outcome: "partial", items: items2 };
-        if (read.etag) cache["reviews"] = read.etag;
-        return { outcome: "full", items: items2 };
-      }
-      async comments(input, path, prefix, unit, extra = "") {
-        const checkpoint2 = input.checkpoints.get(unit);
-        const full = input.final || !checkpoint2?.cursor || !checkpoint2.lastFullAt || input.now - checkpoint2.lastFullAt >= FULL_COMMENTS_EVERY_MS;
-        const sinceMs = !full && checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) - OVERLAP_MS : void 0;
-        const since = sinceMs !== void 0 && Number.isFinite(sinceMs) ? `&since=${new Date(sinceMs).toISOString()}` : "";
-        const read = await this.pages(input, `${path}?per_page=100${extra}${since}`);
-        let cursor2 = checkpoint2?.cursor ?? "";
-        const items2 = read.items.map((comment) => {
-          const updatedAt = str(comment["updated_at"]);
-          if (updatedAt > cursor2) cursor2 = updatedAt;
-          const line2 = comment["line"] ?? comment["original_line"];
-          const filePath = str(comment["path"]);
-          return {
-            key: `${prefix}:${str(comment["id"])}`,
-            category: "comments",
-            version: updatedAt,
-            // The line moves with later commits; it is shown, but a move is not a change of the comment.
-            projection: { ...body(comment["body"]), author: login(comment["user"]), path: filePath },
-            actor: login(comment["user"]),
-            occurredAt: time3(updatedAt),
-            summary: {
-              what: prefix === "comment" ? "comment" : "review comment",
-              actor: login(comment["user"]),
-              path: filePath ? `${filePath}${line2 ? `:${String(line2)}` : ""}` : "",
-              quote: str(comment["body"]),
-              url: str(comment["html_url"])
-            }
-          };
-        });
-        const watermark = cursor2 || new Date(input.now).toISOString();
-        if (!read.complete) return checkpoint2?.cursor ? { outcome: "partial", items: items2 } : { outcome: "partial", items: items2, cursor: new Date(input.now).toISOString() };
-        if (full) return { outcome: "full", items: items2, cursor: watermark };
-        return { outcome: "delta", items: items2, cursor: watermark };
-      }
-      async checks(input, base, sha2, cache) {
-        const key = `checks:${sha2}`;
-        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/check-runs?per_page=100`, {
-          etag: cache[key],
-          signal: input.signal
-        });
-        if (response.status === 304) return "unchanged";
-        for (const k of Object.keys(cache)) if (k.startsWith("checks:") && k !== key) delete cache[k];
-        if (response.etag) cache[key] = response.etag;
-        const latest = /* @__PURE__ */ new Map();
-        for (const run2 of response.body?.check_runs ?? []) {
-          const app = str(run2["app"]?.["id"]) || "app";
-          const id4 = `${app}:${str(run2["name"])}`;
-          const current = latest.get(id4);
-          if (!current || str(run2["started_at"]) >= str(current["started_at"])) latest.set(id4, run2);
-        }
-        return [...latest.entries()].map(([id4, run2]) => {
-          const status = str(run2["status"]);
-          const conclusion = str(run2["conclusion"]);
-          const detail = status === "completed" ? conclusion || "completed" : status;
-          return {
-            key: `check:${sha2}:${id4}`,
-            category: "checks",
-            projection: { id: str(run2["id"]), status, conclusion },
-            occurredAt: time3(run2["completed_at"] ?? run2["started_at"]),
-            summary: {
-              what: `check ${str(run2["name"])}`,
-              detail,
-              url: str(run2["html_url"]),
-              failing: FAILING.has(conclusion) ? 1 : 0,
-              intermediate: status === "completed" ? 0 : 1
-            }
-          };
-        });
-      }
-      async statuses(input, base, sha2, cache) {
-        const key = `statuses:${sha2}`;
-        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/status`, {
-          etag: cache[key],
-          signal: input.signal
-        });
-        if (response.status === 304) return "unchanged";
-        for (const k of Object.keys(cache)) if (k.startsWith("statuses:") && k !== key) delete cache[k];
-        if (response.etag) cache[key] = response.etag;
-        return (response.body?.statuses ?? []).map((status) => {
-          const state = str(status["state"]);
-          return {
-            key: `status:${sha2}:${str(status["context"])}`,
-            category: "checks",
-            projection: { state, description: text2(status["description"]).slice(0, 200) },
-            occurredAt: time3(status["updated_at"]),
-            summary: {
-              what: `status ${str(status["context"])}`,
-              detail: state,
-              url: str(status["target_url"]),
-              failing: FAILING.has(state) ? 1 : 0,
-              intermediate: state === "pending" ? 1 : 0
-            }
-          };
-        });
-      }
-    };
-  }
-});
-
-// src/sources/github/issue.ts
-import { createHash as createHash6 } from "node:crypto";
-function issueGap(observedAt, coverage, reason2) {
-  const snapshot = unavailableSnapshot("issue", 1, observedAt, reason2);
-  for (const field of Object.keys(snapshot)) {
-    if (field === "priority" || field === "dueDate") snapshot[field] = { coverage: "unavailable", reason: "unsupported" };
-    else if (!["kind", "kindVersion", "observedAt"].includes(field)) snapshot[field] = { coverage, reason: reason2 };
-  }
-  return snapshot;
-}
-function pagePath(next, endpoint) {
-  try {
-    const url2 = new URL(next);
-    const issueEndpoint = /^\/repos\/[^/]+\/[^/]+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(endpoint);
-    const repositoryEndpoint = /^(?:\/api\/v3)?\/repositories\/\d+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(url2.pathname);
-    const matchesRepositoryEndpoint = issueEndpoint && repositoryEndpoint && issueEndpoint[1] === repositoryEndpoint[1] && issueEndpoint[2] === repositoryEndpoint[2];
-    if (!url2.pathname.endsWith(endpoint) && !matchesRepositoryEndpoint || !url2.search || url2.username || url2.password) return void 0;
-    return endpoint + url2.search;
-  } catch {
-    return void 0;
-  }
-}
-function parseIssueUrl(input) {
-  let url2;
-  try {
-    url2 = new URL(input.includes("://") ? input : `https://${input}`);
-  } catch {
-    throw new Error(`Not an issue URL: ${input}`);
-  }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/issues\/([1-9]\d*)\/?$/.exec(url2.pathname);
-  if (url2.protocol !== "https:" || !match || url2.username || url2.password || !Number.isSafeInteger(Number(match[3]))) {
-    throw new Error(`Not an issue URL: ${input}`);
-  }
-  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
-}
-function stateItems(value) {
-  const issue2 = object2(value);
-  if (!issue2 || Object.hasOwn(issue2, "pull_request") || !["open", "closed"].includes(string4(issue2["state"])) || typeof issue2["title"] !== "string" || !(issue2["body"] === null || typeof issue2["body"] === "string") || !timestamp(issue2["updated_at"]) || typeof issue2["html_url"] !== "string" || !Array.isArray(issue2["labels"]) || !Array.isArray(issue2["assignees"]) || !(issue2["milestone"] === null || object2(issue2["milestone"]))) return void 0;
-  const labels = issue2["labels"].map((item) => string4(object2(item)?.["name"]));
-  const assignees = issue2["assignees"].map(login2);
-  const milestone = object2(issue2["milestone"]);
-  if (labels.some((v) => !v) || assignees.some((v) => !v) || milestone && (typeof milestone["title"] !== "string" || !id2(milestone["number"])) || !(issue2["state_reason"] === null || typeof issue2["state_reason"] === "string")) return void 0;
-  const reason2 = string4(issue2["state_reason"]);
-  const url2 = string4(issue2["html_url"]);
-  const version2 = string4(issue2["updated_at"]);
-  const occurredAt = timestamp(issue2["updated_at"]);
-  const title = string4(issue2["title"]);
-  const body2 = string4(issue2["body"]);
-  labels.sort();
-  assignees.sort();
-  const common = { category: "state", version: version2, occurredAt };
-  return [{
-    key: "issue",
-    category: "state",
-    version: string4(issue2["updated_at"]),
-    projection: { state: issue2["state"], reason: reason2 },
-    transitionFields: ["state", "reason"],
-    occurredAt,
-    summary: { what: "issue", detail: `${issue2["state"]}${reason2 ? ` (${reason2})` : ""}`, title: title.slice(0, 200), url: url2 }
-  }, {
-    ...common,
-    key: "issue:title",
-    projection: { title: title.slice(0, LIMIT), titleHash: hash(title) },
-    summary: { what: "issue title", detail: title.slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:body",
-    projection: bounded(body2),
-    summary: { what: "issue description", quote: body2.slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:labels",
-    projection: { labels },
-    summary: { what: "issue labels", detail: (labels.join(", ") || "none").slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:assignees",
-    projection: { assignees },
-    summary: { what: "issue assignees", detail: (assignees.map((name3) => `@${name3}`).join(", ") || "none").slice(0, LIMIT), url: url2 }
-  }, {
-    ...common,
-    key: "issue:milestone",
-    projection: { milestone: milestone ? { number: milestone["number"], title: milestone["title"] } : null },
-    summary: { what: "issue milestone", detail: milestone ? string4(milestone["title"]).slice(0, LIMIT) : "none", url: url2 }
-  }];
-}
-function commentItem(value) {
-  const item = object2(value);
-  if (!item || !id2(item["id"]) || typeof item["body"] !== "string" || !timestamp(item["created_at"]) || !timestamp(item["updated_at"]) || typeof item["html_url"] !== "string" || !(item["user"] === null || login2(item["user"]))) return void 0;
-  const actor = item["created_at"] === item["updated_at"] ? login2(item["user"]) : "";
-  return {
-    key: `comment:${id2(item["id"])}`,
-    category: "comments",
-    version: string4(item["updated_at"]),
-    projection: bounded(item["body"]),
-    ...actor ? { actor } : {},
-    occurredAt: timestamp(item["updated_at"]),
-    summary: {
-      what: "comment",
-      quote: item["body"].slice(0, LIMIT),
-      url: string4(item["html_url"]),
-      ...actor ? { actor } : {},
-      ...login2(item["user"]) ? { author: login2(item["user"]) } : {}
-    }
-  };
-}
-function latestOf(items2, base) {
-  let latest = base;
-  for (const item of items2) {
-    const updated = timestamp(item.version);
-    if (updated === void 0 || !item.key.startsWith("comment:")) continue;
-    if (!latest || updated > latest.updated || updated === latest.updated && item.key.slice(8) > latest.id) {
-      latest = { id: item.key.slice("comment:".length), author: typeof item.summary["author"] === "string" ? item.summary["author"] : null, updated };
-    }
-  }
-  return latest;
-}
-function issueEvidence(issue2, latestComment, observedAt) {
-  const complete2 = (value) => ({ coverage: "complete", value });
-  const unsupported = { coverage: "unavailable", reason: "unsupported" };
-  const state = string4(issue2["state"]);
-  const reason2 = string4(issue2["state_reason"]);
-  return {
-    kind: "issue",
-    kindVersion: 1,
-    observedAt,
-    state: complete2(state),
-    resolution: complete2(state === "open" ? null : RESOLUTIONS[reason2] ?? "other"),
-    statusName: complete2(state),
-    title: complete2(string4(issue2["title"]).slice(0, LIMIT)),
-    assignees: complete2(issue2["assignees"].map(login2).sort()),
-    labels: complete2(issue2["labels"].map((label) => string4(object2(label)?.["name"])).sort()),
-    priority: unsupported,
-    dueDate: unsupported,
-    updated: complete2(timestamp(issue2["updated_at"])),
-    latestComment
-  };
-}
-function activityItem(value, fallbackUrl) {
-  const event = object2(value);
-  if (!event) return { partial: true };
-  const kind = string4(event["event"]);
-  if (kind === "commented") return { partial: false };
-  if (!kind || !timestamp(event["created_at"])) return { partial: true };
-  const actor = login2(event["actor"]);
-  const source = object2(object2(event["source"])?.["issue"]);
-  const sourceUrl = string4(source?.["html_url"]);
-  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(event["created_at"])]))}` : string4(event["node_id"]) ? `graphql:${string4(event["node_id"])}` : id2(event["id"]);
-  if (!eventId) return { partial: true };
-  const label = string4(object2(event["label"])?.["name"]);
-  const assignee = login2(event["assignee"]);
-  const milestone = string4(object2(event["milestone"])?.["title"]);
-  const rename = object2(event["rename"]);
-  const projection = {
-    event: kind,
-    label,
-    assignee,
-    milestone,
-    from: string4(rename?.["from"]),
-    to: string4(rename?.["to"]),
-    sourceUrl: string4(source?.["html_url"]),
-    sourceTitle: string4(source?.["title"]).slice(0, 200)
-  };
-  if (!KNOWN_EVENTS.has(kind)) {
-    const raw = stableStringify(event);
-    projection["unknown"] = raw.slice(0, LIMIT);
-    projection["unknownHash"] = hash(raw);
-  }
-  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
-  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (!rename || typeof rename["from"] !== "string" || typeof rename["to"] !== "string") || kind === "cross-referenced" && (!source || !string4(source["html_url"]));
-  return { partial: missingDetail, item: {
-    key: `activity:${eventId}`,
-    category: "activity",
-    version: string4(event["created_at"]),
-    projection,
-    ...actor ? { actor } : {},
-    occurredAt: timestamp(event["created_at"]),
-    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(source?.["html_url"]) || fallbackUrl, ...actor ? { actor } : {} }
-  } };
-}
-function graphActivity(value, fallbackUrl) {
-  const node = object2(value);
-  if (!node) return { partial: true };
-  const type = string4(node["__typename"]);
-  if (type === "IssueComment") return { partial: false };
-  const kind = TIMELINE_TYPES[type];
-  if (!type || !string4(node["id"])) return { partial: true };
-  if (!kind) {
-    const generic = type.replace(/Event$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-    return { partial: false, item: {
-      key: `activity:graphql:${string4(node["id"])}`,
-      category: "activity",
-      projection: { event: generic },
-      summary: { what: "issue activity", detail: generic, url: fallbackUrl }
-    } };
-  }
-  if (!timestamp(node["createdAt"])) return { partial: true };
-  const actor = login2(node["actor"]);
-  const label = string4(object2(node["label"])?.["name"]);
-  const assignee = login2(node["assignee"]);
-  const milestone = string4(node["milestoneTitle"]);
-  const source = object2(node["source"]);
-  const sourceUrl = string4(source?.["url"]);
-  const projection = {
-    event: kind,
-    label,
-    assignee,
-    milestone,
-    from: string4(node["previousTitle"]),
-    to: string4(node["currentTitle"]),
-    sourceUrl,
-    sourceTitle: string4(source?.["title"]).slice(0, 200)
-  };
-  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (typeof node["previousTitle"] !== "string" || typeof node["currentTitle"] !== "string") || kind === "cross-referenced" && !sourceUrl;
-  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
-  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(node["createdAt"])]))}` : `graphql:${string4(node["id"])}`;
-  return { partial: missingDetail, item: {
-    key: `activity:${eventId}`,
-    category: "activity",
-    version: string4(node["createdAt"]),
-    projection,
-    ...actor ? { actor } : {},
-    occurredAt: timestamp(node["createdAt"]),
-    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(node["url"]) || sourceUrl || fallbackUrl, ...actor ? { actor } : {} }
-  } };
-}
-var LIMIT, MAX_PAGES2, OVERLAP_MS2, FULL_RECONCILE_MS, TIMELINE_TYPES, TIMELINE_QUERY, UNITS2, ISSUE_ICONS, object2, string4, timestamp, hash, bounded, login2, id2, RESOLUTIONS, KNOWN_EVENTS, GitHubIssueSource;
-var init_issue = __esm({
-  "src/sources/github/issue.ts"() {
-    "use strict";
-    init_diff();
-    init_api();
-    init_evidenceKinds();
-    LIMIT = 2e3;
-    MAX_PAGES2 = 10;
-    OVERLAP_MS2 = 6e4;
-    FULL_RECONCILE_MS = 24 * 60 * 6e4;
-    TIMELINE_TYPES = {
-      AssignedEvent: "assigned",
-      UnassignedEvent: "unassigned",
-      LabeledEvent: "labeled",
-      UnlabeledEvent: "unlabeled",
-      MilestonedEvent: "milestoned",
-      DemilestonedEvent: "demilestoned",
-      ClosedEvent: "closed",
-      ReopenedEvent: "reopened",
-      RenamedTitleEvent: "renamed",
-      CrossReferencedEvent: "cross-referenced",
-      ReferencedEvent: "referenced",
-      MentionedEvent: "mentioned",
-      SubscribedEvent: "subscribed",
-      UnsubscribedEvent: "unsubscribed",
-      LockedEvent: "locked",
-      UnlockedEvent: "unlocked",
-      PinnedEvent: "pinned",
-      UnpinnedEvent: "unpinned",
-      TransferredEvent: "transferred",
-      ConnectedEvent: "connected",
-      DisconnectedEvent: "disconnected",
-      MarkedAsDuplicateEvent: "marked_as_duplicate",
-      UnmarkedAsDuplicateEvent: "unmarked_as_duplicate"
-    };
-    TIMELINE_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $since: DateTime!, $after: String) {
-  repository(owner: $owner, name: $repo) { issue(number: $number) {
-    timelineItems(first: 100, since: $since, after: $after) {
-      nodes {
-        __typename
-        ... on Node { id }
-        ... on UniformResourceLocatable { url }
-        ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
-        ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
-        ... on LabeledEvent { createdAt actor { login } label { name } }
-        ... on UnlabeledEvent { createdAt actor { login } label { name } }
-        ... on MilestonedEvent { createdAt actor { login } milestoneTitle }
-        ... on DemilestonedEvent { createdAt actor { login } milestoneTitle }
-        ... on ClosedEvent { createdAt actor { login } }
-        ... on ReopenedEvent { createdAt actor { login } }
-        ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
-        ... on CrossReferencedEvent { createdAt actor { login } source { ... on Issue { title url } ... on PullRequest { title url } } }
-        ... on ReferencedEvent { createdAt actor { login } }
-        ... on MentionedEvent { createdAt actor { login } }
-        ... on SubscribedEvent { createdAt actor { login } }
-        ... on UnsubscribedEvent { createdAt actor { login } }
-        ... on LockedEvent { createdAt actor { login } }
-        ... on UnlockedEvent { createdAt actor { login } }
-        ... on PinnedEvent { createdAt actor { login } }
-        ... on UnpinnedEvent { createdAt actor { login } }
-        ... on TransferredEvent { createdAt actor { login } }
-        ... on ConnectedEvent { createdAt actor { login } }
-        ... on DisconnectedEvent { createdAt actor { login } }
-        ... on MarkedAsDuplicateEvent { createdAt actor { login } }
-        ... on UnmarkedAsDuplicateEvent { createdAt actor { login } }
-      }
-      pageInfo { endCursor hasNextPage }
-    }
-  } }
-}`;
-    UNITS2 = [
-      { name: "state", category: "state", model: "snapshot" },
-      { name: "comments", category: "comments", model: "snapshot" },
-      { name: "activity", category: "activity", model: "snapshot" }
-    ];
-    ISSUE_ICONS = {
-      open: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-        { shape: "line", attrs: { x1: 8, y1: 4.5, x2: 8, y2: 8.5 } },
-        { shape: "line", attrs: { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 } }
-      ],
-      closed: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } }
-      ],
-      completed: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-        { shape: "path", attrs: { d: "M5 8l2 2 4-4" } }
-      ],
-      notPlanned: [
-        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-        { shape: "line", attrs: { x1: 4, y1: 12, x2: 12, y2: 4 } }
-      ]
-    };
-    object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
-    string4 = (value) => typeof value === "string" ? value : "";
-    timestamp = (value) => {
-      const parsed = Date.parse(string4(value));
-      return Number.isFinite(parsed) ? parsed : void 0;
-    };
-    hash = (value) => createHash6("sha256").update(value).digest("hex");
-    bounded = (value) => ({ body: value.slice(0, LIMIT), bodyHash: hash(value) });
-    login2 = (value) => string4(object2(value)?.["login"]);
-    id2 = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : "";
-    RESOLUTIONS = { completed: "completed", not_planned: "not_planned", duplicate: "duplicate" };
-    KNOWN_EVENTS = /* @__PURE__ */ new Set([
-      "assigned",
-      "unassigned",
-      "labeled",
-      "unlabeled",
-      "milestoned",
-      "demilestoned",
-      "closed",
-      "reopened",
-      "renamed",
-      "cross-referenced",
-      "referenced",
-      "mentioned",
-      "subscribed",
-      "unsubscribed",
-      "locked",
-      "unlocked",
-      "pinned",
-      "unpinned",
-      "transferred",
-      "connected",
-      "disconnected",
-      "marked_as_duplicate",
-      "unmarked_as_duplicate"
-    ]);
-    GitHubIssueSource = class {
-      constructor(api = new GitHubApi()) {
-        this.api = api;
-      }
-      type = "github.issue";
-      categories = ["state", "comments", "activity"];
-      units = UNITS2;
-      defaults = { cadenceS: 120, minCadenceS: 30, until: ["closed"] };
-      evidenceKind = { kind: "issue", kindVersion: 1 };
-      hosts = ["https://github.com"];
-      icon = ISSUE_ICONS.open;
-      hintsOff = /* @__PURE__ */ new Map();
-      canonicalize(input) {
-        const locator = parseIssueUrl(typeof input === "string" ? input : string4(object2(input)?.["url"]));
-        return {
-          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
-          locator,
-          url: `https://${locator.host}/${locator.owner}/${locator.repo}/issues/${locator.number}`
-        };
-      }
-      async resolveAccount(locator) {
-        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-        return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
-      }
-      status(items2) {
-        const issue2 = items2.get("issue")?.projection;
-        if (!issue2 || issue2["state"] !== "open" && issue2["state"] !== "closed") return void 0;
-        const closed = issue2["state"] === "closed";
-        const reason2 = string4(issue2["reason"]);
-        const presentation = !closed ? { label: "Open", tone: "active", icon: ISSUE_ICONS.open } : reason2 === "completed" ? { label: "Done", tone: "done", icon: ISSUE_ICONS.completed } : reason2 === "not_planned" ? { label: "Not planned", tone: "closed", icon: ISSUE_ICONS.notPlanned } : { label: "Closed", tone: "closed", icon: ISSUE_ICONS.closed };
-        return {
-          state: closed ? "closed" : "open",
-          ...!closed ? { summary: "open" } : reason2 !== "completed" && reason2 !== "not_planned" && reason2 ? { summary: `closed (${reason2})` } : {},
-          turn: closed ? "none" : "others",
-          ...presentation
-        };
-      }
-      urgency(category2, summary2, kind) {
-        if (kind === "removed") return "passive";
-        if (category2 === "state" && kind === "transition") return "immediate";
-        if (category2 === "activity") {
-          const detail = string4(summary2["detail"]);
-          if (detail === "mentioned") return "immediate";
-          if (detail.startsWith("cross-referenced")) return "batched";
-          return "passive";
-        }
-        return "batched";
-      }
-      async read(input) {
-        const { locator } = input;
-        const base = `/repos/${locator.owner}/${locator.repo}/issues/${locator.number}`;
-        const scope = `${locator.owner}/${locator.repo}`;
-        const signal = AbortSignal.any([input.signal, AbortSignal.timeout(3e4)]);
-        const result = { units: {}, cache: { ...input.cache }, nextDueS: {} };
-        const recordError = (unit, error40) => {
-          const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", error40 instanceof Error ? error40.message : String(error40));
-          result.units[unit] = { outcome: "failed", error: gh.message };
-          result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
-        };
-        let updated = false;
-        let initializing = false;
-        let terminal;
-        let issueJson;
-        try {
-          const response = await this.api.get(locator.host, base, { etag: input.snapshotRequired ? void 0 : input.cache["state"], signal, scope });
-          if (response.status === 304) result.units["state"] = { outcome: "unchanged" };
-          else {
-            const value = object2(response.body);
-            if (value && Object.hasOwn(value, "pull_request")) throw new GitHubError("not-found", "The URL identifies a pull request, not an issue");
-            const items2 = stateItems(value);
-            if (!items2) {
-              result.units["state"] = { outcome: "partial", items: [] };
-              if (input.structured) result.evidence = issueGap(input.now, "unknown", "unexpected-response");
-            } else {
-              const item = items2[0];
-              issueJson = value;
-              result.units["state"] = { outcome: "full", items: items2 };
-              updated = input.cache["state.updatedAt"] !== item.version;
-              if (response.etag) result.cache["state"] = response.etag;
-              else delete result.cache["state"];
-              result.cache["state.updatedAt"] = item.version;
-              if (item.projection["state"] === "closed") terminal = "closed";
-            }
-          }
-          if (response.status === 304 && input.items.get("issue")?.projection["state"] === "closed") terminal = "closed";
-        } catch (error40) {
-          recordError("state", error40);
-          if (input.structured) result.evidence = issueGap(input.now, "unavailable", "state-read-failed");
-          return result;
-        }
-        result.nextDueS["state"] = input.cadenceS;
-        for (const unit of ["comments", "activity"]) {
-          const forEvidence = !!input.structured && unit === "comments" && issueJson !== void 0;
-          if (!(input.categories.includes(unit) || forEvidence) || !(updated || input.final || input.dueUnits.includes(unit) || forEvidence)) continue;
-          try {
-            const mode = `issue.${unit}.from-start`;
-            const checkpoint2 = input.checkpoints.get(unit);
-            const oversized = input.cache[`issue.${unit}.oversized`];
-            const reconcile = !oversized && !input.cache[`issue.${unit}.scan.next`] && (checkpoint2?.lastFullAt !== void 0 && input.now - checkpoint2.lastFullAt >= FULL_RECONCILE_MS || forEvidence && !!input.snapshotRequired && input.cache["evidence.latestComment"] === void 0);
-            if (input.cache[mode] && !reconcile) {
-              result.units[unit] = await this.recent(input, base, unit, signal, result.cache);
-            } else {
-              const listed = await this.list(input, `${base}/${unit === "activity" ? "timeline" : "comments"}?per_page=100`, unit, signal);
-              if (listed.overflow) {
-                result.cache[mode] = "1";
-                result.cache[`issue.${unit}.oversized`] = "1";
-                initializing = true;
-                const startAt = input.startedAt ?? input.now;
-                const start = checkpoint2?.cursor ?? new Date(checkpoint2?.lastFullAt ? checkpoint2.lastFullAt - OVERLAP_MS2 : Math.floor(startAt / 1e3) * 1e3 - 1).toISOString();
-                result.units[unit] = { outcome: "delta", items: [], cursor: start };
-              } else if (listed.result.outcome === "full") {
-                result.cache[mode] = "1";
-                const start = new Date(Math.max(checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) : 0, input.now - OVERLAP_MS2)).toISOString();
-                result.units[unit] = { ...listed.result, cursor: start };
-              } else result.units[unit] = listed.result;
-            }
-          } catch (error40) {
-            recordError(unit, error40);
-            if (result.error?.kind === "auth" || result.error?.kind === "rate-limit") break;
-          }
-          result.nextDueS[unit] = input.cadenceS;
-        }
-        const complete2 = (unit) => {
-          const outcome = result.units[unit]?.outcome;
-          return outcome === "full" || outcome === "unchanged" || outcome === "delta";
-        };
-        if (terminal && (!input.final || !initializing && complete2("state") && UNITS2.every((unit) => unit.name === "state" || !input.categories.includes(unit.category) || complete2(unit.name)))) {
-          result.terminal = terminal;
-        }
-        if (input.structured && issueJson) result.evidence = issueEvidence(issueJson, this.latestComment(result), input.now);
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        return result;
-      }
-      /**
-       * The latest comment, verified by this read: a full comment read, or a delta read on top of a
-       * previously verified value (GitHub's `since` covers new and edited comments). Anything else is
-       * unknown rather than an old value.
-       */
-      latestComment(result) {
-        const comments = result.units["comments"];
-        const key = "evidence.latestComment";
-        const cached2 = result.cache[key];
-        let latest;
-        if (comments?.outcome === "full") latest = latestOf(comments.items, null);
-        else if (comments?.outcome === "delta" && cached2 !== void 0) latest = latestOf(comments.items, JSON.parse(cached2));
-        else {
-          delete result.cache[key];
-          return { coverage: "unknown", reason: comments?.outcome === "failed" ? "comments-read-failed" : comments ? "comments-incomplete" : "comments-not-read" };
-        }
-        result.cache[key] = JSON.stringify(latest);
-        return { coverage: "complete", value: latest };
-      }
-      async list(input, path, unit, signal) {
-        let next = path;
-        const items2 = [];
-        let partial2 = false;
-        const seen = /* @__PURE__ */ new Set();
-        const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
-        const scope = `${input.locator.owner}/${input.locator.repo}`;
-        const endpoint = path.split("?")[0];
-        let pages = 0;
-        for (; next && pages < MAX_PAGES2; pages++) {
-          if (seen.has(next)) {
-            partial2 = true;
-            break;
-          }
-          seen.add(next);
-          const response = await this.api.get(input.locator.host, next, { signal, scope });
-          if (response.status !== 200 || !Array.isArray(response.body)) {
-            partial2 = true;
-            break;
-          }
-          for (const value of response.body) {
-            const comment = unit === "comments" ? commentItem(value) : void 0;
-            const parsed = unit === "comments" ? { item: comment, partial: !comment } : activityItem(value, fallbackUrl);
-            if (parsed.partial) partial2 = true;
-            if (parsed.item) {
-              if (input.items.has(parsed.item.key)) {
-                delete parsed.item.actor;
-                delete parsed.item.summary["actor"];
-              }
-              if (items2.some((item) => item.key === parsed.item.key)) partial2 = true;
-              else items2.push(parsed.item);
-            }
-          }
-          next = response.next ? pagePath(response.next, endpoint) : void 0;
-          if (response.next && !next) partial2 = true;
-        }
-        const overflow = !!next && pages === MAX_PAGES2;
-        const resume = overflow && !partial2 ? next : void 0;
-        if (next) partial2 = true;
-        return { result: { outcome: partial2 ? "partial" : "full", items: items2 }, overflow, ...resume ? { resume } : {} };
-      }
-      async recent(input, base, unit, signal, cache) {
-        const since = input.checkpoints.get(unit)?.cursor;
-        if (!since || !timestamp(since)) throw new GitHubError("server", `Missing ${unit} starting point`);
-        const prefix = `issue.${unit}.scan`;
-        const resume = input.cache[`${prefix}.since`] === since ? input.cache[`${prefix}.next`] : void 0;
-        const through = resume ? input.cache[`${prefix}.through`] : new Date(Math.max(Date.parse(since), input.now - OVERLAP_MS2)).toISOString();
-        if (!through || !timestamp(through)) throw new GitHubError("server", `Invalid ${unit} scan watermark`);
-        const scope = `${input.locator.owner}/${input.locator.repo}`;
-        const items2 = [];
-        let partial2 = false;
-        let nextPage;
-        if (unit === "comments") {
-          const path = resume ?? `${base}/comments?per_page=100&since=${encodeURIComponent(since)}`;
-          const listed = await this.list(input, path, unit, signal);
-          if ("items" in listed.result) items2.push(...listed.result.items);
-          partial2 = listed.result.outcome !== "full";
-          nextPage = listed.resume;
-        } else {
-          let after = resume ?? null;
-          const seen = /* @__PURE__ */ new Set();
-          const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
-          let more = true;
-          for (let page = 0; more && page < MAX_PAGES2; page++) {
-            const data = await this.api.graphql(input.locator.host, TIMELINE_QUERY, {
-              owner: input.locator.owner,
-              repo: input.locator.repo,
-              number: input.locator.number,
-              since,
-              after
-            }, { signal, scope });
-            const connection = object2(object2(object2(data["repository"])?.["issue"])?.["timelineItems"]);
-            const pageInfo = object2(connection?.["pageInfo"]);
-            if (!Array.isArray(connection?.["nodes"]) || typeof pageInfo?.["hasNextPage"] !== "boolean") {
-              throw new GitHubError("server", "GitHub returned an invalid issue timeline");
-            }
-            for (const node of connection["nodes"]) {
-              const parsed = graphActivity(node, fallbackUrl);
-              if (parsed.partial) partial2 = true;
-              if (parsed.item) {
-                if (seen.has(parsed.item.key)) partial2 = true;
-                else {
-                  seen.add(parsed.item.key);
-                  if (input.items.has(parsed.item.key)) {
-                    delete parsed.item.actor;
-                    delete parsed.item.summary["actor"];
-                  }
-                  items2.push(parsed.item);
-                }
-              }
-            }
-            more = pageInfo["hasNextPage"];
-            if (more) {
-              const cursor2 = string4(pageInfo["endCursor"]);
-              if (!cursor2 || cursor2 === after) throw new GitHubError("server", "GitHub returned an invalid timeline cursor");
-              after = cursor2;
-            }
-          }
-          if (more) {
-            if (!partial2 && after) nextPage = after;
-            partial2 = true;
-          }
-        }
-        if (nextPage) {
-          cache[`${prefix}.since`] = since;
-          cache[`${prefix}.through`] = through;
-          cache[`${prefix}.next`] = nextPage;
-        } else if (!partial2) {
-          delete cache[`${prefix}.since`];
-          delete cache[`${prefix}.through`];
-          delete cache[`${prefix}.next`];
-        }
-        if (partial2) return { outcome: "partial", items: items2 };
-        return { outcome: "delta", items: items2, cursor: through };
-      }
-      async hints(groups, signal, now) {
-        signal = AbortSignal.any([signal, AbortSignal.timeout(3e4)]);
-        const byAccount = /* @__PURE__ */ new Map();
-        for (const group of groups) {
-          const key = `${group.locator.host}|${group.account}`;
-          byAccount.set(key, [...byAccount.get(key) ?? [], group]);
-        }
-        const due = /* @__PURE__ */ new Set();
-        let wait = 60;
-        for (const [key, members] of byAccount) {
-          if ((this.hintsOff.get(key) ?? 0) > now) continue;
-          const first = members[0].locator;
-          const since = new Date(Math.max(now - 36e5, Math.min(...members.map((m) => m.lastReadAt || now - 36e5)) - 6e4)).toISOString();
-          let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
-          const seen = /* @__PURE__ */ new Set();
-          try {
-            for (let page = 0; next && page < 5; page++) {
-              if (seen.has(next)) break;
-              seen.add(next);
-              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
-              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
-              if (!Array.isArray(response.body)) break;
-              for (const value of response.body) {
-                const thread = object2(value);
-                const subject = object2(thread?.["subject"]);
-                if (subject?.["type"] !== "Issue") continue;
-                const match = /\/repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)$/.exec(string4(subject["url"]));
-                const at = timestamp(thread?.["updated_at"]);
-                if (!match || at === void 0) continue;
-                const issueKey = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
-                for (const member of members) if (member.key.toLowerCase() === issueKey && at > member.lastReadAt) due.add(member.key);
-              }
-              next = response.next ? pagePath(response.next, "/notifications") : void 0;
-            }
-          } catch (error40) {
-            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) this.hintsOff.set(key, now + 36e5);
-            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(key, now + (error40.retryAfterS ?? 600) * 1e3);
-            else throw error40;
-          }
-        }
-        return { due: [...due], nextAt: now + wait * 1e3 };
       }
     };
   }
@@ -19508,12 +18510,12 @@ var init_branch = __esm({
   }
 });
 
-// src/sources/github/workflowRun.ts
-function str2(value) {
+// src/sources/github/commit.ts
+function str(value) {
   return typeof value === "string" ? value : "";
 }
-function runPath({ host: host2, owner, repo, runId }) {
-  return `https://${host2}/${owner}/${repo}/actions/runs/${runId}`;
+function commitUrl({ host: host2, owner, repo, sha: sha2 }) {
+  return `https://${host2}/${owner}/${repo}/commit/${sha2}`;
 }
 function errorOf(error40) {
   const message = error40 instanceof Error ? error40.message : String(error40);
@@ -19523,470 +18525,15 @@ function errorOf(error40) {
     ...error40 instanceof GitHubError && error40.retryAfterS !== void 0 ? { retryAfterS: error40.retryAfterS } : {}
   };
 }
-function describe(summary2) {
-  const name3 = str2(summary2["name"]);
-  const title = str2(summary2["title"]);
-  const event = str2(summary2["event"]);
-  const ref = str2(summary2["ref"]);
-  const head = [name3, title && title !== name3 ? title : ""].filter(Boolean).join(": ");
-  const trigger = event ? `${event.replace(/_/g, " ")}${ref ? ` on ${ref}` : ""}` : ref;
-  return [head, trigger ? `(${trigger})` : ""].filter(Boolean).join(" ");
-}
-var RUN, JOBS, APPROVALS, ANNOTATIONS, MAX_JOB_PAGES, ANNOTATIONS_PER_READ, FAILED, RUN_FAILED, run, step, job, jobsPage, deployments, annotations, ICON, GitHubWorkflowRunSource;
-var init_workflowRun = __esm({
-  "src/sources/github/workflowRun.ts"() {
-    "use strict";
-    init_zod();
-    init_api();
-    RUN = "run";
-    JOBS = "jobs";
-    APPROVALS = "approvals";
-    ANNOTATIONS = "annotations";
-    MAX_JOB_PAGES = 10;
-    ANNOTATIONS_PER_READ = 3;
-    FAILED = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled"]);
-    RUN_FAILED = /* @__PURE__ */ new Set(["failure", "timed_out", "startup_failure", "cancelled"]);
-    run = external_exports2.object({
-      id: external_exports2.number(),
-      name: external_exports2.string().nullish(),
-      display_title: external_exports2.string().nullish(),
-      event: external_exports2.string().nullish(),
-      status: external_exports2.string().nullish(),
-      conclusion: external_exports2.string().nullish(),
-      run_attempt: external_exports2.number().int().positive().nullish(),
-      head_branch: external_exports2.string().nullish(),
-      head_sha: external_exports2.string().nullish(),
-      html_url: external_exports2.string().nullish(),
-      updated_at: external_exports2.string().nullish(),
-      run_started_at: external_exports2.string().nullish(),
-      triggering_actor: external_exports2.object({ login: external_exports2.string() }).nullish(),
-      actor: external_exports2.object({ login: external_exports2.string() }).nullish()
-    });
-    step = external_exports2.object({ name: external_exports2.string().nullish(), conclusion: external_exports2.string().nullish() });
-    job = external_exports2.object({
-      id: external_exports2.number(),
-      name: external_exports2.string().nullish(),
-      status: external_exports2.string().nullish(),
-      conclusion: external_exports2.string().nullish(),
-      started_at: external_exports2.string().nullish(),
-      completed_at: external_exports2.string().nullish(),
-      html_url: external_exports2.string().nullish(),
-      steps: external_exports2.array(step).nullish()
-    });
-    jobsPage = external_exports2.object({ total_count: external_exports2.number().int().nonnegative(), jobs: external_exports2.array(job) });
-    deployments = external_exports2.array(external_exports2.object({
-      environment: external_exports2.object({ id: external_exports2.number(), name: external_exports2.string().nullish() }),
-      current_user_can_approve: external_exports2.boolean().nullish()
-    }));
-    annotations = external_exports2.array(external_exports2.object({
-      annotation_level: external_exports2.string().nullish(),
-      message: external_exports2.string().nullish(),
-      path: external_exports2.string().nullish()
-    }));
-    ICON = [
-      { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
-      { shape: "path", attrs: { d: "M6.5 5.5v5l4-2.5z" } }
-    ];
-    GitHubWorkflowRunSource = class {
-      constructor(api = new GitHubApi()) {
-        this.api = api;
-      }
-      type = "github.workflow_run";
-      categories = ["state", "jobs"];
-      units = [
-        { name: RUN, category: "state", model: "snapshot" },
-        { name: JOBS, category: "jobs", model: "snapshot" },
-        { name: APPROVALS, category: "state", model: "snapshot" },
-        { name: ANNOTATIONS, category: "jobs", model: "snapshot" }
-      ];
-      defaults = { cadenceS: 60, minCadenceS: 30, until: ["completed", "deleted"] };
-      maxExpiryS = 3 * 24 * 3600;
-      hosts = ["https://github.com"];
-      icon = ICON;
-      canonicalize(input) {
-        const raw = typeof input === "string" ? input : str2(input?.url);
-        const match = /^(?:https:\/\/)?([a-z0-9.-]+\.[a-z]{2,})\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+)|\/job\/\d+)?\/?(?:[?#].*)?$/i.exec(raw);
-        if (!match || [".", ".."].some((dot) => match[2] === dot || match[3] === dot)) {
-          throw new Error("Expected an HTTPS GitHub Actions run URL (/owner/repo/actions/runs/<id>).");
-        }
-        const runId = Number(match[4]);
-        const attempt = match[5] === void 0 ? void 0 : Number(match[5]);
-        if (!Number.isSafeInteger(runId) || runId < 1 || attempt !== void 0 && (!Number.isSafeInteger(attempt) || attempt < 1)) {
-          throw new Error("GitHub Actions run IDs and attempt numbers are positive integers.");
-        }
-        const locator = { host: match[1].toLowerCase(), owner: match[2], repo: match[3], runId, ...attempt ? { attempt } : {} };
-        const suffix = attempt ? `/attempts/${attempt}` : "";
-        return {
-          key: `${locator.host}/${locator.owner.toLowerCase()}/${locator.repo.toLowerCase()}/actions/runs/${runId}${suffix}`,
-          locator,
-          url: `${runPath(locator)}${suffix}`
-        };
-      }
-      async resolveAccount({ host: host2, owner, repo }) {
-        const account = await this.api.login(host2, `${owner}/${repo}`);
-        return { account, budgetKey: githubBudgetKey(host2, account) };
-      }
-      status(items2) {
-        const current = items2.get(RUN)?.projection;
-        if (!current) return void 0;
-        const status = str2(current["status"]);
-        const conclusion = str2(current["conclusion"]);
-        if (status === "deleted") return { state: "deleted", label: "Run deleted", turn: "none", tone: "closed", urgency: "immediate", icon: ICON };
-        const attempt = Number(current["attempt"] ?? 1);
-        const jobs = [...items2.entries()].filter(([key]) => key.startsWith(`job:${attempt}:`)).map(([, item]) => item);
-        const done = jobs.filter((item) => item.projection["status"] === "completed");
-        const failed = jobs.filter((item) => FAILED.has(str2(item.projection["conclusion"])));
-        const names = failed.slice(0, 3).map((item) => str2(item.summary["name"])).filter(Boolean);
-        const counts = jobs.length ? `jobs ${done.length}/${jobs.length} done${failed.length ? `, ${failed.length} failed` : ""}` : "";
-        const summary2 = [describe(items2.get(RUN).summary), counts, names.length ? `failing: ${names.join(", ")}` : ""].filter(Boolean).join(" \xB7 ") || void 0;
-        const make = (state, label, turn, tone, urgency3) => ({ state, label, turn, tone, icon: ICON, ...summary2 ? { summary: summary2 } : {}, ...urgency3 ? { urgency: urgency3 } : {} });
-        if (status === "completed") {
-          if (jobs.some((item) => item.projection["status"] !== "completed")) return void 0;
-          if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "passive");
-          if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "passive");
-          if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "passive");
-          return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "passive");
-        }
-        if (status === "waiting") {
-          const envs = [...items2.entries()].filter(([key]) => key.startsWith("approval:")).map(([, item]) => str2(item.summary["name"])).filter(Boolean);
-          const waiting = [describe(items2.get(RUN).summary), envs.length ? `environments: ${envs.join(", ")}` : ""].filter(Boolean).join(" \xB7 ");
-          return {
-            state: "waiting",
-            label: "Waiting for approval",
-            turn: "session",
-            tone: "attention",
-            urgency: "immediate",
-            icon: ICON,
-            ...waiting ? { summary: waiting } : {}
-          };
-        }
-        if (status === "in_progress") {
-          return failed.length ? make("failing", "Failing", "session", "attention", "batched") : make("running", "Running", "others", "active");
-        }
-        if (["queued", "requested", "pending"].includes(status)) return make("queued", "Queued", "others", "active");
-        return void 0;
-      }
-      urgency(category2, summary2, kind) {
-        if (category2 === "jobs") return summary2["failing"] === 1 && kind !== "removed" ? "immediate" : "passive";
-        if (summary2["completed"] === 1 && kind !== "removed") return summary2["failing"] === 1 ? "immediate" : "batched";
-        if (summary2["what"] === "new attempt") return "batched";
-        return "passive";
-      }
-      /** Job failures stay urgent when the watching account started the run, as it usually did. */
-      keepsOwnUrgency(observation) {
-        return observation.category === "jobs" && observation.summary["failing"] === 1 || observation.summary["completed"] === 1;
-      }
-      /** A run that already finished when the watch is added is reported once. */
-      baselineItems(items2) {
-        const current = items2.get(RUN)?.projection;
-        if (!current || current["status"] !== "completed") return [];
-        const attempt = Number(current["attempt"] ?? 1);
-        return [RUN, ...[...items2.entries()].filter(([key, item]) => key.startsWith(`job:${attempt}:`) && FAILED.has(str2(item.projection["conclusion"]))).map(([key]) => key)];
-      }
-      async read(input) {
-        const { locator, signal } = input;
-        const cache = { ...input.cache };
-        const scope = `${locator.owner}/${locator.repo}`;
-        const base = `/repos/${scope}`;
-        const result = { units: {}, cache, calls: 0 };
-        const fresh = input.final || input.snapshotRequired === true;
-        const finish = () => {
-          if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-          return result;
-        };
-        const runUrl = `${base}/actions/runs/${locator.runId}${locator.attempt ? `/attempts/${locator.attempt}` : ""}`;
-        let current;
-        let runChanged = false;
-        try {
-          result.calls += 1;
-          const response = await this.api.get(locator.host, runUrl, { etag: fresh ? void 0 : cache["run.etag"], scope, signal });
-          if (response.pollInterval && response.pollInterval > input.cadenceS) result.nextDueS = { [RUN]: response.pollInterval };
-          delete cache["run.missing"];
-          if (response.status === 304 && cache["run.body"]) {
-            current = run.parse(JSON.parse(cache["run.body"]));
-            result.units[RUN] = { outcome: "unchanged" };
-          } else {
-            const parsed = run.safeParse(response.body);
-            if (!parsed.success) throw new GitHubError("server", "Invalid GitHub workflow run response.");
-            current = parsed.data;
-            runChanged = true;
-            cache["run.body"] = JSON.stringify(current);
-            if (response.etag) cache["run.etag"] = response.etag;
-            else delete cache["run.etag"];
-            result.units[RUN] = { outcome: "full", items: [this.runItem(input, current)] };
-          }
-        } catch (error40) {
-          if (error40 instanceof GitHubError && error40.kind === "not-found") return this.missing(input, result, base, scope, error40);
-          result.error = errorOf(error40);
-          result.units[RUN] = { outcome: "failed", error: result.error.message };
-          return finish();
-        }
-        const attempt = locator.attempt ?? current.run_attempt ?? 1;
-        const status = current.status ?? "";
-        const completed = status === "completed";
-        let jobItems;
-        const jobsKnown = cache["jobs.attempt"] === String(attempt) && cache["jobs.etag"] !== void 0;
-        const awaitingAnnotation = this.pendingFailures(input, attempt, result, cache).next().done === false;
-        if (runChanged || !completed || fresh || !jobsKnown || awaitingAnnotation) {
-          try {
-            const read = await this.jobs(input, base, scope, attempt, cache, fresh || !jobsKnown || awaitingAnnotation, result);
-            if (read.outcome === "unchanged") {
-              result.units[JOBS] = read;
-            } else {
-              jobItems = read.items;
-              result.units[JOBS] = read.outcome === "full" ? { outcome: "full", items: read.items, scope: `job:${attempt}:` } : { outcome: "partial", items: read.items };
-            }
-          } catch (error40) {
-            result.error = errorOf(error40);
-            result.units[JOBS] = { outcome: "failed", error: result.error.message };
-          }
-        } else {
-          result.units[JOBS] = { outcome: "unchanged" };
-        }
-        if (completed && result.units[JOBS]?.outcome !== "failed") result.terminal = "completed";
-        result.units[APPROVALS] = await this.approvals(input, base, scope, status, cache, result);
-        result.units[ANNOTATIONS] = await this.annotations(input, base, scope, attempt, cache, result);
-        if (jobItems) {
-          for (const item of jobItems) this.attachAnnotation(item, cache);
-        }
-        return finish();
-      }
-      runItem(input, current) {
-        const attempt = input.locator.attempt ?? current.run_attempt ?? 1;
-        const before = input.items.get(RUN)?.projection;
-        const newAttempt = typeof before?.["attempt"] === "number" && before["attempt"] !== attempt;
-        const actor = current.triggering_actor?.login ?? current.actor?.login;
-        const ref = str2(current.head_branch);
-        return {
-          key: RUN,
-          category: "state",
-          version: `${attempt}:${str2(current.updated_at)}`,
-          projection: { status: current.status ?? null, conclusion: current.conclusion ?? null, attempt },
-          transitionFields: ["attempt"],
-          ...actor ? { actor } : {},
-          summary: {
-            what: newAttempt ? "new attempt" : "run",
-            detail: [str2(current.status), str2(current.conclusion)].filter(Boolean).join(" \xB7 ") || "unknown",
-            quote: describe({ name: str2(current.name), title: str2(current.display_title), event: str2(current.event), ref }),
-            name: str2(current.name),
-            title: str2(current.display_title),
-            event: str2(current.event),
-            ref,
-            sha: str2(current.head_sha).slice(0, 7),
-            attempt,
-            completed: current.status === "completed" ? 1 : 0,
-            failing: current.status === "completed" && RUN_FAILED.has(str2(current.conclusion)) ? 1 : 0,
-            url: `${runPath(input.locator)}${input.locator.attempt ? `/attempts/${input.locator.attempt}` : ""}`
-          }
-        };
-      }
-      /** A 404 on the run: deleted only when the repository stays readable on two consecutive reads. */
-      async missing(input, result, base, scope, notFound) {
-        const { locator, signal } = input;
-        const cache = result.cache;
-        if (input.items.get(RUN)?.projection["status"] === "deleted") {
-          result.terminal = "deleted";
-          for (const unit of [RUN, JOBS, APPROVALS, ANNOTATIONS]) result.units[unit] = { outcome: "unchanged" };
-          return result;
-        }
-        try {
-          result.calls += 1;
-          await this.api.get(locator.host, base, { scope, signal });
-        } catch (error40) {
-          delete cache["run.missing"];
-          result.error = errorOf(error40);
-          result.units[RUN] = { outcome: "failed", error: result.error.message };
-          if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-          return result;
-        }
-        const count2 = Number(cache["run.missing"] ?? 0) + 1;
-        if (count2 < 2) {
-          cache["run.missing"] = String(count2);
-          result.error = errorOf(notFound);
-          result.units[RUN] = { outcome: "failed", error: "Workflow run not found; checking again before ending the watch." };
-        } else {
-          delete cache["run.missing"];
-          delete cache["run.etag"];
-          result.terminal = "deleted";
-          const previous = input.items.get(RUN)?.projection;
-          result.units[RUN] = { outcome: "full", items: [{
-            key: RUN,
-            category: "state",
-            version: "deleted",
-            projection: { status: "deleted", conclusion: null, attempt: previous?.["attempt"] ?? null },
-            summary: { what: "run", detail: "deleted", url: runPath(locator) }
-          }] };
-          for (const unit of [JOBS, APPROVALS, ANNOTATIONS]) result.units[unit] = { outcome: "unchanged" };
-        }
-        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        return result;
-      }
-      async jobs(input, base, scope, attempt, cache, force, result) {
-        const { locator, signal } = input;
-        const etag = !force && cache["jobs.attempt"] === String(attempt) ? cache["jobs.etag"] : void 0;
-        let url2 = `${base}/actions/runs/${locator.runId}/attempts/${attempt}/jobs?per_page=100`;
-        const jobs = [];
-        let total = 0;
-        let pages = 0;
-        let complete2 = true;
-        let firstEtag;
-        while (url2) {
-          if (pages >= MAX_JOB_PAGES) {
-            complete2 = false;
-            break;
-          }
-          result.calls += 1;
-          const response = await this.api.get(locator.host, url2, { ...pages === 0 ? { etag } : {}, scope, signal });
-          if (response.status === 304) return { outcome: "unchanged" };
-          const parsed = jobsPage.safeParse(response.body);
-          if (!parsed.success) {
-            complete2 = false;
-            break;
-          }
-          if (pages === 0) {
-            total = parsed.data.total_count;
-            firstEtag = response.etag;
-            delete cache["jobs.etag"];
-            cache["jobs.attempt"] = String(attempt);
-          }
-          jobs.push(...parsed.data.jobs);
-          pages++;
-          url2 = response.next;
-        }
-        if (jobs.length !== total) complete2 = false;
-        if (complete2 && pages === 1 && firstEtag) cache["jobs.etag"] = firstEtag;
-        const items2 = jobs.map((entry) => {
-          const conclusion = entry.conclusion ?? null;
-          const failing = FAILED.has(conclusion ?? "");
-          const failedStep = failing ? entry.steps?.find((s) => FAILED.has(s.conclusion ?? ""))?.name ?? null : null;
-          const link = str2(entry.html_url).startsWith(`https://${locator.host}/`) ? str2(entry.html_url) : `${runPath(locator)}/job/${entry.id}`;
-          return {
-            key: `job:${attempt}:${entry.id}`,
-            category: "jobs",
-            version: str2(entry.completed_at) || str2(entry.started_at) || void 0,
-            projection: { status: entry.status ?? null, conclusion, failedStep, annotation: null },
-            summary: {
-              what: `job ${str2(entry.name)}`,
-              name: str2(entry.name),
-              detail: conclusion ?? entry.status ?? "unknown",
-              ...failedStep ? { step: failedStep } : {},
-              failing: failing ? 1 : 0,
-              jobId: entry.id,
-              url: link
-            }
-          };
-        });
-        return { outcome: complete2 ? "full" : "partial", items: items2 };
-      }
-      async approvals(input, base, scope, status, cache, result) {
-        if (status !== "waiting") {
-          delete cache["approvals.denied"];
-          return { outcome: "full", items: [] };
-        }
-        const unreadable = (reason2) => ({
-          key: "approval:unreadable",
-          category: "state",
-          projection: { environment: null, canApprove: false },
-          summary: { what: "pending deployments", name: "", detail: reason2 }
-        });
-        if (cache["approvals.denied"]) return { outcome: "full", items: [unreadable(cache["approvals.denied"])] };
-        try {
-          result.calls += 1;
-          const response = await this.api.get(input.locator.host, `${base}/actions/runs/${input.locator.runId}/pending_deployments`, { scope, signal: input.signal });
-          const parsed = deployments.safeParse(response.body);
-          if (!parsed.success) return { outcome: "partial", items: [] };
-          return { outcome: "full", items: parsed.data.map((entry) => ({
-            key: `approval:${entry.environment.id}`,
-            category: "state",
-            projection: { environment: entry.environment.name ?? null, canApprove: entry.current_user_can_approve === true },
-            summary: { what: "pending deployment", name: str2(entry.environment.name), detail: entry.current_user_can_approve ? "you can approve" : "awaiting approval" }
-          })) };
-        } catch (error40) {
-          if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) {
-            cache["approvals.denied"] = "No access to pending deployments; environments unknown.";
-            return { outcome: "partial", items: [unreadable(cache["approvals.denied"])] };
-          }
-          if (error40 instanceof GitHubError && error40.kind === "rate-limit") result.error = errorOf(error40);
-          return { outcome: "partial", items: [] };
-        }
-      }
-      async annotations(input, base, scope, attempt, cache, result) {
-        const failed = [...this.pendingFailures(input, attempt, result, cache)];
-        let gap = false;
-        for (const jobId of failed.slice(0, ANNOTATIONS_PER_READ)) {
-          try {
-            result.calls += 1;
-            const response = await this.api.get(input.locator.host, `${base}/check-runs/${jobId}/annotations?per_page=50`, { scope, signal: input.signal });
-            const parsed = annotations.safeParse(response.body);
-            if (!parsed.success) throw new GitHubError("server", "Invalid GitHub annotations response.");
-            const first = parsed.data.find((entry) => entry.annotation_level === "failure");
-            const value = first ? { message: str2(first.message).slice(0, 280), path: str2(first.path).slice(0, 200) } : null;
-            cache[`ann:${jobId}`] = JSON.stringify(value);
-          } catch (error40) {
-            cache[`ann:${jobId}`] = "null";
-            gap = true;
-            if (error40 instanceof GitHubError && error40.kind === "rate-limit") {
-              result.error = errorOf(error40);
-              break;
-            }
-          }
-        }
-        if (failed.length > ANNOTATIONS_PER_READ) result.nextDueS = { ...result.nextDueS, [ANNOTATIONS]: 1 };
-        return gap ? { outcome: "partial", items: [] } : { outcome: "full", items: [] };
-      }
-      /** Failed jobs of the attempt whose annotation has not been read. */
-      *pendingFailures(input, attempt, result, cache) {
-        const jobs = result.units[JOBS];
-        const fromRead = jobs && (jobs.outcome === "full" || jobs.outcome === "partial") ? jobs.items : void 0;
-        const sources = fromRead ?? [...input.items.values()].map((item) => ({ key: item.key, projection: item.projection }));
-        for (const item of sources) {
-          if (!item.key.startsWith(`job:${attempt}:`) || !FAILED.has(str2(item.projection["conclusion"]))) continue;
-          const jobId = Number(item.key.split(":")[2]);
-          if (Number.isSafeInteger(jobId) && cache[`ann:${jobId}`] === void 0) yield jobId;
-        }
-      }
-      attachAnnotation(item, cache) {
-        const jobId = item.summary["jobId"];
-        const raw = cache[`ann:${jobId}`];
-        if (!raw) return;
-        let value = null;
-        try {
-          value = JSON.parse(raw);
-        } catch {
-          value = null;
-        }
-        if (!value) return;
-        item.projection["annotation"] = value;
-        item.summary["quote"] = value.path ? `${value.path}: ${value.message}` : value.message;
-      }
-    };
-  }
-});
-
-// src/sources/github/commit.ts
-function str3(value) {
-  return typeof value === "string" ? value : "";
-}
-function commitUrl({ host: host2, owner, repo, sha: sha2 }) {
-  return `https://${host2}/${owner}/${repo}/commit/${sha2}`;
-}
-function errorOf2(error40) {
-  const message = error40 instanceof Error ? error40.message : String(error40);
-  return {
-    kind: error40 instanceof GitHubError ? error40.kind : "server",
-    message,
-    ...error40 instanceof GitHubError && error40.retryAfterS !== void 0 ? { retryAfterS: error40.retryAfterS } : {}
-  };
-}
 function outcomeOf(projection) {
   if ("state" in projection) {
-    const state = str3(projection["state"]);
-    return state === "pending" ? "pending" : FAILING2.has(state) ? "failure" : "success";
+    const state = str(projection["state"]);
+    return state === "pending" ? "pending" : FAILING.has(state) ? "failure" : "success";
   }
   if (projection["status"] !== "completed") return "pending";
-  return FAILING2.has(str3(projection["conclusion"])) ? "failure" : "success";
+  return FAILING.has(str(projection["conclusion"])) ? "failure" : "success";
 }
-var STATUSES, CHECKS, COMBINED, MAX_PAGES3, FAILING2, statusEntry, statusPage, checkRun, checkPage, ICON2, GitHubCommitSource;
+var STATUSES, CHECKS, COMBINED, MAX_PAGES, FAILING, statusEntry, statusPage, checkRun, checkPage, ICON, GitHubCommitSource;
 var init_commit = __esm({
   "src/sources/github/commit.ts"() {
     "use strict";
@@ -19995,8 +18542,8 @@ var init_commit = __esm({
     STATUSES = "statuses";
     CHECKS = "checks";
     COMBINED = "combined";
-    MAX_PAGES3 = 5;
-    FAILING2 = /* @__PURE__ */ new Set(["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"]);
+    MAX_PAGES = 5;
+    FAILING = /* @__PURE__ */ new Set(["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"]);
     statusEntry = external_exports2.object({
       context: external_exports2.string(),
       state: external_exports2.string(),
@@ -20019,7 +18566,7 @@ var init_commit = __esm({
       check_suite: external_exports2.object({ id: external_exports2.number() }).nullish()
     });
     checkPage = external_exports2.object({ total_count: external_exports2.number().int().nonnegative(), check_runs: external_exports2.array(checkRun) });
-    ICON2 = [
+    ICON = [
       { shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } },
       { shape: "line", attrs: { x1: 1, y1: 8, x2: 5, y2: 8 } },
       { shape: "line", attrs: { x1: 11, y1: 8, x2: 15, y2: 8 } }
@@ -20038,9 +18585,9 @@ var init_commit = __esm({
       defaults = { cadenceS: 60, minCadenceS: 30, until: ["completed"] };
       maxExpiryS = 3 * 24 * 3600;
       hosts = ["https://github.com"];
-      icon = ICON2;
+      icon = ICON;
       canonicalize(input) {
-        const raw = typeof input === "string" ? input : str3(input?.url);
+        const raw = typeof input === "string" ? input : str(input?.url);
         const match = /^(?:https:\/\/)?([a-z0-9.-]+\.[a-z]{2,})\/([\w.-]+)\/([\w.-]+)\/commit\/([a-f0-9]{40})\/?(?:[?#].*)?$/i.exec(raw);
         if (!match || [".", ".."].some((dot) => match[2] === dot || match[3] === dot)) {
           throw new Error("Expected an HTTPS GitHub commit URL with a full SHA (/owner/repo/commit/<sha>).");
@@ -20063,9 +18610,9 @@ var init_commit = __esm({
         const outcomes = checks.map((item) => outcomeOf(item.projection));
         const done = outcomes.filter((o) => o !== "pending").length;
         const failed = checks.filter((_, i) => outcomes[i] === "failure");
-        const names = failed.slice(0, 3).map((item) => str3(item.summary["name"])).filter(Boolean);
+        const names = failed.slice(0, 3).map((item) => str(item.summary["name"])).filter(Boolean);
         const summary2 = checks.length ? [`checks ${done}/${checks.length} done${failed.length ? `, ${failed.length} failed` : ""}`, names.length ? `failing: ${names.join(", ")}` : ""].filter(Boolean).join(" \xB7 ") : "no statuses or checks reported yet";
-        const make = (state, label, turn, tone, urgency3) => ({ state, label, summary: summary2, turn, tone, icon: ICON2, ...urgency3 ? { urgency: urgency3 } : {} });
+        const make = (state, label, turn, tone, urgency3) => ({ state, label, summary: summary2, turn, tone, icon: ICON, ...urgency3 ? { urgency: urgency3 } : {} });
         switch (combined["state"]) {
           case "none":
             return make("waiting", "Waiting for checks", "others", "active");
@@ -20139,7 +18686,7 @@ var init_commit = __esm({
         let total = 0;
         let pages = 0;
         while (url2) {
-          if (pages >= MAX_PAGES3) return { entries, complete: false };
+          if (pages >= MAX_PAGES) return { entries, complete: false };
           result.calls += 1;
           const response = await this.api.get(input.locator.host, url2, { scope, signal: input.signal });
           const page = parse4(response.body);
@@ -20158,12 +18705,12 @@ var init_commit = __esm({
             return parsed.success ? { total: parsed.data.total_count, entries: parsed.data.statuses } : void 0;
           });
           const items2 = read.entries.map((status) => {
-            const failing = FAILING2.has(status.state);
+            const failing = FAILING.has(status.state);
             return {
               key: `status:${status.context}`,
               category: "checks",
-              version: str3(status.updated_at) || void 0,
-              projection: { state: status.state, description: str3(status.description).slice(0, 200) },
+              version: str(status.updated_at) || void 0,
+              projection: { state: status.state, description: str(status.description).slice(0, 200) },
               ...status.creator?.login ? { actor: status.creator.login } : {},
               summary: {
                 what: `status ${status.context}`,
@@ -20179,7 +18726,7 @@ var init_commit = __esm({
           });
           return { outcome: read.complete ? "full" : "partial", items: items2 };
         } catch (error40) {
-          result.error = errorOf2(error40);
+          result.error = errorOf(error40);
           return { outcome: "failed", error: result.error.message, items: [] };
         }
       }
@@ -20193,11 +18740,11 @@ var init_commit = __esm({
           for (const run2 of read.entries) {
             const id4 = `${run2.check_suite?.id ?? `app-${run2.app?.id ?? run2.app?.slug ?? "unknown"}`}:${run2.name}`;
             const current = latest.get(id4);
-            if (!current || str3(run2.started_at) > str3(current.started_at) || str3(run2.started_at) === str3(current.started_at) && run2.id > current.id) latest.set(id4, run2);
+            if (!current || str(run2.started_at) > str(current.started_at) || str(run2.started_at) === str(current.started_at) && run2.id > current.id) latest.set(id4, run2);
           }
           const items2 = [...latest.entries()].map(([id4, run2]) => {
             const conclusion = run2.conclusion ?? null;
-            const failing = run2.status === "completed" && FAILING2.has(conclusion ?? "");
+            const failing = run2.status === "completed" && FAILING.has(conclusion ?? "");
             return {
               key: `check:${id4}`,
               category: "checks",
@@ -20208,14 +18755,2219 @@ var init_commit = __esm({
                 name: run2.name,
                 detail: run2.status === "completed" ? conclusion ?? "completed" : run2.status,
                 failing: failing ? 1 : 0,
-                url: str3(run2.html_url) || str3(run2.details_url) || commitUrl(input.locator)
+                url: str(run2.html_url) || str(run2.details_url) || commitUrl(input.locator)
               }
             };
           });
           return { outcome: read.complete ? "full" : "partial", items: items2 };
         } catch (error40) {
-          result.error = errorOf2(error40);
+          result.error = errorOf(error40);
           return { outcome: "failed", error: result.error.message, items: [] };
+        }
+      }
+    };
+  }
+});
+
+// src/sources/github/issue.ts
+import { createHash as createHash5 } from "node:crypto";
+function issueGap(observedAt, coverage, reason2) {
+  const snapshot = unavailableSnapshot("issue", 1, observedAt, reason2);
+  for (const field of Object.keys(snapshot)) {
+    if (field === "priority" || field === "dueDate") snapshot[field] = { coverage: "unavailable", reason: "unsupported" };
+    else if (!["kind", "kindVersion", "observedAt"].includes(field)) snapshot[field] = { coverage, reason: reason2 };
+  }
+  return snapshot;
+}
+function pagePath(next, endpoint) {
+  try {
+    const url2 = new URL(next);
+    const issueEndpoint = /^\/repos\/[^/]+\/[^/]+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(endpoint);
+    const repositoryEndpoint = /^(?:\/api\/v3)?\/repositories\/\d+\/issues\/([1-9]\d*)\/(comments|timeline)$/.exec(url2.pathname);
+    const matchesRepositoryEndpoint = issueEndpoint && repositoryEndpoint && issueEndpoint[1] === repositoryEndpoint[1] && issueEndpoint[2] === repositoryEndpoint[2];
+    if (!url2.pathname.endsWith(endpoint) && !matchesRepositoryEndpoint || !url2.search || url2.username || url2.password) return void 0;
+    return endpoint + url2.search;
+  } catch {
+    return void 0;
+  }
+}
+function parseIssueUrl(input) {
+  let url2;
+  try {
+    url2 = new URL(input.includes("://") ? input : `https://${input}`);
+  } catch {
+    throw new Error(`Not an issue URL: ${input}`);
+  }
+  const match = /^\/([\w.-]+)\/([\w.-]+)\/issues\/([1-9]\d*)\/?$/.exec(url2.pathname);
+  if (url2.protocol !== "https:" || !match || url2.username || url2.password || !Number.isSafeInteger(Number(match[3]))) {
+    throw new Error(`Not an issue URL: ${input}`);
+  }
+  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
+}
+function stateItems(value) {
+  const issue2 = object2(value);
+  if (!issue2 || Object.hasOwn(issue2, "pull_request") || !["open", "closed"].includes(string4(issue2["state"])) || typeof issue2["title"] !== "string" || !(issue2["body"] === null || typeof issue2["body"] === "string") || !timestamp(issue2["updated_at"]) || typeof issue2["html_url"] !== "string" || !Array.isArray(issue2["labels"]) || !Array.isArray(issue2["assignees"]) || !(issue2["milestone"] === null || object2(issue2["milestone"]))) return void 0;
+  const labels = issue2["labels"].map((item) => string4(object2(item)?.["name"]));
+  const assignees = issue2["assignees"].map(login);
+  const milestone = object2(issue2["milestone"]);
+  if (labels.some((v) => !v) || assignees.some((v) => !v) || milestone && (typeof milestone["title"] !== "string" || !id2(milestone["number"])) || !(issue2["state_reason"] === null || typeof issue2["state_reason"] === "string")) return void 0;
+  const reason2 = string4(issue2["state_reason"]);
+  const url2 = string4(issue2["html_url"]);
+  const version2 = string4(issue2["updated_at"]);
+  const occurredAt = timestamp(issue2["updated_at"]);
+  const title = string4(issue2["title"]);
+  const body2 = string4(issue2["body"]);
+  labels.sort();
+  assignees.sort();
+  const common = { category: "state", version: version2, occurredAt };
+  return [{
+    key: "issue",
+    category: "state",
+    version: string4(issue2["updated_at"]),
+    projection: { state: issue2["state"], reason: reason2 },
+    transitionFields: ["state", "reason"],
+    occurredAt,
+    summary: { what: "issue", detail: `${issue2["state"]}${reason2 ? ` (${reason2})` : ""}`, title: title.slice(0, 200), url: url2 }
+  }, {
+    ...common,
+    key: "issue:title",
+    projection: { title: title.slice(0, LIMIT), titleHash: hash(title) },
+    summary: { what: "issue title", detail: title.slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:body",
+    projection: bounded(body2),
+    summary: { what: "issue description", quote: body2.slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:labels",
+    projection: { labels },
+    summary: { what: "issue labels", detail: (labels.join(", ") || "none").slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:assignees",
+    projection: { assignees },
+    summary: { what: "issue assignees", detail: (assignees.map((name3) => `@${name3}`).join(", ") || "none").slice(0, LIMIT), url: url2 }
+  }, {
+    ...common,
+    key: "issue:milestone",
+    projection: { milestone: milestone ? { number: milestone["number"], title: milestone["title"] } : null },
+    summary: { what: "issue milestone", detail: milestone ? string4(milestone["title"]).slice(0, LIMIT) : "none", url: url2 }
+  }];
+}
+function commentItem(value) {
+  const item = object2(value);
+  if (!item || !id2(item["id"]) || typeof item["body"] !== "string" || !timestamp(item["created_at"]) || !timestamp(item["updated_at"]) || typeof item["html_url"] !== "string" || !(item["user"] === null || login(item["user"]))) return void 0;
+  const actor = item["created_at"] === item["updated_at"] ? login(item["user"]) : "";
+  return {
+    key: `comment:${id2(item["id"])}`,
+    category: "comments",
+    version: string4(item["updated_at"]),
+    projection: bounded(item["body"]),
+    ...actor ? { actor } : {},
+    occurredAt: timestamp(item["updated_at"]),
+    summary: {
+      what: "comment",
+      quote: item["body"].slice(0, LIMIT),
+      url: string4(item["html_url"]),
+      ...actor ? { actor } : {},
+      ...login(item["user"]) ? { author: login(item["user"]) } : {}
+    }
+  };
+}
+function latestOf(items2, base) {
+  let latest = base;
+  for (const item of items2) {
+    const updated = timestamp(item.version);
+    if (updated === void 0 || !item.key.startsWith("comment:")) continue;
+    if (!latest || updated > latest.updated || updated === latest.updated && item.key.slice(8) > latest.id) {
+      latest = { id: item.key.slice("comment:".length), author: typeof item.summary["author"] === "string" ? item.summary["author"] : null, updated };
+    }
+  }
+  return latest;
+}
+function issueEvidence(issue2, latestComment, observedAt) {
+  const complete2 = (value) => ({ coverage: "complete", value });
+  const unsupported = { coverage: "unavailable", reason: "unsupported" };
+  const state = string4(issue2["state"]);
+  const reason2 = string4(issue2["state_reason"]);
+  return {
+    kind: "issue",
+    kindVersion: 1,
+    observedAt,
+    state: complete2(state),
+    resolution: complete2(state === "open" ? null : RESOLUTIONS[reason2] ?? "other"),
+    statusName: complete2(state),
+    title: complete2(string4(issue2["title"]).slice(0, LIMIT)),
+    assignees: complete2(issue2["assignees"].map(login).sort()),
+    labels: complete2(issue2["labels"].map((label) => string4(object2(label)?.["name"])).sort()),
+    priority: unsupported,
+    dueDate: unsupported,
+    updated: complete2(timestamp(issue2["updated_at"])),
+    latestComment
+  };
+}
+function activityItem(value, fallbackUrl) {
+  const event = object2(value);
+  if (!event) return { partial: true };
+  const kind = string4(event["event"]);
+  if (kind === "commented") return { partial: false };
+  if (!kind || !timestamp(event["created_at"])) return { partial: true };
+  const actor = login(event["actor"]);
+  const source = object2(object2(event["source"])?.["issue"]);
+  const sourceUrl = string4(source?.["html_url"]);
+  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(event["created_at"])]))}` : string4(event["node_id"]) ? `graphql:${string4(event["node_id"])}` : id2(event["id"]);
+  if (!eventId) return { partial: true };
+  const label = string4(object2(event["label"])?.["name"]);
+  const assignee = login(event["assignee"]);
+  const milestone = string4(object2(event["milestone"])?.["title"]);
+  const rename = object2(event["rename"]);
+  const projection = {
+    event: kind,
+    label,
+    assignee,
+    milestone,
+    from: string4(rename?.["from"]),
+    to: string4(rename?.["to"]),
+    sourceUrl: string4(source?.["html_url"]),
+    sourceTitle: string4(source?.["title"]).slice(0, 200)
+  };
+  if (!KNOWN_EVENTS.has(kind)) {
+    const raw = stableStringify(event);
+    projection["unknown"] = raw.slice(0, LIMIT);
+    projection["unknownHash"] = hash(raw);
+  }
+  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
+  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (!rename || typeof rename["from"] !== "string" || typeof rename["to"] !== "string") || kind === "cross-referenced" && (!source || !string4(source["html_url"]));
+  return { partial: missingDetail, item: {
+    key: `activity:${eventId}`,
+    category: "activity",
+    version: string4(event["created_at"]),
+    projection,
+    ...actor ? { actor } : {},
+    occurredAt: timestamp(event["created_at"]),
+    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(source?.["html_url"]) || fallbackUrl, ...actor ? { actor } : {} }
+  } };
+}
+function graphActivity(value, fallbackUrl) {
+  const node = object2(value);
+  if (!node) return { partial: true };
+  const type = string4(node["__typename"]);
+  if (type === "IssueComment") return { partial: false };
+  const kind = TIMELINE_TYPES[type];
+  if (!type || !string4(node["id"])) return { partial: true };
+  if (!kind) {
+    const generic = type.replace(/Event$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+    return { partial: false, item: {
+      key: `activity:graphql:${string4(node["id"])}`,
+      category: "activity",
+      projection: { event: generic },
+      summary: { what: "issue activity", detail: generic, url: fallbackUrl }
+    } };
+  }
+  if (!timestamp(node["createdAt"])) return { partial: true };
+  const actor = login(node["actor"]);
+  const label = string4(object2(node["label"])?.["name"]);
+  const assignee = login(node["assignee"]);
+  const milestone = string4(node["milestoneTitle"]);
+  const source = object2(node["source"]);
+  const sourceUrl = string4(source?.["url"]);
+  const projection = {
+    event: kind,
+    label,
+    assignee,
+    milestone,
+    from: string4(node["previousTitle"]),
+    to: string4(node["currentTitle"]),
+    sourceUrl,
+    sourceTitle: string4(source?.["title"]).slice(0, 200)
+  };
+  const missingDetail = ["labeled", "unlabeled"].includes(kind) && !label || ["assigned", "unassigned"].includes(kind) && !assignee || ["milestoned", "demilestoned"].includes(kind) && !milestone || kind === "renamed" && (typeof node["previousTitle"] !== "string" || typeof node["currentTitle"] !== "string") || kind === "cross-referenced" && !sourceUrl;
+  const detail = [kind, label || assignee || milestone || string4(source?.["title"])].filter(Boolean).join(": ");
+  const eventId = kind === "cross-referenced" && sourceUrl ? `cross:${hash(stableStringify([sourceUrl, string4(node["createdAt"])]))}` : `graphql:${string4(node["id"])}`;
+  return { partial: missingDetail, item: {
+    key: `activity:${eventId}`,
+    category: "activity",
+    version: string4(node["createdAt"]),
+    projection,
+    ...actor ? { actor } : {},
+    occurredAt: timestamp(node["createdAt"]),
+    summary: { what: "issue activity", detail: detail.slice(0, LIMIT), url: string4(node["url"]) || sourceUrl || fallbackUrl, ...actor ? { actor } : {} }
+  } };
+}
+var LIMIT, MAX_PAGES2, OVERLAP_MS, FULL_RECONCILE_MS, TIMELINE_TYPES, TIMELINE_QUERY, UNITS, ISSUE_ICONS, object2, string4, timestamp, hash, bounded, login, id2, RESOLUTIONS, KNOWN_EVENTS, GitHubIssueSource;
+var init_issue = __esm({
+  "src/sources/github/issue.ts"() {
+    "use strict";
+    init_diff();
+    init_api();
+    init_evidenceKinds();
+    LIMIT = 2e3;
+    MAX_PAGES2 = 10;
+    OVERLAP_MS = 6e4;
+    FULL_RECONCILE_MS = 24 * 60 * 6e4;
+    TIMELINE_TYPES = {
+      AssignedEvent: "assigned",
+      UnassignedEvent: "unassigned",
+      LabeledEvent: "labeled",
+      UnlabeledEvent: "unlabeled",
+      MilestonedEvent: "milestoned",
+      DemilestonedEvent: "demilestoned",
+      ClosedEvent: "closed",
+      ReopenedEvent: "reopened",
+      RenamedTitleEvent: "renamed",
+      CrossReferencedEvent: "cross-referenced",
+      ReferencedEvent: "referenced",
+      MentionedEvent: "mentioned",
+      SubscribedEvent: "subscribed",
+      UnsubscribedEvent: "unsubscribed",
+      LockedEvent: "locked",
+      UnlockedEvent: "unlocked",
+      PinnedEvent: "pinned",
+      UnpinnedEvent: "unpinned",
+      TransferredEvent: "transferred",
+      ConnectedEvent: "connected",
+      DisconnectedEvent: "disconnected",
+      MarkedAsDuplicateEvent: "marked_as_duplicate",
+      UnmarkedAsDuplicateEvent: "unmarked_as_duplicate"
+    };
+    TIMELINE_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $since: DateTime!, $after: String) {
+  repository(owner: $owner, name: $repo) { issue(number: $number) {
+    timelineItems(first: 100, since: $since, after: $after) {
+      nodes {
+        __typename
+        ... on Node { id }
+        ... on UniformResourceLocatable { url }
+        ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
+        ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
+        ... on LabeledEvent { createdAt actor { login } label { name } }
+        ... on UnlabeledEvent { createdAt actor { login } label { name } }
+        ... on MilestonedEvent { createdAt actor { login } milestoneTitle }
+        ... on DemilestonedEvent { createdAt actor { login } milestoneTitle }
+        ... on ClosedEvent { createdAt actor { login } }
+        ... on ReopenedEvent { createdAt actor { login } }
+        ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+        ... on CrossReferencedEvent { createdAt actor { login } source { ... on Issue { title url } ... on PullRequest { title url } } }
+        ... on ReferencedEvent { createdAt actor { login } }
+        ... on MentionedEvent { createdAt actor { login } }
+        ... on SubscribedEvent { createdAt actor { login } }
+        ... on UnsubscribedEvent { createdAt actor { login } }
+        ... on LockedEvent { createdAt actor { login } }
+        ... on UnlockedEvent { createdAt actor { login } }
+        ... on PinnedEvent { createdAt actor { login } }
+        ... on UnpinnedEvent { createdAt actor { login } }
+        ... on TransferredEvent { createdAt actor { login } }
+        ... on ConnectedEvent { createdAt actor { login } }
+        ... on DisconnectedEvent { createdAt actor { login } }
+        ... on MarkedAsDuplicateEvent { createdAt actor { login } }
+        ... on UnmarkedAsDuplicateEvent { createdAt actor { login } }
+      }
+      pageInfo { endCursor hasNextPage }
+    }
+  } }
+}`;
+    UNITS = [
+      { name: "state", category: "state", model: "snapshot" },
+      { name: "comments", category: "comments", model: "snapshot" },
+      { name: "activity", category: "activity", model: "snapshot" }
+    ];
+    ISSUE_ICONS = {
+      open: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+        { shape: "line", attrs: { x1: 8, y1: 4.5, x2: 8, y2: 8.5 } },
+        { shape: "line", attrs: { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 } }
+      ],
+      closed: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } }
+      ],
+      completed: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+        { shape: "path", attrs: { d: "M5 8l2 2 4-4" } }
+      ],
+      notPlanned: [
+        { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+        { shape: "line", attrs: { x1: 4, y1: 12, x2: 12, y2: 4 } }
+      ]
+    };
+    object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+    string4 = (value) => typeof value === "string" ? value : "";
+    timestamp = (value) => {
+      const parsed = Date.parse(string4(value));
+      return Number.isFinite(parsed) ? parsed : void 0;
+    };
+    hash = (value) => createHash5("sha256").update(value).digest("hex");
+    bounded = (value) => ({ body: value.slice(0, LIMIT), bodyHash: hash(value) });
+    login = (value) => string4(object2(value)?.["login"]);
+    id2 = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : "";
+    RESOLUTIONS = { completed: "completed", not_planned: "not_planned", duplicate: "duplicate" };
+    KNOWN_EVENTS = /* @__PURE__ */ new Set([
+      "assigned",
+      "unassigned",
+      "labeled",
+      "unlabeled",
+      "milestoned",
+      "demilestoned",
+      "closed",
+      "reopened",
+      "renamed",
+      "cross-referenced",
+      "referenced",
+      "mentioned",
+      "subscribed",
+      "unsubscribed",
+      "locked",
+      "unlocked",
+      "pinned",
+      "unpinned",
+      "transferred",
+      "connected",
+      "disconnected",
+      "marked_as_duplicate",
+      "unmarked_as_duplicate"
+    ]);
+    GitHubIssueSource = class {
+      constructor(api = new GitHubApi()) {
+        this.api = api;
+      }
+      type = "github.issue";
+      categories = ["state", "comments", "activity"];
+      units = UNITS;
+      defaults = { cadenceS: 120, minCadenceS: 30, until: ["closed"] };
+      evidenceKind = { kind: "issue", kindVersion: 1 };
+      hosts = ["https://github.com"];
+      icon = ISSUE_ICONS.open;
+      hintsOff = /* @__PURE__ */ new Map();
+      canonicalize(input) {
+        const locator = parseIssueUrl(typeof input === "string" ? input : string4(object2(input)?.["url"]));
+        return {
+          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
+          locator,
+          url: `https://${locator.host}/${locator.owner}/${locator.repo}/issues/${locator.number}`
+        };
+      }
+      async resolveAccount(locator) {
+        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+        return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
+      }
+      status(items2) {
+        const issue2 = items2.get("issue")?.projection;
+        if (!issue2 || issue2["state"] !== "open" && issue2["state"] !== "closed") return void 0;
+        const closed = issue2["state"] === "closed";
+        const reason2 = string4(issue2["reason"]);
+        const presentation = !closed ? { label: "Open", tone: "active", icon: ISSUE_ICONS.open } : reason2 === "completed" ? { label: "Done", tone: "done", icon: ISSUE_ICONS.completed } : reason2 === "not_planned" ? { label: "Not planned", tone: "closed", icon: ISSUE_ICONS.notPlanned } : { label: "Closed", tone: "closed", icon: ISSUE_ICONS.closed };
+        return {
+          state: closed ? "closed" : "open",
+          ...!closed ? { summary: "open" } : reason2 !== "completed" && reason2 !== "not_planned" && reason2 ? { summary: `closed (${reason2})` } : {},
+          turn: closed ? "none" : "others",
+          ...presentation
+        };
+      }
+      urgency(category2, summary2, kind) {
+        if (kind === "removed") return "passive";
+        if (category2 === "state" && kind === "transition") return "immediate";
+        if (category2 === "activity") {
+          const detail = string4(summary2["detail"]);
+          if (detail === "mentioned") return "immediate";
+          if (detail.startsWith("cross-referenced")) return "batched";
+          return "passive";
+        }
+        return "batched";
+      }
+      async read(input) {
+        const { locator } = input;
+        const base = `/repos/${locator.owner}/${locator.repo}/issues/${locator.number}`;
+        const scope = `${locator.owner}/${locator.repo}`;
+        const signal = AbortSignal.any([input.signal, AbortSignal.timeout(3e4)]);
+        const result = { units: {}, cache: { ...input.cache }, nextDueS: {} };
+        const recordError = (unit, error40) => {
+          const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", error40 instanceof Error ? error40.message : String(error40));
+          result.units[unit] = { outcome: "failed", error: gh.message };
+          result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
+        };
+        let updated = false;
+        let initializing = false;
+        let terminal;
+        let issueJson;
+        try {
+          const response = await this.api.get(locator.host, base, { etag: input.snapshotRequired ? void 0 : input.cache["state"], signal, scope });
+          if (response.status === 304) result.units["state"] = { outcome: "unchanged" };
+          else {
+            const value = object2(response.body);
+            if (value && Object.hasOwn(value, "pull_request")) throw new GitHubError("not-found", "The URL identifies a pull request, not an issue");
+            const items2 = stateItems(value);
+            if (!items2) {
+              result.units["state"] = { outcome: "partial", items: [] };
+              if (input.structured) result.evidence = issueGap(input.now, "unknown", "unexpected-response");
+            } else {
+              const item = items2[0];
+              issueJson = value;
+              result.units["state"] = { outcome: "full", items: items2 };
+              updated = input.cache["state.updatedAt"] !== item.version;
+              if (response.etag) result.cache["state"] = response.etag;
+              else delete result.cache["state"];
+              result.cache["state.updatedAt"] = item.version;
+              if (item.projection["state"] === "closed") terminal = "closed";
+            }
+          }
+          if (response.status === 304 && input.items.get("issue")?.projection["state"] === "closed") terminal = "closed";
+        } catch (error40) {
+          recordError("state", error40);
+          if (input.structured) result.evidence = issueGap(input.now, "unavailable", "state-read-failed");
+          return result;
+        }
+        result.nextDueS["state"] = input.cadenceS;
+        for (const unit of ["comments", "activity"]) {
+          const forEvidence = !!input.structured && unit === "comments" && issueJson !== void 0;
+          if (!(input.categories.includes(unit) || forEvidence) || !(updated || input.final || input.dueUnits.includes(unit) || forEvidence)) continue;
+          try {
+            const mode = `issue.${unit}.from-start`;
+            const checkpoint2 = input.checkpoints.get(unit);
+            const oversized = input.cache[`issue.${unit}.oversized`];
+            const reconcile = !oversized && !input.cache[`issue.${unit}.scan.next`] && (checkpoint2?.lastFullAt !== void 0 && input.now - checkpoint2.lastFullAt >= FULL_RECONCILE_MS || forEvidence && !!input.snapshotRequired && input.cache["evidence.latestComment"] === void 0);
+            if (input.cache[mode] && !reconcile) {
+              result.units[unit] = await this.recent(input, base, unit, signal, result.cache);
+            } else {
+              const listed = await this.list(input, `${base}/${unit === "activity" ? "timeline" : "comments"}?per_page=100`, unit, signal);
+              if (listed.overflow) {
+                result.cache[mode] = "1";
+                result.cache[`issue.${unit}.oversized`] = "1";
+                initializing = true;
+                const startAt = input.startedAt ?? input.now;
+                const start = checkpoint2?.cursor ?? new Date(checkpoint2?.lastFullAt ? checkpoint2.lastFullAt - OVERLAP_MS : Math.floor(startAt / 1e3) * 1e3 - 1).toISOString();
+                result.units[unit] = { outcome: "delta", items: [], cursor: start };
+              } else if (listed.result.outcome === "full") {
+                result.cache[mode] = "1";
+                const start = new Date(Math.max(checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) : 0, input.now - OVERLAP_MS)).toISOString();
+                result.units[unit] = { ...listed.result, cursor: start };
+              } else result.units[unit] = listed.result;
+            }
+          } catch (error40) {
+            recordError(unit, error40);
+            if (result.error?.kind === "auth" || result.error?.kind === "rate-limit") break;
+          }
+          result.nextDueS[unit] = input.cadenceS;
+        }
+        const complete2 = (unit) => {
+          const outcome = result.units[unit]?.outcome;
+          return outcome === "full" || outcome === "unchanged" || outcome === "delta";
+        };
+        if (terminal && (!input.final || !initializing && complete2("state") && UNITS.every((unit) => unit.name === "state" || !input.categories.includes(unit.category) || complete2(unit.name)))) {
+          result.terminal = terminal;
+        }
+        if (input.structured && issueJson) result.evidence = issueEvidence(issueJson, this.latestComment(result), input.now);
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        return result;
+      }
+      /**
+       * The latest comment, verified by this read: a full comment read, or a delta read on top of a
+       * previously verified value (GitHub's `since` covers new and edited comments). Anything else is
+       * unknown rather than an old value.
+       */
+      latestComment(result) {
+        const comments = result.units["comments"];
+        const key = "evidence.latestComment";
+        const cached2 = result.cache[key];
+        let latest;
+        if (comments?.outcome === "full") latest = latestOf(comments.items, null);
+        else if (comments?.outcome === "delta" && cached2 !== void 0) latest = latestOf(comments.items, JSON.parse(cached2));
+        else {
+          delete result.cache[key];
+          return { coverage: "unknown", reason: comments?.outcome === "failed" ? "comments-read-failed" : comments ? "comments-incomplete" : "comments-not-read" };
+        }
+        result.cache[key] = JSON.stringify(latest);
+        return { coverage: "complete", value: latest };
+      }
+      async list(input, path, unit, signal) {
+        let next = path;
+        const items2 = [];
+        let partial2 = false;
+        const seen = /* @__PURE__ */ new Set();
+        const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
+        const scope = `${input.locator.owner}/${input.locator.repo}`;
+        const endpoint = path.split("?")[0];
+        let pages = 0;
+        for (; next && pages < MAX_PAGES2; pages++) {
+          if (seen.has(next)) {
+            partial2 = true;
+            break;
+          }
+          seen.add(next);
+          const response = await this.api.get(input.locator.host, next, { signal, scope });
+          if (response.status !== 200 || !Array.isArray(response.body)) {
+            partial2 = true;
+            break;
+          }
+          for (const value of response.body) {
+            const comment = unit === "comments" ? commentItem(value) : void 0;
+            const parsed = unit === "comments" ? { item: comment, partial: !comment } : activityItem(value, fallbackUrl);
+            if (parsed.partial) partial2 = true;
+            if (parsed.item) {
+              if (input.items.has(parsed.item.key)) {
+                delete parsed.item.actor;
+                delete parsed.item.summary["actor"];
+              }
+              if (items2.some((item) => item.key === parsed.item.key)) partial2 = true;
+              else items2.push(parsed.item);
+            }
+          }
+          next = response.next ? pagePath(response.next, endpoint) : void 0;
+          if (response.next && !next) partial2 = true;
+        }
+        const overflow = !!next && pages === MAX_PAGES2;
+        const resume = overflow && !partial2 ? next : void 0;
+        if (next) partial2 = true;
+        return { result: { outcome: partial2 ? "partial" : "full", items: items2 }, overflow, ...resume ? { resume } : {} };
+      }
+      async recent(input, base, unit, signal, cache) {
+        const since = input.checkpoints.get(unit)?.cursor;
+        if (!since || !timestamp(since)) throw new GitHubError("server", `Missing ${unit} starting point`);
+        const prefix = `issue.${unit}.scan`;
+        const resume = input.cache[`${prefix}.since`] === since ? input.cache[`${prefix}.next`] : void 0;
+        const through = resume ? input.cache[`${prefix}.through`] : new Date(Math.max(Date.parse(since), input.now - OVERLAP_MS)).toISOString();
+        if (!through || !timestamp(through)) throw new GitHubError("server", `Invalid ${unit} scan watermark`);
+        const scope = `${input.locator.owner}/${input.locator.repo}`;
+        const items2 = [];
+        let partial2 = false;
+        let nextPage;
+        if (unit === "comments") {
+          const path = resume ?? `${base}/comments?per_page=100&since=${encodeURIComponent(since)}`;
+          const listed = await this.list(input, path, unit, signal);
+          if ("items" in listed.result) items2.push(...listed.result.items);
+          partial2 = listed.result.outcome !== "full";
+          nextPage = listed.resume;
+        } else {
+          let after = resume ?? null;
+          const seen = /* @__PURE__ */ new Set();
+          const fallbackUrl = `https://${input.locator.host}/${input.locator.owner}/${input.locator.repo}/issues/${input.locator.number}`;
+          let more = true;
+          for (let page = 0; more && page < MAX_PAGES2; page++) {
+            const data = await this.api.graphql(input.locator.host, TIMELINE_QUERY, {
+              owner: input.locator.owner,
+              repo: input.locator.repo,
+              number: input.locator.number,
+              since,
+              after
+            }, { signal, scope });
+            const connection = object2(object2(object2(data["repository"])?.["issue"])?.["timelineItems"]);
+            const pageInfo = object2(connection?.["pageInfo"]);
+            if (!Array.isArray(connection?.["nodes"]) || typeof pageInfo?.["hasNextPage"] !== "boolean") {
+              throw new GitHubError("server", "GitHub returned an invalid issue timeline");
+            }
+            for (const node of connection["nodes"]) {
+              const parsed = graphActivity(node, fallbackUrl);
+              if (parsed.partial) partial2 = true;
+              if (parsed.item) {
+                if (seen.has(parsed.item.key)) partial2 = true;
+                else {
+                  seen.add(parsed.item.key);
+                  if (input.items.has(parsed.item.key)) {
+                    delete parsed.item.actor;
+                    delete parsed.item.summary["actor"];
+                  }
+                  items2.push(parsed.item);
+                }
+              }
+            }
+            more = pageInfo["hasNextPage"];
+            if (more) {
+              const cursor2 = string4(pageInfo["endCursor"]);
+              if (!cursor2 || cursor2 === after) throw new GitHubError("server", "GitHub returned an invalid timeline cursor");
+              after = cursor2;
+            }
+          }
+          if (more) {
+            if (!partial2 && after) nextPage = after;
+            partial2 = true;
+          }
+        }
+        if (nextPage) {
+          cache[`${prefix}.since`] = since;
+          cache[`${prefix}.through`] = through;
+          cache[`${prefix}.next`] = nextPage;
+        } else if (!partial2) {
+          delete cache[`${prefix}.since`];
+          delete cache[`${prefix}.through`];
+          delete cache[`${prefix}.next`];
+        }
+        if (partial2) return { outcome: "partial", items: items2 };
+        return { outcome: "delta", items: items2, cursor: through };
+      }
+      async hints(groups, signal, now) {
+        signal = AbortSignal.any([signal, AbortSignal.timeout(3e4)]);
+        const byAccount = /* @__PURE__ */ new Map();
+        for (const group of groups) {
+          const key = `${group.locator.host}|${group.account}`;
+          byAccount.set(key, [...byAccount.get(key) ?? [], group]);
+        }
+        const due = /* @__PURE__ */ new Set();
+        let wait = 60;
+        for (const [key, members] of byAccount) {
+          if ((this.hintsOff.get(key) ?? 0) > now) continue;
+          const first = members[0].locator;
+          const since = new Date(Math.max(now - 36e5, Math.min(...members.map((m) => m.lastReadAt || now - 36e5)) - 6e4)).toISOString();
+          let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
+          const seen = /* @__PURE__ */ new Set();
+          try {
+            for (let page = 0; next && page < 5; page++) {
+              if (seen.has(next)) break;
+              seen.add(next);
+              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
+              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+              if (!Array.isArray(response.body)) break;
+              for (const value of response.body) {
+                const thread = object2(value);
+                const subject = object2(thread?.["subject"]);
+                if (subject?.["type"] !== "Issue") continue;
+                const match = /\/repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)$/.exec(string4(subject["url"]));
+                const at = timestamp(thread?.["updated_at"]);
+                if (!match || at === void 0) continue;
+                const issueKey = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
+                for (const member of members) if (member.key.toLowerCase() === issueKey && at > member.lastReadAt) due.add(member.key);
+              }
+              next = response.next ? pagePath(response.next, "/notifications") : void 0;
+            }
+          } catch (error40) {
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) this.hintsOff.set(key, now + 36e5);
+            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(key, now + (error40.retryAfterS ?? 600) * 1e3);
+            else throw error40;
+          }
+        }
+        return { due: [...due], nextAt: now + wait * 1e3 };
+      }
+    };
+  }
+});
+
+// src/core/evidence.ts
+function unavailablePullRequestEvidence(observedAt) {
+  const gap = { coverage: "unavailable", reason: "state-read-failed" };
+  return { type: "github.pull_request", observedAt, state: gap, draft: gap, headSha: gap, reviewDecision: gap, mergeability: gap, mergedAt: gap };
+}
+var PR_EVIDENCE_UNITS;
+var init_evidence = __esm({
+  "src/core/evidence.ts"() {
+    "use strict";
+    PR_EVIDENCE_UNITS = ["state", "draft", "headSha", "reviewDecision", "mergeability", "mergedAt"];
+  }
+});
+
+// src/sources/github/pullRequest.ts
+import { createHash as createHash6 } from "node:crypto";
+function complete(value) {
+  return { coverage: "complete", value };
+}
+function unavailable(reason2) {
+  return { coverage: "unavailable", reason: reason2 };
+}
+function str2(value) {
+  return typeof value === "string" ? value : value === null || value === void 0 ? "" : String(value);
+}
+function time3(value) {
+  const ms = Date.parse(str2(value));
+  return Number.isFinite(ms) ? ms : void 0;
+}
+function login2(value) {
+  return str2(value?.["login"]);
+}
+function body(value) {
+  const full = str2(value);
+  return { body: full.slice(0, TEXT_LIMIT), bodyHash: createHash6("sha256").update(full).digest("hex") };
+}
+function text2(value) {
+  return str2(value).slice(0, TEXT_LIMIT);
+}
+function parsePullRequestUrl(input) {
+  let url2;
+  try {
+    url2 = new URL(input.includes("://") ? input : `https://${input}`);
+  } catch {
+    throw new Error(`Not a pull request URL: ${input}`);
+  }
+  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/.exec(url2.pathname);
+  if (url2.protocol !== "https:" || !match) throw new Error(`Not a pull request URL: ${input}`);
+  return { host: url2.host.toLowerCase(), owner: match[1], repo: match[2], number: Number(match[3]) };
+}
+var MAX_PAGES3, OVERLAP_MS2, FULL_COMMENTS_EVERY_MS, TEXT_LIMIT, FAILING2, UNITS2, REVIEW_STATES, REVIEW_DECISION, circle, PR_ICONS, NOTIFICATION_POLL_S, NOTIFICATION_WINDOW_MS, NOTIFICATION_PAGES, GitHubPullRequestSource;
+var init_pullRequest = __esm({
+  "src/sources/github/pullRequest.ts"() {
+    "use strict";
+    init_evidence();
+    init_api();
+    MAX_PAGES3 = 10;
+    OVERLAP_MS2 = 6e4;
+    FULL_COMMENTS_EVERY_MS = 36e5;
+    TEXT_LIMIT = 2e3;
+    FAILING2 = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure", "error"]);
+    UNITS2 = [
+      { name: "state", category: "state", model: "snapshot" },
+      { name: "reviews", category: "reviews", model: "snapshot" },
+      { name: "comments.issue", category: "comments", model: "delta" },
+      { name: "comments.review", category: "comments", model: "delta" },
+      { name: "checks", category: "checks", model: "snapshot" },
+      { name: "statuses", category: "checks", model: "snapshot" }
+    ];
+    REVIEW_STATES = {
+      APPROVED: "approved",
+      CHANGES_REQUESTED: "changes requested",
+      COMMENTED: "commented",
+      DISMISSED: "dismissed",
+      PENDING: "pending"
+    };
+    REVIEW_DECISION = `query PullRequestDecision($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid reviewDecision } }
+}`;
+    circle = (cx, cy) => ({ shape: "circle", attrs: { cx, cy, r: 1.6 } });
+    PR_ICONS = {
+      open: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M12 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" } }],
+      merged: [circle(4, 3.5), circle(4, 12.5), circle(12, 8), { shape: "path", attrs: { d: "M4 5.1v5.8M4 5.1c0 2.5 2.5 2.9 6.4 2.9" } }],
+      closed: [circle(4, 3.5), circle(4, 12.5), circle(12, 12.5), { shape: "path", attrs: { d: "M4 5.1v5.8M10.2 3l3.6 3.6M13.8 3l-3.6 3.6" } }]
+    };
+    NOTIFICATION_POLL_S = 60;
+    NOTIFICATION_WINDOW_MS = 60 * 6e4;
+    NOTIFICATION_PAGES = 5;
+    GitHubPullRequestSource = class {
+      constructor(api = new GitHubApi()) {
+        this.api = api;
+      }
+      type = "github.pull_request";
+      categories = ["state", "commits", "reviews", "comments", "checks"];
+      units = UNITS2;
+      defaults = { cadenceS: 120, minCadenceS: 30, until: ["merged", "closed"] };
+      evidenceKind = { kind: "change", kindVersion: 1 };
+      hosts = ["https://github.com"];
+      /** Accounts whose notification feed is unavailable (for example a token without access), until a time. */
+      hintsOff = /* @__PURE__ */ new Map();
+      /**
+       * Reads each account's notification feed (read-only; nothing is marked as read) and returns the
+       * watched pull requests with a notification newer than their last read. Covers pull requests
+       * the account participates in or watches; others are found by regular polling.
+       */
+      async hints(groups, signal, now) {
+        const byAccount = /* @__PURE__ */ new Map();
+        for (const group of groups) {
+          const id4 = `${group.locator.host}|${group.account}`;
+          byAccount.set(id4, [...byAccount.get(id4) ?? [], group]);
+        }
+        const due = [];
+        let wait = NOTIFICATION_POLL_S;
+        for (const [id4, members] of byAccount) {
+          if ((this.hintsOff.get(id4) ?? 0) > now) continue;
+          const first = members[0].locator;
+          const oldest = Math.min(...members.map((member) => member.lastReadAt || now - NOTIFICATION_WINDOW_MS));
+          const since = new Date(Math.max(oldest - 6e4, now - NOTIFICATION_WINDOW_MS)).toISOString();
+          try {
+            const threads = [];
+            let next = `/notifications?all=true&per_page=100&since=${encodeURIComponent(since)}`;
+            for (let page = 0; next && page < NOTIFICATION_PAGES; page++) {
+              const response = await this.api.get(first.host, next, { signal, scope: `${first.owner}/${first.repo}` });
+              if (response.pollInterval) wait = Math.max(wait, response.pollInterval);
+              threads.push(...response.body ?? []);
+              next = response.next;
+            }
+            const updated = /* @__PURE__ */ new Map();
+            for (const thread of threads) {
+              const subject = thread["subject"];
+              if (str2(subject?.["type"]) !== "PullRequest") continue;
+              const match = /\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(str2(subject?.["url"]));
+              if (!match) continue;
+              const key = `${first.host}/${match[1]}/${match[2]}#${match[3]}`.toLowerCase();
+              updated.set(key, Math.max(updated.get(key) ?? 0, Date.parse(str2(thread["updated_at"])) || 0));
+            }
+            for (const member of members) {
+              const at = updated.get(member.key.toLowerCase());
+              if (at !== void 0 && at > member.lastReadAt) due.push(member.key);
+            }
+          } catch (error40) {
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) this.hintsOff.set(id4, now + 36e5);
+            else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(id4, now + (error40.retryAfterS ?? 600) * 1e3);
+            else throw error40;
+          }
+        }
+        return { due, nextAt: now + wait * 1e3 };
+      }
+      canonicalize(input) {
+        const raw = typeof input === "string" ? input : str2(input?.["url"]);
+        const locator = parsePullRequestUrl(raw);
+        return {
+          key: `${locator.host}/${locator.owner}/${locator.repo}#${locator.number}`.toLowerCase(),
+          locator,
+          url: `https://${locator.host}/${locator.owner}/${locator.repo}/pull/${locator.number}`
+        };
+      }
+      async resolveAccount(locator) {
+        const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
+        return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
+      }
+      icon = PR_ICONS.open;
+      status(items2) {
+        const pr = items2.get("pr")?.projection;
+        const state = typeof pr?.["state"] === "string" ? pr["state"] : void 0;
+        if (!pr || !state) return void 0;
+        const merged = (summary2) => ({ state: "merged", label: "Merged", summary: summary2, turn: "none", tone: "done", icon: PR_ICONS.merged });
+        if (state === "merged") return merged(items2.get("pr")?.summary["actor"] ? `merged by @${items2.get("pr").summary["actor"]}` : "merged");
+        if (state === "closed") return { state: "closed", label: "Closed", summary: "closed without merging", turn: "none", tone: "closed", icon: PR_ICONS.closed };
+        const reviews = /* @__PURE__ */ new Map();
+        for (const [key, item] of items2) {
+          if (!key.startsWith("review:")) continue;
+          const decision = String(item.projection["state"] ?? "");
+          const actor = String(item.summary["actor"] ?? "");
+          if (actor && (decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "DISMISSED")) reviews.set(actor, decision);
+        }
+        const approvals = [...reviews.values()].filter((d) => d === "APPROVED").length;
+        const requesters = [...reviews].filter(([, d]) => d === "CHANGES_REQUESTED").map(([actor]) => `@${actor}`);
+        const sha2 = String(items2.get("head")?.projection["sha"] ?? "");
+        let total = 0;
+        let done = 0;
+        const failing = [];
+        for (const [key, item] of items2) {
+          if (!sha2 || !(key.startsWith(`check:${sha2}:`) || key.startsWith(`status:${sha2}:`))) continue;
+          total++;
+          const name3 = String(item.summary["what"] ?? "").replace(/^(check|status) /, "");
+          if (key.startsWith("check:")) {
+            if (item.projection["status"] === "completed") done++;
+            if (FAILING2.has(String(item.projection["conclusion"] ?? ""))) failing.push(name3);
+          } else {
+            const s = String(item.projection["state"] ?? "");
+            if (s !== "pending") done++;
+            if (s === "failure" || s === "error") failing.push(name3);
+          }
+        }
+        const checks = !total ? "" : failing.length ? `${failing.length} check${failing.length > 1 ? "s" : ""} failing (${failing.slice(0, 3).join(", ")})` : done < total ? `checks ${done}/${total} done` : `${total}/${total} checks passed`;
+        const parts = (...values) => values.filter(Boolean).join(" \xB7 ");
+        const reviewText = requesters.length ? `${requesters.slice(0, 3).join(", ")} requested changes` : approvals ? `${approvals} approval${approvals > 1 ? "s" : ""}` : "no reviews yet";
+        const readiness = items2.get("merge")?.projection["readiness"];
+        const open = (status, label, turn, tone, summary2) => ({
+          state: status,
+          label,
+          summary: summary2,
+          turn,
+          tone,
+          icon: PR_ICONS.open
+        });
+        if (pr["draft"] === true) return open("draft", "Draft", "session", "draft", parts(checks, reviewText));
+        if (readiness === "conflicts") return open("conflicts", "Merge conflicts", "session", "attention", parts("conflicts with the base branch", checks));
+        if (failing.length) return open("checks-failing", "Checks failing", "session", "attention", parts(checks, reviewText));
+        if (requesters.length) return open("changes-requested", "Changes requested", "session", "attention", parts(reviewText, checks));
+        if (total && done < total) return open("checks-running", "Checks running", "others", "active", parts(checks, reviewText));
+        if (readiness === "ready") return open("ready", "Ready to merge", "session", "active", parts(reviewText, checks));
+        if (readiness === "behind") return open("behind", "Behind base", "session", "attention", parts("the base branch has newer commits", checks));
+        if (readiness === "pending") return void 0;
+        return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
+      }
+      /** The session's own commits and merges still matter to it, so they keep their urgency. */
+      keepsOwnUrgency(observation) {
+        return observation.category === "commits" || observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged";
+      }
+      urgency(category2, summary2, kind) {
+        if (summary2["what"] === "merge readiness") return "passive";
+        if (kind === "transition" || kind === "removed" && category2 === "reviews") return "immediate";
+        if (kind === "removed" && category2 === "comments") return "passive";
+        switch (category2) {
+          case "commits":
+            return "immediate";
+          case "reviews":
+            if (summary2["detail"] === "commented" && !summary2["quote"]) return "passive";
+            return "immediate";
+          case "checks":
+            if (summary2["failing"] === 1) return "immediate";
+            return "passive";
+          case "state":
+            return "batched";
+          default:
+            return "batched";
+        }
+      }
+      async read(input) {
+        const { locator } = input;
+        const base = `/repos/${locator.owner}/${locator.repo}`;
+        const units = {};
+        const cache = { ...input.cache };
+        const nextDueS = {};
+        const wanted = (unit) => {
+          const category2 = UNITS2.find((u) => u.name === unit)?.category;
+          return unit === "state" || category2 !== void 0 && input.categories.includes(category2);
+        };
+        const due = (unit) => wanted(unit) && (input.final || input.dueUnits.includes(unit));
+        const result = { units, cache, nextDueS };
+        const signal = input.signal;
+        let stop;
+        let pr;
+        let updatedHint = false;
+        let headChanged = false;
+        let headSha = str2(input.items.get("head")?.projection["sha"]);
+        try {
+          const response = await this.api.get(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? void 0 : cache["state.v2"], signal });
+          if (response.status === 304) {
+            units["state"] = { outcome: "unchanged" };
+          } else {
+            pr = response.body;
+            if (response.etag) cache["state.v2"] = response.etag;
+            const updatedAt = str2(pr["updated_at"]);
+            updatedHint = cache["state.updatedAt"] !== updatedAt;
+            cache["state.updatedAt"] = updatedAt;
+            const previousHead = headSha;
+            headSha = str2(pr["head"]?.["sha"]);
+            headChanged = !!previousHead && !!headSha && headSha !== previousHead;
+            delete cache["head.activeUntil"];
+            const items2 = this.stateItems(pr, input.items.get("merge"));
+            const headRef = str2(pr["head"]?.["ref"]);
+            const headRepo = str2(pr["head"]?.["repo"]?.["full_name"]);
+            if (headSha && headSha !== previousHead && headRef && headRepo) {
+              try {
+                const activity = await this.api.get(
+                  locator.host,
+                  `/repos/${headRepo}/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}&activity_type=push&per_page=10`,
+                  { signal }
+                );
+                const push = (activity.body ?? []).find((entry) => str2(entry["after"]) === headSha);
+                const pusher = login2(push?.["actor"]);
+                const head = items2.find((item) => item.key === "head");
+                if (head && pusher) {
+                  head.actor = pusher;
+                  head.summary = { ...head.summary, actor: pusher };
+                }
+              } catch {
+              }
+            }
+            units["state"] = { outcome: "full", items: items2 };
+          }
+          nextDueS["state"] = input.cadenceS;
+        } catch (error40) {
+          if (input.structured) result.evidence = unavailablePullRequestEvidence(input.now);
+          return this.fail(result, error40, "state");
+        }
+        const prState = pr ?? input.items.get("pr")?.projection;
+        const merged = pr ? pr["merged"] === true : prState?.["state"] === "merged";
+        const state = pr ? str2(pr["state"]) : str2(prState?.["state"]);
+        result.terminal = merged ? "merged" : state === "closed" ? "closed" : void 0;
+        const nearlyDue = (unit) => {
+          const next = input.checkpoints.get(unit)?.nextDueAt;
+          return next !== void 0 && next <= input.now + 1e4;
+        };
+        const hinted = (unit) => wanted(unit) && (updatedHint || due(unit) || nearlyDue(unit) || headChanged);
+        const run2 = async (unit, fn, nextS) => {
+          if (stop) return;
+          try {
+            units[unit] = await fn();
+          } catch (error40) {
+            const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
+            units[unit] = { outcome: "failed", error: gh.message };
+            if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
+          }
+          nextDueS[unit] = nextS;
+        };
+        if (hinted("reviews")) {
+          await run2("reviews", () => this.reviews(input, base, cache), input.cadenceS);
+        }
+        if (hinted("comments.issue")) {
+          await run2("comments.issue", () => this.comments(input, `${base}/issues/${locator.number}/comments`, "comment", "comments.issue"), input.cadenceS);
+        }
+        if (hinted("comments.review")) {
+          await run2(
+            "comments.review",
+            () => this.comments(input, `${base}/pulls/${locator.number}/comments`, "review-comment", "comments.review", "&sort=updated&direction=asc"),
+            input.cadenceS
+          );
+        }
+        if (headSha && (due("checks") || due("statuses") || nearlyDue("checks") || nearlyDue("statuses") || headChanged)) {
+          if (wanted("checks")) {
+            await run2("checks", async () => {
+              const items2 = await this.checks(input, base, headSha, cache);
+              if (items2 === "unchanged") return { outcome: "unchanged" };
+              return { outcome: "full", items: items2, scope: `check:${headSha}:` };
+            }, input.cadenceS);
+            await run2("statuses", async () => {
+              const items2 = await this.statuses(input, base, headSha, cache);
+              if (items2 === "unchanged") return { outcome: "unchanged" };
+              return { outcome: "full", items: items2, scope: `status:${headSha}:` };
+            }, input.cadenceS);
+          }
+        }
+        if (input.structured) {
+          if (pr) {
+            const { snapshot, rateLimitError: rateLimitError2 } = await this.evidence(pr, input, stop);
+            result.evidence = snapshot;
+            stop ??= rateLimitError2;
+          } else {
+            result.evidence = unavailablePullRequestEvidence(input.now);
+          }
+        }
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
+        return result;
+      }
+      async evidence(pr, input, stopped) {
+        const snapshot = unavailablePullRequestEvidence(input.now);
+        const { host: host2, owner, repo, number: number4 } = input.locator;
+        const state = pr["state"];
+        const merged = pr["merged"];
+        const rawSha = pr["head"]?.["sha"];
+        const mergeability = pr["mergeable_state"];
+        const mergedAt = pr["merged_at"];
+        const draft = pr["draft"];
+        snapshot.state = typeof merged === "boolean" && (state === "closed" || state === "open" && !merged) ? complete(merged ? "merged" : state) : unavailable("invalid-state");
+        snapshot.draft = typeof draft === "boolean" ? complete(draft) : unavailable("invalid-draft");
+        snapshot.headSha = typeof rawSha === "string" && /^[0-9a-f]{40}$/i.test(rawSha) ? complete(rawSha.toLowerCase()) : unavailable("invalid-head");
+        snapshot.mergeability = snapshot.state.coverage === "complete" && snapshot.state.value !== "open" ? complete(null) : mergeability === "unknown" ? { coverage: "unknown", reason: "provider-computing" } : typeof mergeability === "string" && /^(behind|blocked|clean|dirty|draft|has_hooks|unstable)$/.test(mergeability) ? complete(mergeability) : unavailable("invalid-mergeability");
+        const mergeTime = typeof mergedAt === "string" ? Date.parse(mergedAt) : NaN;
+        snapshot.mergedAt = snapshot.state.coverage === "complete" && snapshot.state.value !== "merged" && mergedAt === null ? complete(null) : merged === true && Number.isFinite(mergeTime) ? complete(new Date(mergeTime).toISOString()) : unavailable("invalid-merge-time");
+        snapshot.reviewDecision = unavailable("review-decision-not-read");
+        if (snapshot.headSha.coverage !== "complete" || stopped) return { snapshot };
+        try {
+          const data = await this.api.graphql(
+            host2,
+            REVIEW_DECISION,
+            { owner, repo, number: number4 },
+            { signal: input.signal, scope: `${owner}/${repo}` }
+          );
+          const review = data.repository?.pullRequest;
+          const decision = review?.reviewDecision;
+          snapshot.reviewDecision = typeof review?.headRefOid !== "string" ? unavailable("invalid-review-head") : review.headRefOid.toLowerCase() !== snapshot.headSha.value ? { coverage: "unknown", reason: "head-changed-during-read" } : decision === null || decision === "APPROVED" || decision === "CHANGES_REQUESTED" || decision === "REVIEW_REQUIRED" ? complete(decision) : unavailable("invalid-review-decision");
+        } catch (error40) {
+          snapshot.reviewDecision = unavailable(error40 instanceof GitHubError ? `review-decision-${error40.kind}` : "review-decision-failed");
+          if (error40 instanceof GitHubError && error40.kind === "rate-limit") return { snapshot, rateLimitError: error40 };
+        }
+        return { snapshot };
+      }
+      fail(result, error40, unit) {
+        const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
+        result.units[unit] = { outcome: "failed", error: gh.message };
+        result.error = { kind: gh.kind, message: gh.message, ...gh.retryAfterS ? { retryAfterS: gh.retryAfterS } : {} };
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        return result;
+      }
+      stateItems(pr, previous) {
+        const head = pr["head"];
+        const base = pr["base"];
+        const merged = pr["merged"] === true;
+        const state = merged ? "merged" : str2(pr["state"]);
+        const htmlUrl = str2(pr["html_url"]);
+        const sha2 = str2(head?.["sha"]);
+        const commitCount = pr["commits"];
+        return [
+          {
+            key: "pr",
+            category: "state",
+            version: str2(pr["updated_at"]),
+            projection: {
+              state,
+              draft: pr["draft"] === true,
+              title: text2(pr["title"]).slice(0, 200),
+              baseRef: str2(base?.["ref"]),
+              headRef: str2(head?.["ref"])
+            },
+            transitionFields: ["state", "draft"],
+            actor: merged ? login2(pr["merged_by"]) : void 0,
+            occurredAt: time3(pr["merged_at"] ?? pr["closed_at"] ?? pr["updated_at"]),
+            summary: {
+              what: "pull request",
+              detail: pr["draft"] === true && state === "open" ? "draft" : state,
+              actor: merged ? login2(pr["merged_by"]) : "",
+              url: htmlUrl,
+              settled: 1,
+              ...typeof commitCount === "number" && Number.isSafeInteger(commitCount) && commitCount >= 0 ? { commitCount } : {},
+              // Repository of the head branch (a fork for cross-repository pull requests), for own-push matching.
+              headRepo: str2(head?.["repo"]?.["full_name"])
+            }
+          },
+          this.readinessItem(pr, state, htmlUrl, previous),
+          {
+            key: "head",
+            category: "commits",
+            version: sha2,
+            projection: { sha: sha2 },
+            summary: { what: "new commit", detail: sha2.slice(0, 7), url: `${htmlUrl}/commits/${sha2}` }
+          }
+        ];
+      }
+      /**
+       * Whether the pull request can be merged, from GitHub's mergeable_state. GitHub computes it
+       * asynchronously and reports "unknown" meanwhile; the previous value is kept then.
+       */
+      readinessItem(pr, state, htmlUrl, previous) {
+        const known = {
+          clean: "ready",
+          dirty: "conflicts",
+          behind: "behind",
+          blocked: "not-ready",
+          unstable: "not-ready",
+          has_hooks: "not-ready",
+          draft: "draft"
+        };
+        const prior = typeof previous?.projection["readiness"] === "string" ? previous.projection["readiness"] : "pending";
+        const readiness = state !== "open" ? "closed" : pr["draft"] === true ? "draft" : known[str2(pr["mergeable_state"])] ?? prior;
+        const detail = {
+          ready: "ready to merge",
+          conflicts: "has merge conflicts",
+          behind: "behind its base branch",
+          "not-ready": "not ready to merge yet",
+          draft: "draft",
+          closed: state,
+          pending: "readiness not computed yet"
+        };
+        return {
+          key: "merge",
+          category: "state",
+          projection: { readiness },
+          summary: { what: "merge readiness", detail: detail[readiness] ?? readiness, url: htmlUrl }
+        };
+      }
+      async pages(input, path, etag) {
+        const items2 = [];
+        let next = path;
+        let firstEtag;
+        for (let page = 0; next && page < MAX_PAGES3; page++) {
+          const response = await this.api.get(input.locator.host, next, {
+            etag: page === 0 ? etag : void 0,
+            signal: input.signal
+          });
+          if (response.status === 304) return { items: items2, complete: true, unchanged: true };
+          if (page === 0) firstEtag = response.etag;
+          items2.push(...response.body ?? []);
+          next = response.next;
+        }
+        return { items: items2, complete: next === void 0, etag: firstEtag, unchanged: false };
+      }
+      async reviews(input, base, cache) {
+        const read = await this.pages(input, `${base}/pulls/${input.locator.number}/reviews?per_page=100`, cache["reviews"]);
+        if (read.unchanged) return { outcome: "unchanged" };
+        const items2 = read.items.map((review) => {
+          const state = str2(review["state"]);
+          return {
+            key: `review:${str2(review["id"])}`,
+            category: "reviews",
+            version: str2(review["id"]),
+            projection: { state, submittedAt: str2(review["submitted_at"]), ...body(review["body"]) },
+            actor: login2(review["user"]),
+            occurredAt: time3(review["submitted_at"]),
+            summary: {
+              what: "review",
+              detail: REVIEW_STATES[state] ?? state.toLowerCase(),
+              actor: login2(review["user"]),
+              quote: str2(review["body"]),
+              url: str2(review["html_url"]),
+              settled: 1
+            }
+          };
+        });
+        if (!read.complete) return { outcome: "partial", items: items2 };
+        if (read.etag) cache["reviews"] = read.etag;
+        return { outcome: "full", items: items2 };
+      }
+      async comments(input, path, prefix, unit, extra = "") {
+        const checkpoint2 = input.checkpoints.get(unit);
+        const full = input.final || !checkpoint2?.cursor || !checkpoint2.lastFullAt || input.now - checkpoint2.lastFullAt >= FULL_COMMENTS_EVERY_MS;
+        const sinceMs = !full && checkpoint2?.cursor ? Date.parse(checkpoint2.cursor) - OVERLAP_MS2 : void 0;
+        const since = sinceMs !== void 0 && Number.isFinite(sinceMs) ? `&since=${new Date(sinceMs).toISOString()}` : "";
+        const read = await this.pages(input, `${path}?per_page=100${extra}${since}`);
+        let cursor2 = checkpoint2?.cursor ?? "";
+        const items2 = read.items.map((comment) => {
+          const updatedAt = str2(comment["updated_at"]);
+          if (updatedAt > cursor2) cursor2 = updatedAt;
+          const line2 = comment["line"] ?? comment["original_line"];
+          const filePath = str2(comment["path"]);
+          return {
+            key: `${prefix}:${str2(comment["id"])}`,
+            category: "comments",
+            version: updatedAt,
+            // The line moves with later commits; it is shown, but a move is not a change of the comment.
+            projection: { ...body(comment["body"]), author: login2(comment["user"]), path: filePath },
+            actor: login2(comment["user"]),
+            occurredAt: time3(updatedAt),
+            summary: {
+              what: prefix === "comment" ? "comment" : "review comment",
+              actor: login2(comment["user"]),
+              path: filePath ? `${filePath}${line2 ? `:${String(line2)}` : ""}` : "",
+              quote: str2(comment["body"]),
+              url: str2(comment["html_url"])
+            }
+          };
+        });
+        const watermark = cursor2 || new Date(input.now).toISOString();
+        if (!read.complete) return checkpoint2?.cursor ? { outcome: "partial", items: items2 } : { outcome: "partial", items: items2, cursor: new Date(input.now).toISOString() };
+        if (full) return { outcome: "full", items: items2, cursor: watermark };
+        return { outcome: "delta", items: items2, cursor: watermark };
+      }
+      async checks(input, base, sha2, cache) {
+        const key = `checks:${sha2}`;
+        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/check-runs?per_page=100`, {
+          etag: cache[key],
+          signal: input.signal
+        });
+        if (response.status === 304) return "unchanged";
+        for (const k of Object.keys(cache)) if (k.startsWith("checks:") && k !== key) delete cache[k];
+        if (response.etag) cache[key] = response.etag;
+        const latest = /* @__PURE__ */ new Map();
+        for (const run2 of response.body?.check_runs ?? []) {
+          const app = str2(run2["app"]?.["id"]) || "app";
+          const id4 = `${app}:${str2(run2["name"])}`;
+          const current = latest.get(id4);
+          if (!current || str2(run2["started_at"]) >= str2(current["started_at"])) latest.set(id4, run2);
+        }
+        return [...latest.entries()].map(([id4, run2]) => {
+          const status = str2(run2["status"]);
+          const conclusion = str2(run2["conclusion"]);
+          const detail = status === "completed" ? conclusion || "completed" : status;
+          return {
+            key: `check:${sha2}:${id4}`,
+            category: "checks",
+            projection: { id: str2(run2["id"]), status, conclusion },
+            occurredAt: time3(run2["completed_at"] ?? run2["started_at"]),
+            summary: {
+              what: `check ${str2(run2["name"])}`,
+              detail,
+              url: str2(run2["html_url"]),
+              failing: FAILING2.has(conclusion) ? 1 : 0,
+              intermediate: status === "completed" ? 0 : 1
+            }
+          };
+        });
+      }
+      async statuses(input, base, sha2, cache) {
+        const key = `statuses:${sha2}`;
+        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/status`, {
+          etag: cache[key],
+          signal: input.signal
+        });
+        if (response.status === 304) return "unchanged";
+        for (const k of Object.keys(cache)) if (k.startsWith("statuses:") && k !== key) delete cache[k];
+        if (response.etag) cache[key] = response.etag;
+        return (response.body?.statuses ?? []).map((status) => {
+          const state = str2(status["state"]);
+          return {
+            key: `status:${sha2}:${str2(status["context"])}`,
+            category: "checks",
+            projection: { state, description: text2(status["description"]).slice(0, 200) },
+            occurredAt: time3(status["updated_at"]),
+            summary: {
+              what: `status ${str2(status["context"])}`,
+              detail: state,
+              url: str2(status["target_url"]),
+              failing: FAILING2.has(state) ? 1 : 0,
+              intermediate: state === "pending" ? 1 : 0
+            }
+          };
+        });
+      }
+    };
+  }
+});
+
+// src/sources/github/workflowRun.ts
+function str3(value) {
+  return typeof value === "string" ? value : "";
+}
+function runPath({ host: host2, owner, repo, runId }) {
+  return `https://${host2}/${owner}/${repo}/actions/runs/${runId}`;
+}
+function errorOf2(error40) {
+  const message = error40 instanceof Error ? error40.message : String(error40);
+  return {
+    kind: error40 instanceof GitHubError ? error40.kind : "server",
+    message,
+    ...error40 instanceof GitHubError && error40.retryAfterS !== void 0 ? { retryAfterS: error40.retryAfterS } : {}
+  };
+}
+function describe(summary2) {
+  const name3 = str3(summary2["name"]);
+  const title = str3(summary2["title"]);
+  const event = str3(summary2["event"]);
+  const ref = str3(summary2["ref"]);
+  const head = [name3, title && title !== name3 ? title : ""].filter(Boolean).join(": ");
+  const trigger = event ? `${event.replace(/_/g, " ")}${ref ? ` on ${ref}` : ""}` : ref;
+  return [head, trigger ? `(${trigger})` : ""].filter(Boolean).join(" ");
+}
+var RUN, JOBS, APPROVALS, ANNOTATIONS, MAX_JOB_PAGES, ANNOTATIONS_PER_READ, FAILED, RUN_FAILED, run, step, job, jobsPage, deployments, annotations, ICON2, GitHubWorkflowRunSource;
+var init_workflowRun = __esm({
+  "src/sources/github/workflowRun.ts"() {
+    "use strict";
+    init_zod();
+    init_api();
+    RUN = "run";
+    JOBS = "jobs";
+    APPROVALS = "approvals";
+    ANNOTATIONS = "annotations";
+    MAX_JOB_PAGES = 10;
+    ANNOTATIONS_PER_READ = 3;
+    FAILED = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled"]);
+    RUN_FAILED = /* @__PURE__ */ new Set(["failure", "timed_out", "startup_failure", "cancelled"]);
+    run = external_exports2.object({
+      id: external_exports2.number(),
+      name: external_exports2.string().nullish(),
+      display_title: external_exports2.string().nullish(),
+      event: external_exports2.string().nullish(),
+      status: external_exports2.string().nullish(),
+      conclusion: external_exports2.string().nullish(),
+      run_attempt: external_exports2.number().int().positive().nullish(),
+      head_branch: external_exports2.string().nullish(),
+      head_sha: external_exports2.string().nullish(),
+      html_url: external_exports2.string().nullish(),
+      updated_at: external_exports2.string().nullish(),
+      run_started_at: external_exports2.string().nullish(),
+      triggering_actor: external_exports2.object({ login: external_exports2.string() }).nullish(),
+      actor: external_exports2.object({ login: external_exports2.string() }).nullish()
+    });
+    step = external_exports2.object({ name: external_exports2.string().nullish(), conclusion: external_exports2.string().nullish() });
+    job = external_exports2.object({
+      id: external_exports2.number(),
+      name: external_exports2.string().nullish(),
+      status: external_exports2.string().nullish(),
+      conclusion: external_exports2.string().nullish(),
+      started_at: external_exports2.string().nullish(),
+      completed_at: external_exports2.string().nullish(),
+      html_url: external_exports2.string().nullish(),
+      steps: external_exports2.array(step).nullish()
+    });
+    jobsPage = external_exports2.object({ total_count: external_exports2.number().int().nonnegative(), jobs: external_exports2.array(job) });
+    deployments = external_exports2.array(external_exports2.object({
+      environment: external_exports2.object({ id: external_exports2.number(), name: external_exports2.string().nullish() }),
+      current_user_can_approve: external_exports2.boolean().nullish()
+    }));
+    annotations = external_exports2.array(external_exports2.object({
+      annotation_level: external_exports2.string().nullish(),
+      message: external_exports2.string().nullish(),
+      path: external_exports2.string().nullish()
+    }));
+    ICON2 = [
+      { shape: "circle", attrs: { cx: 8, cy: 8, r: 6 } },
+      { shape: "path", attrs: { d: "M6.5 5.5v5l4-2.5z" } }
+    ];
+    GitHubWorkflowRunSource = class {
+      constructor(api = new GitHubApi()) {
+        this.api = api;
+      }
+      type = "github.workflow_run";
+      categories = ["state", "jobs"];
+      units = [
+        { name: RUN, category: "state", model: "snapshot" },
+        { name: JOBS, category: "jobs", model: "snapshot" },
+        { name: APPROVALS, category: "state", model: "snapshot" },
+        { name: ANNOTATIONS, category: "jobs", model: "snapshot" }
+      ];
+      defaults = { cadenceS: 60, minCadenceS: 30, until: ["completed", "deleted"] };
+      maxExpiryS = 3 * 24 * 3600;
+      hosts = ["https://github.com"];
+      icon = ICON2;
+      canonicalize(input) {
+        const raw = typeof input === "string" ? input : str3(input?.url);
+        const match = /^(?:https:\/\/)?([a-z0-9.-]+\.[a-z]{2,})\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+)|\/job\/\d+)?\/?(?:[?#].*)?$/i.exec(raw);
+        if (!match || [".", ".."].some((dot) => match[2] === dot || match[3] === dot)) {
+          throw new Error("Expected an HTTPS GitHub Actions run URL (/owner/repo/actions/runs/<id>).");
+        }
+        const runId = Number(match[4]);
+        const attempt = match[5] === void 0 ? void 0 : Number(match[5]);
+        if (!Number.isSafeInteger(runId) || runId < 1 || attempt !== void 0 && (!Number.isSafeInteger(attempt) || attempt < 1)) {
+          throw new Error("GitHub Actions run IDs and attempt numbers are positive integers.");
+        }
+        const locator = { host: match[1].toLowerCase(), owner: match[2], repo: match[3], runId, ...attempt ? { attempt } : {} };
+        const suffix = attempt ? `/attempts/${attempt}` : "";
+        return {
+          key: `${locator.host}/${locator.owner.toLowerCase()}/${locator.repo.toLowerCase()}/actions/runs/${runId}${suffix}`,
+          locator,
+          url: `${runPath(locator)}${suffix}`
+        };
+      }
+      async resolveAccount({ host: host2, owner, repo }) {
+        const account = await this.api.login(host2, `${owner}/${repo}`);
+        return { account, budgetKey: githubBudgetKey(host2, account) };
+      }
+      status(items2) {
+        const current = items2.get(RUN)?.projection;
+        if (!current) return void 0;
+        const status = str3(current["status"]);
+        const conclusion = str3(current["conclusion"]);
+        if (status === "deleted") return { state: "deleted", label: "Run deleted", turn: "none", tone: "closed", urgency: "immediate", icon: ICON2 };
+        const attempt = Number(current["attempt"] ?? 1);
+        const jobs = [...items2.entries()].filter(([key]) => key.startsWith(`job:${attempt}:`)).map(([, item]) => item);
+        const done = jobs.filter((item) => item.projection["status"] === "completed");
+        const failed = jobs.filter((item) => FAILED.has(str3(item.projection["conclusion"])));
+        const names = failed.slice(0, 3).map((item) => str3(item.summary["name"])).filter(Boolean);
+        const counts = jobs.length ? `jobs ${done.length}/${jobs.length} done${failed.length ? `, ${failed.length} failed` : ""}` : "";
+        const summary2 = [describe(items2.get(RUN).summary), counts, names.length ? `failing: ${names.join(", ")}` : ""].filter(Boolean).join(" \xB7 ") || void 0;
+        const make = (state, label, turn, tone, urgency3) => ({ state, label, turn, tone, icon: ICON2, ...summary2 ? { summary: summary2 } : {}, ...urgency3 ? { urgency: urgency3 } : {} });
+        if (status === "completed") {
+          if (jobs.some((item) => item.projection["status"] !== "completed")) return void 0;
+          if (conclusion === "success") return make("succeeded", "Succeeded", "none", "done", "passive");
+          if (conclusion === "cancelled") return make("cancelled", "Cancelled", "none", "closed", "passive");
+          if (RUN_FAILED.has(conclusion)) return make("failed", "Failed", "none", "closed", "passive");
+          return make("other", `Completed (${conclusion || "no conclusion"})`, "none", "done", "passive");
+        }
+        if (status === "waiting") {
+          const envs = [...items2.entries()].filter(([key]) => key.startsWith("approval:")).map(([, item]) => str3(item.summary["name"])).filter(Boolean);
+          const waiting = [describe(items2.get(RUN).summary), envs.length ? `environments: ${envs.join(", ")}` : ""].filter(Boolean).join(" \xB7 ");
+          return {
+            state: "waiting",
+            label: "Waiting for approval",
+            turn: "session",
+            tone: "attention",
+            urgency: "immediate",
+            icon: ICON2,
+            ...waiting ? { summary: waiting } : {}
+          };
+        }
+        if (status === "in_progress") {
+          return failed.length ? make("failing", "Failing", "session", "attention", "batched") : make("running", "Running", "others", "active");
+        }
+        if (["queued", "requested", "pending"].includes(status)) return make("queued", "Queued", "others", "active");
+        return void 0;
+      }
+      urgency(category2, summary2, kind) {
+        if (category2 === "jobs") return summary2["failing"] === 1 && kind !== "removed" ? "immediate" : "passive";
+        if (summary2["completed"] === 1 && kind !== "removed") return summary2["failing"] === 1 ? "immediate" : "batched";
+        if (summary2["what"] === "new attempt") return "batched";
+        return "passive";
+      }
+      /** Job failures stay urgent when the watching account started the run, as it usually did. */
+      keepsOwnUrgency(observation) {
+        return observation.category === "jobs" && observation.summary["failing"] === 1 || observation.summary["completed"] === 1;
+      }
+      /** A run that already finished when the watch is added is reported once. */
+      baselineItems(items2) {
+        const current = items2.get(RUN)?.projection;
+        if (!current || current["status"] !== "completed") return [];
+        const attempt = Number(current["attempt"] ?? 1);
+        return [RUN, ...[...items2.entries()].filter(([key, item]) => key.startsWith(`job:${attempt}:`) && FAILED.has(str3(item.projection["conclusion"]))).map(([key]) => key)];
+      }
+      async read(input) {
+        const { locator, signal } = input;
+        const cache = { ...input.cache };
+        const scope = `${locator.owner}/${locator.repo}`;
+        const base = `/repos/${scope}`;
+        const result = { units: {}, cache, calls: 0 };
+        const fresh = input.final || input.snapshotRequired === true;
+        const finish = () => {
+          if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+          return result;
+        };
+        const runUrl = `${base}/actions/runs/${locator.runId}${locator.attempt ? `/attempts/${locator.attempt}` : ""}`;
+        let current;
+        let runChanged = false;
+        try {
+          result.calls += 1;
+          const response = await this.api.get(locator.host, runUrl, { etag: fresh ? void 0 : cache["run.etag"], scope, signal });
+          if (response.pollInterval && response.pollInterval > input.cadenceS) result.nextDueS = { [RUN]: response.pollInterval };
+          delete cache["run.missing"];
+          if (response.status === 304 && cache["run.body"]) {
+            current = run.parse(JSON.parse(cache["run.body"]));
+            result.units[RUN] = { outcome: "unchanged" };
+          } else {
+            const parsed = run.safeParse(response.body);
+            if (!parsed.success) throw new GitHubError("server", "Invalid GitHub workflow run response.");
+            current = parsed.data;
+            runChanged = true;
+            cache["run.body"] = JSON.stringify(current);
+            if (response.etag) cache["run.etag"] = response.etag;
+            else delete cache["run.etag"];
+            result.units[RUN] = { outcome: "full", items: [this.runItem(input, current)] };
+          }
+        } catch (error40) {
+          if (error40 instanceof GitHubError && error40.kind === "not-found") return this.missing(input, result, base, scope, error40);
+          result.error = errorOf2(error40);
+          result.units[RUN] = { outcome: "failed", error: result.error.message };
+          return finish();
+        }
+        const attempt = locator.attempt ?? current.run_attempt ?? 1;
+        const status = current.status ?? "";
+        const completed = status === "completed";
+        let jobItems;
+        const jobsKnown = cache["jobs.attempt"] === String(attempt) && cache["jobs.etag"] !== void 0;
+        const awaitingAnnotation = this.pendingFailures(input, attempt, result, cache).next().done === false;
+        if (runChanged || !completed || fresh || !jobsKnown || awaitingAnnotation) {
+          try {
+            const read = await this.jobs(input, base, scope, attempt, cache, fresh || !jobsKnown || awaitingAnnotation, result);
+            if (read.outcome === "unchanged") {
+              result.units[JOBS] = read;
+            } else {
+              jobItems = read.items;
+              result.units[JOBS] = read.outcome === "full" ? { outcome: "full", items: read.items, scope: `job:${attempt}:` } : { outcome: "partial", items: read.items };
+            }
+          } catch (error40) {
+            result.error = errorOf2(error40);
+            result.units[JOBS] = { outcome: "failed", error: result.error.message };
+          }
+        } else {
+          result.units[JOBS] = { outcome: "unchanged" };
+        }
+        if (completed && result.units[JOBS]?.outcome !== "failed") result.terminal = "completed";
+        result.units[APPROVALS] = await this.approvals(input, base, scope, status, cache, result);
+        result.units[ANNOTATIONS] = await this.annotations(input, base, scope, attempt, cache, result);
+        if (jobItems) {
+          for (const item of jobItems) this.attachAnnotation(item, cache);
+        }
+        return finish();
+      }
+      runItem(input, current) {
+        const attempt = input.locator.attempt ?? current.run_attempt ?? 1;
+        const before = input.items.get(RUN)?.projection;
+        const newAttempt = typeof before?.["attempt"] === "number" && before["attempt"] !== attempt;
+        const actor = current.triggering_actor?.login ?? current.actor?.login;
+        const ref = str3(current.head_branch);
+        return {
+          key: RUN,
+          category: "state",
+          version: `${attempt}:${str3(current.updated_at)}`,
+          projection: { status: current.status ?? null, conclusion: current.conclusion ?? null, attempt },
+          transitionFields: ["attempt"],
+          ...actor ? { actor } : {},
+          summary: {
+            what: newAttempt ? "new attempt" : "run",
+            detail: [str3(current.status), str3(current.conclusion)].filter(Boolean).join(" \xB7 ") || "unknown",
+            quote: describe({ name: str3(current.name), title: str3(current.display_title), event: str3(current.event), ref }),
+            name: str3(current.name),
+            title: str3(current.display_title),
+            event: str3(current.event),
+            ref,
+            sha: str3(current.head_sha).slice(0, 7),
+            attempt,
+            completed: current.status === "completed" ? 1 : 0,
+            failing: current.status === "completed" && RUN_FAILED.has(str3(current.conclusion)) ? 1 : 0,
+            url: `${runPath(input.locator)}${input.locator.attempt ? `/attempts/${input.locator.attempt}` : ""}`
+          }
+        };
+      }
+      /** A 404 on the run: deleted only when the repository stays readable on two consecutive reads. */
+      async missing(input, result, base, scope, notFound) {
+        const { locator, signal } = input;
+        const cache = result.cache;
+        if (input.items.get(RUN)?.projection["status"] === "deleted") {
+          result.terminal = "deleted";
+          for (const unit of [RUN, JOBS, APPROVALS, ANNOTATIONS]) result.units[unit] = { outcome: "unchanged" };
+          return result;
+        }
+        try {
+          result.calls += 1;
+          await this.api.get(locator.host, base, { scope, signal });
+        } catch (error40) {
+          delete cache["run.missing"];
+          result.error = errorOf2(error40);
+          result.units[RUN] = { outcome: "failed", error: result.error.message };
+          if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+          return result;
+        }
+        const count2 = Number(cache["run.missing"] ?? 0) + 1;
+        if (count2 < 2) {
+          cache["run.missing"] = String(count2);
+          result.error = errorOf2(notFound);
+          result.units[RUN] = { outcome: "failed", error: "Workflow run not found; checking again before ending the watch." };
+        } else {
+          delete cache["run.missing"];
+          delete cache["run.etag"];
+          result.terminal = "deleted";
+          const previous = input.items.get(RUN)?.projection;
+          result.units[RUN] = { outcome: "full", items: [{
+            key: RUN,
+            category: "state",
+            version: "deleted",
+            projection: { status: "deleted", conclusion: null, attempt: previous?.["attempt"] ?? null },
+            summary: { what: "run", detail: "deleted", url: runPath(locator) }
+          }] };
+          for (const unit of [JOBS, APPROVALS, ANNOTATIONS]) result.units[unit] = { outcome: "unchanged" };
+        }
+        if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        return result;
+      }
+      async jobs(input, base, scope, attempt, cache, force, result) {
+        const { locator, signal } = input;
+        const etag = !force && cache["jobs.attempt"] === String(attempt) ? cache["jobs.etag"] : void 0;
+        let url2 = `${base}/actions/runs/${locator.runId}/attempts/${attempt}/jobs?per_page=100`;
+        const jobs = [];
+        let total = 0;
+        let pages = 0;
+        let complete2 = true;
+        let firstEtag;
+        while (url2) {
+          if (pages >= MAX_JOB_PAGES) {
+            complete2 = false;
+            break;
+          }
+          result.calls += 1;
+          const response = await this.api.get(locator.host, url2, { ...pages === 0 ? { etag } : {}, scope, signal });
+          if (response.status === 304) return { outcome: "unchanged" };
+          const parsed = jobsPage.safeParse(response.body);
+          if (!parsed.success) {
+            complete2 = false;
+            break;
+          }
+          if (pages === 0) {
+            total = parsed.data.total_count;
+            firstEtag = response.etag;
+            delete cache["jobs.etag"];
+            cache["jobs.attempt"] = String(attempt);
+          }
+          jobs.push(...parsed.data.jobs);
+          pages++;
+          url2 = response.next;
+        }
+        if (jobs.length !== total) complete2 = false;
+        if (complete2 && pages === 1 && firstEtag) cache["jobs.etag"] = firstEtag;
+        const items2 = jobs.map((entry) => {
+          const conclusion = entry.conclusion ?? null;
+          const failing = FAILED.has(conclusion ?? "");
+          const failedStep = failing ? entry.steps?.find((s) => FAILED.has(s.conclusion ?? ""))?.name ?? null : null;
+          const link = str3(entry.html_url).startsWith(`https://${locator.host}/`) ? str3(entry.html_url) : `${runPath(locator)}/job/${entry.id}`;
+          return {
+            key: `job:${attempt}:${entry.id}`,
+            category: "jobs",
+            version: str3(entry.completed_at) || str3(entry.started_at) || void 0,
+            projection: { status: entry.status ?? null, conclusion, failedStep, annotation: null },
+            summary: {
+              what: `job ${str3(entry.name)}`,
+              name: str3(entry.name),
+              detail: conclusion ?? entry.status ?? "unknown",
+              ...failedStep ? { step: failedStep } : {},
+              failing: failing ? 1 : 0,
+              jobId: entry.id,
+              url: link
+            }
+          };
+        });
+        return { outcome: complete2 ? "full" : "partial", items: items2 };
+      }
+      async approvals(input, base, scope, status, cache, result) {
+        if (status !== "waiting") {
+          delete cache["approvals.denied"];
+          return { outcome: "full", items: [] };
+        }
+        const unreadable = (reason2) => ({
+          key: "approval:unreadable",
+          category: "state",
+          projection: { environment: null, canApprove: false },
+          summary: { what: "pending deployments", name: "", detail: reason2 }
+        });
+        if (cache["approvals.denied"]) return { outcome: "full", items: [unreadable(cache["approvals.denied"])] };
+        try {
+          result.calls += 1;
+          const response = await this.api.get(input.locator.host, `${base}/actions/runs/${input.locator.runId}/pending_deployments`, { scope, signal: input.signal });
+          const parsed = deployments.safeParse(response.body);
+          if (!parsed.success) return { outcome: "partial", items: [] };
+          return { outcome: "full", items: parsed.data.map((entry) => ({
+            key: `approval:${entry.environment.id}`,
+            category: "state",
+            projection: { environment: entry.environment.name ?? null, canApprove: entry.current_user_can_approve === true },
+            summary: { what: "pending deployment", name: str3(entry.environment.name), detail: entry.current_user_can_approve ? "you can approve" : "awaiting approval" }
+          })) };
+        } catch (error40) {
+          if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) {
+            cache["approvals.denied"] = "No access to pending deployments; environments unknown.";
+            return { outcome: "partial", items: [unreadable(cache["approvals.denied"])] };
+          }
+          if (error40 instanceof GitHubError && error40.kind === "rate-limit") result.error = errorOf2(error40);
+          return { outcome: "partial", items: [] };
+        }
+      }
+      async annotations(input, base, scope, attempt, cache, result) {
+        const failed = [...this.pendingFailures(input, attempt, result, cache)];
+        let gap = false;
+        for (const jobId of failed.slice(0, ANNOTATIONS_PER_READ)) {
+          try {
+            result.calls += 1;
+            const response = await this.api.get(input.locator.host, `${base}/check-runs/${jobId}/annotations?per_page=50`, { scope, signal: input.signal });
+            const parsed = annotations.safeParse(response.body);
+            if (!parsed.success) throw new GitHubError("server", "Invalid GitHub annotations response.");
+            const first = parsed.data.find((entry) => entry.annotation_level === "failure");
+            const value = first ? { message: str3(first.message).slice(0, 280), path: str3(first.path).slice(0, 200) } : null;
+            cache[`ann:${jobId}`] = JSON.stringify(value);
+          } catch (error40) {
+            cache[`ann:${jobId}`] = "null";
+            gap = true;
+            if (error40 instanceof GitHubError && error40.kind === "rate-limit") {
+              result.error = errorOf2(error40);
+              break;
+            }
+          }
+        }
+        if (failed.length > ANNOTATIONS_PER_READ) result.nextDueS = { ...result.nextDueS, [ANNOTATIONS]: 1 };
+        return gap ? { outcome: "partial", items: [] } : { outcome: "full", items: [] };
+      }
+      /** Failed jobs of the attempt whose annotation has not been read. */
+      *pendingFailures(input, attempt, result, cache) {
+        const jobs = result.units[JOBS];
+        const fromRead = jobs && (jobs.outcome === "full" || jobs.outcome === "partial") ? jobs.items : void 0;
+        const sources = fromRead ?? [...input.items.values()].map((item) => ({ key: item.key, projection: item.projection }));
+        for (const item of sources) {
+          if (!item.key.startsWith(`job:${attempt}:`) || !FAILED.has(str3(item.projection["conclusion"]))) continue;
+          const jobId = Number(item.key.split(":")[2]);
+          if (Number.isSafeInteger(jobId) && cache[`ann:${jobId}`] === void 0) yield jobId;
+        }
+      }
+      attachAnnotation(item, cache) {
+        const jobId = item.summary["jobId"];
+        const raw = cache[`ann:${jobId}`];
+        if (!raw) return;
+        let value = null;
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          value = null;
+        }
+        if (!value) return;
+        item.projection["annotation"] = value;
+        item.summary["quote"] = value.path ? `${value.path}: ${value.message}` : value.message;
+      }
+    };
+  }
+});
+
+// src/sources/github/plugin.ts
+import { execFile as execFile3 } from "node:child_process";
+import { createHash as createHash7 } from "node:crypto";
+import { readFileSync as readFileSync9 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join10 } from "node:path";
+function ghTokenFingerprint(host2, login3) {
+  const override = process.env["SSW_GITHUB_TOKEN"];
+  if (override) return Promise.resolve(createHash7("sha256").update(override).digest("hex").slice(0, 16));
+  return new Promise((resolve2) => {
+    execFile3(
+      "gh",
+      ["auth", "token", "--hostname", host2, "--user", login3],
+      { timeout: TOKEN_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      (error40, stdout) => {
+        const token = stdout.trim();
+        resolve2(!error40 && token ? createHash7("sha256").update(token).digest("hex").slice(0, 16) : void 0);
+      }
+    );
+  });
+}
+function ghCliAccounts() {
+  const dir = process.env["GH_CONFIG_DIR"] ?? join10(process.env["XDG_CONFIG_HOME"] ?? join10(homedir2(), ".config"), "gh");
+  let text3;
+  try {
+    text3 = readFileSync9(join10(dir, "hosts.yml"), "utf8");
+  } catch {
+    return [];
+  }
+  const accounts2 = [];
+  let host2;
+  let inUsers = false;
+  for (const line2 of text3.split("\n")) {
+    const top = /^([A-Za-z0-9.-]+):\s*$/.exec(line2);
+    if (top) {
+      host2 = top[1].toLowerCase();
+      inUsers = false;
+      continue;
+    }
+    if (/^ {4}users:\s*$/.test(line2)) {
+      inUsers = true;
+      continue;
+    }
+    const user2 = /^ {8}([A-Za-z0-9][A-Za-z0-9_-]{0,99}):\s*$/.exec(line2);
+    if (inUsers && host2 && user2) accounts2.push({ host: host2, login: user2[1] });
+    else if (/^ {4}\S/.test(line2)) inUsers = false;
+  }
+  return accounts2.slice(0, 50);
+}
+function defaultGitHubSources(api = new GitHubApi()) {
+  return [
+    new GitHubPullRequestSource(api),
+    new GitHubIssueSource(api),
+    new GitHubBranchSource(api),
+    new GitHubWorkflowRunSource(api),
+    new GitHubCommitSource(api)
+  ];
+}
+function manifestSource2(adapter) {
+  const urgency3 = {};
+  const removedUrgency = {};
+  for (const category2 of adapter.categories) {
+    urgency3[category2] = adapter.urgency(category2, { completed: 1 }, "transition");
+    removedUrgency[category2] = adapter.urgency(category2, {}, "removed");
+  }
+  return {
+    type: adapter.type,
+    hosts: [...adapter.hosts ?? ["https://github.com"]],
+    urlPatterns: [URL_PATTERNS[adapter.type] ?? "^https://github\\.com/[^/]+/[^/]+"],
+    units: adapter.units.map((unit) => ({ ...unit })),
+    categories: [...adapter.categories],
+    defaults: { cadenceS: SLEEPING_CADENCE_S[adapter.type] ?? adapter.defaults.cadenceS, minCadenceS: adapter.defaults.minCadenceS, until: [...adapter.defaults.until] },
+    activePolling: true,
+    ...adapter.batchOwnChanges !== void 0 ? { batchOwnChanges: adapter.batchOwnChanges } : {},
+    ...adapter.readDeadlineS !== void 0 ? { readDeadlineS: adapter.readDeadlineS } : {},
+    ...adapter.maxExpiryS !== void 0 ? { maxExpiryS: adapter.maxExpiryS } : {},
+    projectionVersion: adapter.projectionVersion ?? 1,
+    urgency: urgency3,
+    removedUrgency,
+    ...adapter.evidenceKind ? { evidence: { kind: adapter.evidenceKind.kind, kindVersion: adapter.evidenceKind.kindVersion } } : {}
+  };
+}
+function boundedSummary(summary2) {
+  const result = {};
+  for (const [key, value] of Object.entries(summary2).slice(0, 50)) {
+    if (key.length > 50) continue;
+    result[key] = typeof value === "string" ? value.slice(0, SUMMARY_TEXT) : value;
+  }
+  return result;
+}
+function githubBuiltIn(options = {}) {
+  return { plugin: new GitHubPlugin(options), label: "GitHub", signIn: "gh auth login --hostname <host>" };
+}
+var GITHUB, TOKEN_TTL_MS, TOKEN_TIMEOUT_MS, AUTHORIZE_POLL_MS, SUMMARY_TEXT, URL_PATTERNS, SLEEPING_CADENCE_S, GitHubPlugin;
+var init_plugin = __esm({
+  "src/sources/github/plugin.ts"() {
+    "use strict";
+    init_diff();
+    init_evidenceKinds();
+    init_source();
+    init_version();
+    init_paths();
+    init_host();
+    init_inProcess();
+    init_protocol();
+    init_api();
+    init_branch();
+    init_commit();
+    init_issue();
+    init_pullRequest();
+    init_workflowRun();
+    GITHUB = "github";
+    TOKEN_TTL_MS = 6e4;
+    TOKEN_TIMEOUT_MS = 5e3;
+    AUTHORIZE_POLL_MS = 2e3;
+    SUMMARY_TEXT = 2e3;
+    URL_PATTERNS = {
+      "github.pull_request": "^https://github\\.com/[^/]+/[^/]+/pull/\\d+",
+      "github.issue": "^https://github\\.com/[^/]+/[^/]+/issues/\\d+",
+      "github.branch": "^https://github\\.com/[^/]+/[^/]+/tree/.+",
+      "github.workflow_run": "^https://github\\.com/[^/]+/[^/]+/actions/runs/\\d+",
+      "github.commit": "^https://github\\.com/[^/]+/[^/]+/commit/[0-9A-Fa-f]{7,40}"
+    };
+    SLEEPING_CADENCE_S = { "github.issue": 300, "github.pull_request": 300, "github.workflow_run": 60 };
+    GitHubPlugin = class {
+      manifest;
+      sources = /* @__PURE__ */ new Map();
+      daemonCapabilities = {};
+      /** Hosts and logins the daemon read with, so accounts.describe can name them. */
+      seen = /* @__PURE__ */ new Map();
+      tokens = /* @__PURE__ */ new Map();
+      /** The token GitHub rejected per host and login; a different one is a new sign-in. */
+      rejected = /* @__PURE__ */ new Map();
+      accountsFile;
+      tokenOf;
+      cliAccounts;
+      constructor(options = {}) {
+        for (const adapter of options.sources ?? defaultGitHubSources()) this.sources.set(adapter.type, adapter);
+        this.accountsFile = options.accountsFile;
+        this.tokenOf = options.token ?? ghTokenFingerprint;
+        this.cliAccounts = options.cliAccounts ?? ghCliAccounts;
+        const manifest2 = {
+          protocol: 1,
+          name: GITHUB,
+          version: /^\d+\.\d+\.\d+/.test(RELEASE) ? RELEASE.replace(/^v/, "") : "0.0.0-dev",
+          command: ["node", "built-in"],
+          concurrency: 8,
+          sources: [...this.sources.values()].map(manifestSource2)
+        };
+        const parsed = check2(manifest, manifest2, "github manifest");
+        if (!parsed.ok) throw new Error(`Invalid built-in GitHub manifest: ${parsed.error}`);
+        this.manifest = parsed.value;
+      }
+      source(type) {
+        const adapter = typeof type === "string" ? this.sources.get(type) : void 0;
+        if (!adapter) throw new PluginError(PLUGIN_ERR.params, `Unknown source type ${String(type)}`);
+        return adapter;
+      }
+      initialize(params) {
+        this.daemonCapabilities = params["capabilities"] ?? {};
+        return {
+          name: this.manifest.name,
+          version: this.manifest.version,
+          sources: this.manifest.sources.map((source) => source.type),
+          capabilities: { accountsDescribe: true, authorize: true, hints: true, itemContext: true }
+        };
+      }
+      notify(method2) {
+        if (method2 === "accounts.reload") {
+          this.tokens.clear();
+          this.rejected.clear();
+        }
+      }
+      async handle(method2, params, context) {
+        try {
+          switch (method2) {
+            case "canonicalize": {
+              const adapter = this.source(params["type"]);
+              let canonical;
+              try {
+                canonical = await adapter.canonicalize(params["url"], context.signal);
+              } catch (error40) {
+                throw new PluginError(PLUGIN_ERR.params, error40 instanceof Error ? error40.message : String(error40));
+              }
+              return { key: canonical.key, locator: canonical.locator, url: canonical.url };
+            }
+            case "resolveAccount": {
+              const adapter = this.source(params["type"]);
+              const resolved = await adapter.resolveAccount(params["locator"], context.signal);
+              const ref = typeof resolved === "string" ? { account: resolved, budgetKey: `${adapter.type}:${resolved}` } : resolved;
+              this.remember(params["locator"], ref.account);
+              return { account: ref.account, budgetKey: ref.budgetKey };
+            }
+            case "read":
+              return await this.read(params, context);
+            case "hints": {
+              const adapter = this.source(params["type"]);
+              if (!adapter.hints) return { due: [], nextAt: Number(params["now"]) + 36e5 };
+              const groups = params["groups"];
+              const result = await adapter.hints(groups, context.signal, Number(params["now"]));
+              return { due: result.due.slice(0, 5e3), nextAt: Math.max(0, Math.round(result.nextAt)) };
+            }
+            case "accounts.describe":
+              return { accounts: await this.describe() };
+            case "authorize":
+              return await this.authorize(String(params["account"]), String(params["requestId"]), Number(params["deadline"]), context);
+            case "shutdown":
+              return {};
+            default:
+              throw new PluginError(PLUGIN_ERR.method, `Unknown method ${method2}`);
+          }
+        } catch (error40) {
+          if (error40 instanceof GitHubError) {
+            if (error40.kind === "auth") throw new PluginError(PLUGIN_ERR.signIn, error40.message);
+            if (error40.kind === "not-found") throw new PluginError(PLUGIN_ERR.notFound, error40.message);
+            if (error40.kind === "rate-limit") throw new PluginError(PLUGIN_ERR.rateLimited, error40.message, error40.retryAfterS ? { retryAfterS: error40.retryAfterS } : void 0);
+          }
+          throw error40;
+        }
+      }
+      hostOf(locator) {
+        return typeof locator?.host === "string" ? locator.host.toLowerCase() : "github.com";
+      }
+      remember(locator, account) {
+        const host2 = this.hostOf(locator);
+        const key = githubBudgetKey(host2, account);
+        if (!this.seen.has(key) && this.seen.size < 1e3) this.seen.set(key, { host: host2, account });
+      }
+      async read(params, context) {
+        const adapter = this.source(params["type"]);
+        const account = String(params["account"]);
+        this.remember(params["locator"], account);
+        const contextItems = params["itemContext"] ?? [];
+        const known = /* @__PURE__ */ new Map();
+        for (const item of contextItems) {
+          known.set(item.key, { key: item.key, unit: item.unit, revision: 0, fingerprint: fingerprint(item.projection), projection: item.projection, summary: item.summary, missingCount: 0 });
+        }
+        for (const item of params["items"] ?? []) {
+          const stored = known.get(item.key);
+          known.set(item.key, {
+            key: item.key,
+            unit: item.unit,
+            revision: 0,
+            fingerprint: item.fingerprint,
+            version: item.version,
+            projection: stored?.projection ?? {},
+            summary: stored?.summary ?? {},
+            missingCount: 0
+          });
+        }
+        const checkpoints = new Map(Object.entries(params["checkpoints"] ?? {}).map(([unit, checkpoint2]) => [unit, { unit, ...checkpoint2, nextDueAt: Number.POSITIVE_INFINITY }]));
+        const now = Number(params["now"]);
+        const input = {
+          key: String(params["key"]),
+          locator: params["locator"],
+          account,
+          dueUnits: params["dueUnits"],
+          categories: params["categories"],
+          items: known,
+          checkpoints,
+          cache: { ...params["cache"] },
+          final: params["final"] === true,
+          cadenceS: Number(params["cadenceS"]),
+          now,
+          structured: params["structured"] === true,
+          snapshotRequired: params["snapshotRequired"] === true,
+          startedAt: Number(params["startedAt"] ?? now),
+          signal: context.signal,
+          deadline: Number(params["deadline"]),
+          ...params["callAllowance"] !== void 0 ? { callAllowance: Number(params["callAllowance"]) } : {}
+        };
+        const result = await adapter.read(input);
+        if (context.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
+        if (!result.error) this.rejected.delete(`${this.hostOf(params["locator"])}/${account}`);
+        if (result.error?.kind === "auth") {
+          const host2 = this.hostOf(params["locator"]);
+          this.tokens.delete(`${host2}/${account}`);
+          this.rejected.set(`${host2}/${account}`, await this.token(host2, account));
+        }
+        return this.toProtocol(adapter, input, known, result, account);
+      }
+      /** A read result as the plugin protocol carries it. */
+      toProtocol(adapter, input, known, result, account) {
+        const itemUrgency = this.daemonCapabilities["itemUrgency"] === true;
+        const units = {};
+        const after = new Map([...known].map(([key, item]) => [key, { projection: item.projection, summary: item.summary }]));
+        const categoryOf = new Map([...known].map(([key, item]) => [key, String(item.summary["category"] ?? "")]));
+        for (const [unit, outcome] of Object.entries(result.units)) {
+          if (!("items" in outcome)) {
+            units[unit] = outcome;
+            continue;
+          }
+          if (outcome.outcome === "full") {
+            for (const [key, item] of known) if (item.unit === unit) after.delete(key);
+          }
+          let items2 = outcome.items.filter((item) => Buffer.byteLength(JSON.stringify(item.projection)) <= LIMITS.maxProjectionBytes);
+          let partial2 = items2.length < outcome.items.length;
+          if (items2.length > LIMITS.maxItems) {
+            items2 = items2.slice(0, LIMITS.maxItems);
+            partial2 = true;
+          }
+          const converted = items2.map((item) => this.item(adapter, item, known.get(item.key), account, itemUrgency));
+          for (const item of items2) {
+            after.set(item.key, { projection: item.projection, summary: item.summary });
+            categoryOf.set(item.key, item.category);
+          }
+          if (!partial2 && outcome.outcome === "partial" && result.terminal && !result.error) {
+            units[unit] = { outcome: "delta", items: converted, cursor: input.checkpoints.get(unit)?.cursor ?? "final" };
+            continue;
+          }
+          units[unit] = partial2 ? { outcome: "partial", items: converted } : { ...outcome, items: converted };
+        }
+        for (const unit of adapter.units) {
+          if (units[unit.name] === void 0 && input.dueUnits.includes(unit.name) && !input.categories.includes(unit.category) && !result.error) {
+            units[unit.name] = { outcome: "unchanged" };
+          }
+        }
+        const status = adapter.status ? safeStatus(adapter.status(after)) : safeStatus(result.status);
+        let evidence2 = result.evidence;
+        if (evidence2 && !isKindSnapshot(evidence2)) evidence2 = changeFromPullRequest(evidence2);
+        if (!evidence2 && input.structured && adapter.evidenceKind && adapter.type === "github.pull_request") {
+          evidence2 = unavailableSnapshot(adapter.evidenceKind.kind, adapter.evidenceKind.kindVersion, input.now, "read-failed");
+        }
+        return {
+          units,
+          cache: Object.fromEntries(Object.entries(result.cache).filter(([key, value]) => key.length <= 200 && value.length <= 4e3)),
+          ...result.nextDueS ? { nextDueS: Object.fromEntries(Object.entries(result.nextDueS).map(([unit, s]) => [unit, Math.max(0, Math.min(86400, Math.round(s)))])) } : {},
+          ...status ? { status } : {},
+          ...evidence2 ? { evidence: evidence2 } : {},
+          ...result.terminal ? { terminal: result.terminal } : {},
+          ...result.terminalEvent ? { terminalEvent: { category: result.terminalEvent.category, summary: boundedSummary(result.terminalEvent.summary) } } : {},
+          ...result.terminal ? this.finishedReport(adapter, after, categoryOf, status) : {},
+          ...result.calls !== void 0 ? { calls: Math.min(1e4, result.calls) } : {},
+          ...result.rateLimit ? { rateLimit: result.rateLimit } : {},
+          ...result.error ? { error: {
+            kind: result.error.kind,
+            message: result.error.message.slice(0, 500),
+            ...result.error.retryAfterS ? { retryAfterS: Math.max(1, Math.min(86400, Math.round(result.error.retryAfterS))) } : {}
+          } } : {}
+        };
+      }
+      /**
+       * What a watch added after the source finished is told: the items GitHub reports for a finished
+       * run or commit (the run and its failing jobs, the combined checks), at their urgency, so a
+       * failure stays urgent and names what failed.
+       */
+      finishedReport(adapter, items2, categoryOf, status) {
+        const keys = adapter.baselineItems?.(items2) ?? [];
+        const selected = keys.map((key) => ({ key, item: items2.get(key), category: categoryOf.get(key) ?? "" })).filter((entry) => !!entry.item && adapter.categories.includes(entry.category));
+        const [primary, ...others] = selected;
+        if (!primary) return {};
+        const rank = { passive: 0, low: 1, batched: 2, immediate: 3 };
+        const urgency3 = selected.map((entry) => adapter.urgency(entry.category, entry.item.summary, "existing")).reduce((best, next) => rank[next] > rank[best] ? next : best, "passive");
+        const names = others.map((entry) => String(entry.item.summary["what"] ?? entry.key)).filter(Boolean);
+        const failing = names.length ? `failing: ${names.slice(0, 10).join(", ")}${names.length > 10 ? `, ${names.length - 10} more` : ""}` : /failing: /.test(status?.summary ?? "") ? status.summary.slice(status.summary.indexOf("failing: ")) : void 0;
+        const summary2 = boundedSummary({ ...primary.item.summary, ...failing ? { quote: failing } : {} });
+        delete summary2["category"];
+        return { finishedReport: { category: primary.category, summary: summary2, urgency: urgency3 === "passive" ? "batched" : urgency3 } };
+      }
+      /** One observed item with the urgency and own-change rules GitHub applies to it. */
+      item(adapter, item, prior, account, itemUrgency) {
+        const summary2 = boundedSummary(item.summary);
+        const kind = classify(prior && Object.keys(prior.projection).length ? { projection: prior.projection, removed: false } : void 0, item);
+        const keep = item.keepOwnUrgency || adapter.keepsOwnUrgency?.({ category: item.category, kind, summary: summary2 });
+        const { actor, version: version2, ...rest } = item;
+        return {
+          ...rest,
+          // The protocol has no empty actors or versions: an empty value means none.
+          ...actor ? { actor: actor.slice(0, 200) } : {},
+          ...version2 ? { version: version2.slice(0, 200) } : {},
+          summary: summary2,
+          ...keep ? { keepOwnUrgency: true } : {},
+          ...itemUrgency ? { urgency: adapter.urgency(item.category, summary2, kind) } : {}
+        };
+      }
+      /** github-accounts.json: scopes (`host`, `host/owner`, `host/owner/repo`) mapped to logins. */
+      mapped() {
+        const result = /* @__PURE__ */ new Map();
+        let map2 = {};
+        try {
+          const file2 = this.accountsFile ?? join10(resolvePaths().stateDir, "github-accounts.json");
+          map2 = JSON.parse(readFileSync9(file2, "utf8")).accounts ?? {};
+        } catch {
+          return result;
+        }
+        for (const [scope, login3] of Object.entries(map2)) {
+          if (typeof login3 !== "string") continue;
+          const host2 = scope.split("/")[0].toLowerCase();
+          const key = githubBudgetKey(host2, login3);
+          const entry = result.get(key) ?? { host: host2, account: login3, covers: [] };
+          entry.covers.push(scope);
+          result.set(key, entry);
+        }
+        return result;
+      }
+      token(host2, login3, now = Date.now()) {
+        const key = `${host2}/${login3}`;
+        let cached2 = this.tokens.get(key);
+        if (!cached2 || now - cached2.at >= TOKEN_TTL_MS) {
+          cached2 = { at: now, fingerprint: this.tokenOf(host2, login3).catch(() => "unknown") };
+          this.tokens.set(key, cached2);
+        }
+        return cached2.fingerprint;
+      }
+      /** Every account the plugin knows (mapped, signed in with the CLI, or read with), with a local token check each. */
+      known() {
+        const accounts2 = new Map(this.mapped());
+        for (const cli of this.cliAccounts()) {
+          const key = githubBudgetKey(cli.host, cli.login);
+          if (!accounts2.has(key)) accounts2.set(key, { host: cli.host, account: cli.login, covers: [] });
+        }
+        for (const [key, seen] of this.seen) if (!accounts2.has(key)) accounts2.set(key, { ...seen, covers: [] });
+        return accounts2;
+      }
+      async describe() {
+        const accounts2 = this.known();
+        return Promise.all([...accounts2.entries()].slice(0, 100).map(async ([budgetKey, entry]) => {
+          const token = await this.token(entry.host, entry.account);
+          const key = `${entry.host}/${entry.account}`;
+          const rejected = this.rejected.has(key) && this.rejected.get(key) === token;
+          const command = ["gh", "auth", "login", "--hostname", entry.host];
+          const signIn = `run "gh auth login --hostname ${entry.host}" as ${entry.account}`;
+          return {
+            account: entry.account,
+            label: `${entry.host}/${entry.account}`,
+            server: entry.host,
+            budgetKey,
+            ...entry.covers.length ? { covers: [...entry.covers].sort().slice(0, 100) } : {},
+            state: token && !rejected ? "ready" : "signin_required",
+            message: !token ? `No GitHub CLI token for ${entry.account} on ${entry.host}; ${signIn}.` : rejected ? `GitHub rejected the GitHub CLI token for ${entry.account} on ${entry.host}; ${signIn}.` : "GitHub CLI token present",
+            signIn: { authorize: true, command, help: `Sign in with the GitHub CLI as ${entry.account}; the watcher never handles tokens.` }
+          };
+        }));
+      }
+      /**
+       * Sign-in is the GitHub CLI's: show the command, then wait until the CLI has a token for the
+       * account on one of its hosts.
+       */
+      async authorize(account, requestId, deadline, context) {
+        const hosts = [...new Set([...this.known().values()].filter((entry) => entry.account === account).map((entry) => entry.host))];
+        if (!hosts.length) throw new PluginError(PLUGIN_ERR.params, `Unknown GitHub account ${account}; map it in github-accounts.json or sign in with gh auth login`);
+        for (const host2 of hosts) {
+          context.notify("authorize.progress", { requestId, step: {
+            kind: "command",
+            argv: ["gh", "auth", "login", "--hostname", host2],
+            message: `Sign in as ${account} on ${host2}; the watcher never handles tokens.`
+          } });
+        }
+        context.notify("authorize.progress", { requestId, step: { kind: "waiting", message: "Waiting for the GitHub CLI sign-in" } });
+        for (; ; ) {
+          this.tokens.clear();
+          const tokens = await Promise.all(hosts.map((host2) => this.token(host2, account)));
+          if (tokens.some((token, index) => token && token !== this.rejected.get(`${hosts[index]}/${account}`))) {
+            for (const host2 of hosts) this.rejected.delete(`${host2}/${account}`);
+            context.notify("authorize.progress", { requestId, step: { kind: "done" } });
+            return { account, state: "ready" };
+          }
+          if (context.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
+          if (Date.now() + AUTHORIZE_POLL_MS >= deadline) return { account, state: "failed", message: "No GitHub CLI sign-in before the deadline" };
+          await new Promise((resolve2) => setTimeout(resolve2, AUTHORIZE_POLL_MS).unref?.());
         }
       }
     };
@@ -20225,26 +20977,24 @@ var init_commit = __esm({
 // src/cli/sources.ts
 var sources_exports = {};
 __export(sources_exports, {
+  builtInClaims: () => builtInClaims,
+  defaultBuiltIns: () => defaultBuiltIns,
   defaultSources: () => defaultSources
 });
 function defaultSources() {
-  const registry3 = new SourceRegistry();
-  registry3.register(new GitHubPullRequestSource());
-  registry3.register(new GitHubIssueSource());
-  registry3.register(new GitHubBranchSource());
-  registry3.register(new GitHubWorkflowRunSource());
-  registry3.register(new GitHubCommitSource());
-  return registry3;
+  return new SourceRegistry();
+}
+function defaultBuiltIns() {
+  return [githubBuiltIn()];
+}
+function builtInClaims() {
+  return defaultBuiltIns().flatMap((builtIn) => builtIn.plugin.manifest.sources.map((source) => ({ type: source.type, hosts: source.hosts })));
 }
 var init_sources = __esm({
   "src/cli/sources.ts"() {
     "use strict";
     init_registry();
-    init_pullRequest();
-    init_issue();
-    init_branch();
-    init_workflowRun();
-    init_commit();
+    init_plugin();
   }
 });
 
@@ -20680,7 +21430,9 @@ function refuse(message, code = ERR.refused) {
   return new RemoteError(code, message);
 }
 function structuredGap(type, kind, support) {
-  if (support.version === 1) return type === "github.pull_request" ? void 0 : "Structured packets version 1 support GitHub pull request snapshots only.";
+  if (support.version === 1) {
+    return kind?.kind === "change" && kind.kindVersion === 1 ? void 0 : "Structured packets version 1 support pull request snapshots only.";
+  }
   if (!kind) return `Source type ${type} produces no structured evidence.`;
   return (support.accepts[kind.kind] ?? []).includes(kind.kindVersion) ? void 0 : `The structured receiver does not accept ${kind.kind} evidence version ${kind.kindVersion}.`;
 }
@@ -20737,15 +21489,10 @@ var init_app = __esm({
       lastRefresh = /* @__PURE__ */ new Map();
       lastAuthRetry = /* @__PURE__ */ new Map();
       defaultCadence(type, fallback) {
-        const configured = this.settings.pollSeconds[type];
-        if (configured !== void 0) return configured;
-        if (type === "github.issue") return this.settings.githubIssuePollSeconds;
-        if (type === "github.pull_request") return this.settings.githubPullRequestPollSeconds;
-        if (type === "github.workflow_run") return this.settings.githubWorkflowRunPollSeconds;
-        return fallback;
+        return this.settings.pollSeconds[type] ?? fallback;
       }
       usesActivePolling(type) {
-        return this.sources.has(type) && (type.startsWith("github.") || this.sources.get(type).activePolling === true);
+        return this.sources.has(type) && this.sources.get(type).activePolling === true;
       }
       onChange(listener) {
         this.listeners.push(listener);
@@ -21300,16 +22047,19 @@ var init_app = __esm({
         this.store.run("UPDATE collection_groups SET next_run_at = MIN(next_run_at, ?) WHERE id = ? AND failures = 0", now, groupId);
         this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, groupId);
       }
-      retryGitHubAuth(groupId, now) {
+      /** A user retries a source that failed authentication: its account's sign-in gap is cleared once. */
+      retryAccount = () => {
+      };
+      retryAuth(groupId, now) {
         if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
-        const scheduled = this.store.run(
-          `UPDATE collection_groups SET next_run_at = ?
-       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%'
+        const group = this.store.get(
+          `SELECT source_type, account FROM collection_groups WHERE id = ? AND state <> 'completed'
          AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`,
-          now,
           groupId
         );
-        if (scheduled) {
+        const scheduled = group ? this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ?", now, groupId) : 0;
+        if (scheduled && group) {
+          this.retryAccount(group.source_type, group.account);
           this.lastAuthRetry.set(groupId, now);
           this.store.run("UPDATE checkpoints SET next_due_at = ? WHERE group_id = ?", now, groupId);
         }
@@ -21331,7 +22081,7 @@ var init_app = __esm({
             subscription.id
           );
           this.scheduleWake(group.id, now);
-          this.retryGitHubAuth(group.id, now);
+          this.retryAuth(group.id, now);
           this.audit(actor, "watch.wake", subscription.id, {});
           return this.view(this.store.get("SELECT * FROM subscriptions WHERE id = ?", subscription.id));
         });
@@ -21608,15 +22358,7 @@ var init_app = __esm({
         } catch {
           icon = [];
         }
-        let status = stored;
-        if (stored && group.source_type === "github.issue") {
-          const adapter = this.sources.get(group.source_type);
-          if (adapter.status) {
-            const items2 = new Map(this.store.all("SELECT * FROM items WHERE group_id = ? AND item_key = 'issue' AND removed = 0", group.id).map((item) => [item.item_key, { projection: json3(item.projection_json, {}), summary: json3(item.summary_json, {}) }]));
-            const refreshed = safeStatus(adapter.status(items2));
-            if (refreshed?.state === stored.state) status = refreshed;
-          }
-        }
+        const status = stored;
         const signIn = this.accountGap(group.source_type, group.account);
         const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : void 0;
         let coverage = coverageText(checkpoints);
@@ -21786,7 +22528,7 @@ var init_app = __esm({
       // ---- own writes -----------------------------------------------------
       /**
        * Read every active watch of a session now, as the panel's refresh button asks. Sources backing
-       * off after a rate limit keep their retry time. Only a user can retry GitHub authentication
+       * off after a rate limit keep their retry time. Only a user can retry authentication
        * failures; a refresh within ten seconds of the previous one does nothing.
        */
       refresh(actor, session) {
@@ -21807,10 +22549,10 @@ var init_app = __esm({
           const groups = this.store.all(
             `SELECT DISTINCT g.id FROM collection_groups g JOIN subscriptions s ON s.group_id = g.id
          WHERE s.binding_id = ? AND s.state = 'active' AND g.state <> 'completed'
-           AND g.source_type LIKE 'github.%' AND g.last_error LIKE 'auth:%'`,
+           AND g.last_error LIKE 'auth:%'`,
             binding.id
           );
-          for (const group of groups) refreshed += this.retryGitHubAuth(group.id, now);
+          for (const group of groups) refreshed += this.retryAuth(group.id, now);
         }
         this.store.run(
           `UPDATE checkpoints SET next_due_at = ?
@@ -21944,7 +22686,8 @@ function evidenceView(source, result) {
   if (Buffer.byteLength(JSON.stringify(view)) <= MAX_FRAME_BYTES - 1024) return view;
   return { source, snapshot: null, error: { kind: "server", message: "Typed evidence exceeds the IPC size limit" } };
 }
-function finishedEvent(adapter, changes, terminal, group) {
+function finishedEvent(adapter, changes, terminal, group, report) {
+  if (report && changes.includes(report.category)) return report;
   const category2 = changes.includes("state") ? "state" : adapter.units.map((unit) => unit.category).find((candidate) => changes.includes(candidate));
   if (!category2) return void 0;
   const label = group.status_json ? safeStatus(json3(group.status_json, void 0))?.label : void 0;
@@ -21975,15 +22718,7 @@ function itemPayload(observation, projection) {
     ...truncated ? { projectionTruncated: true } : {}
   };
 }
-function githubHostOf(locatorJson) {
-  try {
-    const host2 = JSON.parse(locatorJson).host;
-    return typeof host2 === "string" && host2 ? host2.toLowerCase() : "github.com";
-  } catch {
-    return "github.com";
-  }
-}
-var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, STATUS_CONFIRM_MS, Collector;
+var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, BUDGET_PROVIDER, STATUS_CONFIRM_MS, Collector;
 var init_collector = __esm({
   "src/daemon/collector.ts"() {
     "use strict";
@@ -22006,6 +22741,7 @@ var init_collector = __esm({
     MAX_AUTH_DEFERRALS = 1024;
     AUTH_RETRY_MS = 24 * 36e5;
     DEFAULT_RATE_RETRY_S = 60;
+    BUDGET_PROVIDER = "budget-key";
     STATUS_CONFIRM_MS = 2e4;
     Collector = class _Collector {
       constructor(app, store, clock, log) {
@@ -22021,6 +22757,7 @@ var init_collector = __esm({
       evidenceRouteEpoch = 0;
       owner = ulid3();
       budgets = new CallBudgets();
+      budgetKeysChecked = /* @__PURE__ */ new Set();
       onEvidence = () => {
       };
       /** Resolve and read without a group, checkpoints, watch state or delivery. */
@@ -22222,8 +22959,8 @@ var init_collector = __esm({
       budgetFactor(group) {
         const budget = this.store.get(
           "SELECT remaining, rate_limit, reset_at FROM budgets WHERE provider = ? AND account = ?",
-          group.source_type.split(".")[0] ?? group.source_type,
-          _Collector.budgetAccount(group)
+          BUDGET_PROVIDER,
+          _Collector.budgetKey(group)
         );
         if (!budget || budget.remaining === null || !budget.rate_limit || budget.reset_at !== null && budget.reset_at < this.clock.now()) return 1;
         const share = budget.remaining / budget.rate_limit;
@@ -22232,18 +22969,43 @@ var init_collector = __esm({
         if (share < 0.2) return 2;
         return 1;
       }
-      /**
-       * Account of a group's rate-limit snapshot in the budgets table. GitHub limits apply per server
-       * and login, so GitHub rows use `<host>/<login>`; rows from before that are ignored.
-       */
-      static budgetAccount(group) {
-        if (!group.source_type.startsWith("github.")) return group.account;
-        return `${githubHostOf(group.locator_json)}/${group.account}`;
-      }
       /** Budget key of a group; rows from before budget keys use the type and account. */
       static budgetKey(group) {
-        if (group.source_type.startsWith("github.")) return `github:${_Collector.budgetAccount(group)}`;
         return group.budget_key ?? `${group.source_type}:${group.account}`;
+      }
+      /**
+       * Collectors enrolled by an older daemon can carry a default budget key (`<type>:<account>`)
+       * where their source now returns its own, such as one per server and account. Ask the source
+       * once per daemon run and keep its key when the account is unchanged.
+       */
+      /** Refresh the default budget keys of every live plugin collector, as after an upgrade; one at a time. */
+      async refreshBudgetKeys() {
+        let refreshed = 0;
+        const groups = this.store.all(
+          `SELECT * FROM collection_groups g WHERE state <> 'completed'
+         AND (budget_key IS NULL OR budget_key = source_type || ':' || account)
+         AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended'))`
+        );
+        for (const group of groups) {
+          if (!this.app.sources.has(group.source_type) || this.app.sourceDisabled(group.source_type)) continue;
+          const after = await this.refreshBudgetKey(group, this.app.sources.get(group.source_type));
+          if (after.budget_key !== group.budget_key) refreshed++;
+        }
+        return refreshed;
+      }
+      async refreshBudgetKey(group, adapter) {
+        if (!adapter.plugin || this.budgetKeysChecked.has(group.id)) return group;
+        if (group.budget_key !== null && group.budget_key !== `${group.source_type}:${group.account}`) return group;
+        this.budgetKeysChecked.add(group.id);
+        try {
+          const controller = new AbortController();
+          const ref = accountRef(adapter, await withDeadline(adapter.resolveAccount(json3(group.locator_json, {}), controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
+          if (ref.account !== group.account || ref.budgetKey === group.budget_key) return group;
+          this.store.run("UPDATE collection_groups SET budget_key = ? WHERE id = ?", ref.budgetKey, group.id);
+          return { ...group, budget_key: ref.budgetKey };
+        } catch {
+          return group;
+        }
       }
       /** Postpone a group without reading it; its checkpoints and coverage stay as they are. */
       postpone(group, until, error40) {
@@ -22263,6 +23025,7 @@ var init_collector = __esm({
           return;
         }
         const adapter = this.app.sources.get(group.source_type);
+        group = await this.refreshBudgetKey(group, adapter);
         const subscriptions = this.store.all("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
         const captured = subscriptions.map((s) => ({ id: s.id, generation: s.generation, activeUntil: s.active_until }));
         const categories = [...new Set(subscriptions.flatMap((s) => json3(s.changes_json, [])))];
@@ -22583,7 +23346,7 @@ var init_collector = __esm({
               affected.add(row.binding_id);
             }
             if (row.delivery === "structured") {
-              const evidence2 = result.evidence ?? (group.source_type === "github.pull_request" ? unavailablePullRequestEvidence(now) : void 0);
+              const evidence2 = result.evidence;
               if (evidence2 && this.recordEvidence(current, row, evidence2, now)) {
                 affected.add(row.binding_id);
                 this.store.run(
@@ -22652,8 +23415,8 @@ var init_collector = __esm({
             this.store.run(
               `INSERT INTO budgets (provider, account, remaining, rate_limit, reset_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (provider, account) DO UPDATE SET remaining = excluded.remaining, rate_limit = excluded.rate_limit, reset_at = excluded.reset_at`,
-              group.source_type.split(".")[0] ?? group.source_type,
-              _Collector.budgetAccount(group),
+              BUDGET_PROVIDER,
+              _Collector.budgetKey(group),
               result.rateLimit.remaining,
               result.rateLimit.limit,
               result.rateLimit.resetAt
@@ -22784,12 +23547,12 @@ var init_collector = __esm({
             "SELECT 1 FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'",
             current.id,
             `finished:${subscription.id}`
-          ) ? finishedEvent(adapter, changes, terminal, current) : void 0;
+          ) ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : void 0;
           const event = terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
           if (event) {
             const { category: category2, summary: summary2 } = event;
             const policy = json3(subscription.policy_json, {});
-            const urgency3 = policy.urgency?.[category2] ?? adapter.urgency(category2, summary2, "transition");
+            const urgency3 = policy.urgency?.[category2] ?? event.urgency ?? adapter.urgency(category2, summary2, "transition");
             const observation = ulid3(now);
             this.store.run(
               `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
@@ -22841,6 +23604,278 @@ var init_collector = __esm({
   }
 });
 
+// src/daemon/sources.ts
+function connectionKey(source, type, account, budgetKey) {
+  if (budgetKey && budgetKey !== `${type}:${account}` && budgetKey.startsWith(`${source}:`)) {
+    const key = budgetKey.slice(source.length + 1);
+    if (key !== account && key.endsWith(`/${account}`)) return key;
+  }
+  return account;
+}
+function deniedEverywhere(denied, polled) {
+  return denied >= 2 && denied === polled;
+}
+var BUDGET_PROVIDER2, Sources;
+var init_sources2 = __esm({
+  "src/daemon/sources.ts"() {
+    "use strict";
+    init_install();
+    BUDGET_PROVIDER2 = "budget-key";
+    Sources = class {
+      constructor(app, store, registry3, plugins, budgets, paths, clock) {
+        this.app = app;
+        this.store = store;
+        this.registry = registry3;
+        this.plugins = plugins;
+        this.budgets = budgets;
+        this.paths = paths;
+        this.clock = clock;
+      }
+      /** Signals sign-in problems; every connections listing updates it. */
+      alerts;
+      lastProbeAt = -Infinity;
+      /** The latest `accounts.describe` answer per source, kept so listings without probing stay stable. */
+      /** Connections denied because every polled watch was refused, as of the latest listing. */
+      readDenials = /* @__PURE__ */ new Set();
+      lastDescribed = /* @__PURE__ */ new Map();
+      /** The command that fixes a connection's sign-in problem, if known. */
+      fixOf(connection) {
+        if (connection.auth.state === "denied" && this.readDenials.has(connection.id)) return connection.auth.message;
+        if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
+        return this.plugins.status().find((plugin) => plugin.id === connection.source)?.signIn ?? null;
+      }
+      /**
+       * Re-evaluate connection states for the sign-in signal: cheap store reads, plus plugins'
+       * `accounts.describe` (local credential checks) at most every `probeEveryMs`.
+       */
+      async check(probeEveryMs = 5 * 6e4) {
+        const now = this.clock.now();
+        const probe = now - this.lastProbeAt >= probeEveryMs;
+        if (probe) this.lastProbeAt = now;
+        await this.connections(probe);
+      }
+      /** Why new watches and reads of a source type are refused, or undefined. */
+      typeDisabled(type) {
+        if (!this.registry.has(type) || !this.registry.get(type).plugin) return void 0;
+        const plugin = this.plugins.typeDisabled(type);
+        if (!plugin) return void 0;
+        const label = this.plugins.status().find((status) => status.id === plugin.plugin)?.builtIn?.label ?? plugin.plugin;
+        return `The ${label} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${plugin.plugin}".`;
+      }
+      async list() {
+        const connections = await this.connections(false);
+        const count2 = (source) => connections.filter((connection) => connection.source === source).length;
+        const view = (plugin) => ({
+          id: plugin.id,
+          kind: plugin.builtIn ? "builtin" : "plugin",
+          label: plugin.builtIn?.label ?? plugin.name,
+          version: plugin.builtIn ? null : plugin.version,
+          state: plugin.builtIn ? plugin.enabled ? "running" : "disabled" : plugin.state,
+          enabled: plugin.enabled,
+          types: plugin.types,
+          ...plugin.disabledReason ? { disabledReason: plugin.disabledReason } : {},
+          ...plugin.error ? { error: plugin.error } : {},
+          ...plugin.signIn ? { signIn: plugin.signIn } : {},
+          connections: count2(plugin.id)
+        });
+        const all = this.plugins.status();
+        return [...all.filter((plugin) => plugin.builtIn), ...all.filter((plugin) => !plugin.builtIn)].map(view);
+      }
+      plugin(id4) {
+        const plugin = this.plugins.status().find((candidate) => candidate.id === id4);
+        if (!plugin) throw new Error(`No source named ${id4}; see ssw sources.`);
+        return plugin;
+      }
+      /** An account's state changed: the next listing does not reuse an older accounts.describe answer. */
+      forgetDescribed() {
+        this.lastDescribed.clear();
+      }
+      /** How people name a source: a built-in source's label, otherwise its ID. */
+      label(id4) {
+        return this.plugins.status().find((plugin) => plugin.id === id4)?.builtIn?.label ?? id4;
+      }
+      /** The plugin name of a source ID. */
+      pluginName(id4) {
+        return this.plugin(id4).name;
+      }
+      async setEnabled(id4, enabled) {
+        const plugin = this.plugin(id4);
+        if (plugin.builtIn) await this.plugins.setBuiltInEnabled(id4, enabled);
+        else {
+          setEnabled(this.paths, plugin.name, enabled, enabled ? void 0 : "disabled with ssw sources disable");
+          await this.plugins.reload();
+        }
+        this.lastDescribed.delete(id4);
+        this.app.emit("watches");
+        return (await this.list()).find((source) => source.id === id4);
+      }
+      /** After a sign-in: the plugin reloads its credentials and reads waiting for sign-in are retried. */
+      accountsReload(id4) {
+        this.plugin(id4);
+        this.lastDescribed.delete(id4);
+        const result = this.plugins.accountsReload(id4);
+        const types = this.plugin(id4).types;
+        const marks = types.map(() => "?").join(", ");
+        const failed = marks ? this.store.all(
+          `SELECT DISTINCT account FROM collection_groups WHERE source_type IN (${marks}) AND state <> 'completed' AND last_error LIKE 'auth:%'`,
+          ...types
+        ) : [];
+        for (const row of failed) this.app.wakeAccount(types, row.account);
+        return { notified: result.notified, accounts: Math.max(result.accounts, failed.length) };
+      }
+      /** Connections; `probe` asks plugins for `accounts.describe` (local credential checks, cached briefly). */
+      async connections(probe = true) {
+        const now = this.clock.now();
+        const stats = this.store.all(
+          `SELECT g.source_type, g.account, g.budget_key, g.state, g.health, g.last_error,
+              g.next_run_at, g.cadence_s, g.lease_until,
+              EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS active,
+              (SELECT count(*) FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended')) AS live,
+              (SELECT max(s.active_until) FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polling_until,
+              (SELECT max(c.complete_through) FROM checkpoints c WHERE c.group_id = g.id) AS last_ok
+       FROM collection_groups g
+       WHERE EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended'))`
+        );
+        const plugins = this.plugins.status();
+        const pluginOf = /* @__PURE__ */ new Map();
+        for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, plugin);
+        if (probe) {
+          await Promise.all(plugins.map(async (plugin) => {
+            const accounts2 = await this.plugins.describeAccounts(plugin.id);
+            if (accounts2) this.lastDescribed.set(plugin.id, accounts2);
+          }));
+        }
+        const byId = /* @__PURE__ */ new Map();
+        const connection = (plugin, key, account) => {
+          const id4 = `${plugin.id}:${key}`;
+          const lookup = id4.toLowerCase();
+          let entry = byId.get(lookup);
+          if (!entry) {
+            const server = key !== account && key.endsWith(`/${account}`) ? key.slice(0, -account.length - 1) : null;
+            entry = {
+              id: id4,
+              source: plugin.id,
+              label: key,
+              server,
+              account,
+              covers: [],
+              types: [...plugin.types].sort(),
+              auth: { state: "unknown", message: null, lastOkAt: null },
+              budget: null,
+              counts: { byType: {} },
+              watches: 0,
+              budgetKeys: /* @__PURE__ */ new Set(),
+              errors: [],
+              denied: [],
+              polled: 0
+            };
+            byId.set(lookup, entry);
+          }
+          return entry;
+        };
+        for (const row of stats) {
+          const plugin = pluginOf.get(row.source_type);
+          if (!plugin) continue;
+          const entry = connection(plugin, connectionKey(plugin.id, row.source_type, row.account, row.budget_key), row.account);
+          const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
+          entry.watches += row.live;
+          entry.budgetKeys.add(row.budget_key ?? `${row.source_type}:${row.account}`);
+          if (row.last_ok !== null && (entry.auth.lastOkAt === null || row.last_ok > Date.parse(entry.auth.lastOkAt))) entry.auth.lastOkAt = new Date(row.last_ok).toISOString();
+          if (row.state === "completed") {
+            counts.done++;
+            continue;
+          }
+          if (this.typeDisabled(row.source_type)) {
+            counts.disabled++;
+            continue;
+          }
+          if (!row.active) counts.idle++;
+          else if (this.app.usesActivePolling(row.source_type) && !(row.polling_until !== null && row.polling_until > now)) counts.sleeping++;
+          else counts.active++;
+          if (row.health === "blocked") counts.blocked++;
+          if (row.health === "degraded") counts.degraded++;
+          if (row.active && row.next_run_at < now - Math.max(row.cadence_s * 1e3, 6e4) && !(row.lease_until !== null && row.lease_until >= now)) counts.overdue++;
+          if (row.last_error?.startsWith("auth:")) entry.errors.push(row.last_error.slice(5).trim());
+          if (row.active) {
+            entry.polled++;
+            if (row.last_error?.startsWith("denied:")) entry.denied.push(row.last_error.slice(7).trim());
+          }
+        }
+        const reported = /* @__PURE__ */ new Set();
+        for (const plugin of plugins) {
+          for (const account of this.lastDescribed.get(plugin.id) ?? []) {
+            const key = account.budgetKey ? connectionKey(plugin.id, "", account.account, account.budgetKey) : account.account;
+            const entry = connection(plugin, key, account.account);
+            entry.label = account.label;
+            if (account.server !== void 0) entry.server = account.server;
+            if (account.covers) entry.covers.push(...account.covers);
+            if (account.signIn) entry.signIn = account.signIn;
+            entry.auth = { ...entry.auth, state: account.state, message: account.message ?? null };
+            reported.add(entry.id);
+          }
+        }
+        for (const plugin of plugins) {
+          for (const account of plugin.accounts) {
+            const gap = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : void 0;
+            const matching = [...byId.values()].filter((entry) => entry.source === plugin.id && entry.account.toLowerCase() === account.account.toLowerCase());
+            const entries = matching.length ? matching : [connection(plugin, account.account, account.account)];
+            for (const entry of entries) {
+              if (gap) entry.auth = { ...entry.auth, state: gap, message: account.message };
+              else if (!reported.has(entry.id) && account.state === "ready") entry.auth = { ...entry.auth, state: "ready", message: account.message };
+            }
+          }
+        }
+        const budgetRows = this.store.all(
+          "SELECT account, remaining, rate_limit, reset_at FROM budgets WHERE provider = ?",
+          BUDGET_PROVIDER2
+        );
+        const calls = this.budgets.snapshot(now);
+        const denials = /* @__PURE__ */ new Set();
+        const list = [...byId.values()].map(({ budgetKeys, errors, denied, polled, ...entry }) => {
+          const plugin = plugins.find((candidate) => candidate.id === entry.source);
+          if (plugin && (!plugin.enabled || plugin.state === "disabled")) {
+            entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? `The ${plugin.builtIn?.label ?? plugin.name} source is disabled` };
+          } else if (entry.auth.state !== "signin_required" && entry.auth.state !== "denied") {
+            if (errors.length) entry.auth = { ...entry.auth, state: "signin_required", message: errors[0] };
+            else if (deniedEverywhere(denied.length, polled)) {
+              entry.auth = { ...entry.auth, state: "denied", message: `${denied[0]} (all ${polled} polled watches)` };
+              denials.add(entry.id);
+            } else if (entry.auth.lastOkAt && entry.auth.state === "unknown") entry.auth = { ...entry.auth, state: "ready" };
+          }
+          const snapshot = budgetRows.find((row) => budgetKeys.has(row.account) && row.rate_limit !== null && row.remaining !== null);
+          if (snapshot) {
+            entry.budget = {
+              used: snapshot.rate_limit - snapshot.remaining,
+              remaining: snapshot.remaining,
+              limit: snapshot.rate_limit,
+              resetAt: snapshot.reset_at !== null ? new Date(snapshot.reset_at).toISOString() : null
+            };
+          } else {
+            const windows = calls.filter((window) => budgetKeys.has(window.budgetKey) && window.resetAt > now);
+            const limit = entry.types.map((type) => this.registry.has(type) ? this.registry.get(type).budget?.callsPerHour : void 0).find((value) => value !== void 0);
+            if (windows.length) {
+              const used = windows.reduce((sum, window) => sum + window.used + window.reserved, 0);
+              entry.budget = {
+                used,
+                remaining: limit !== void 0 ? Math.max(0, limit - used) : null,
+                limit: limit ?? null,
+                resetAt: new Date(Math.min(...windows.map((window) => window.resetAt))).toISOString()
+              };
+            }
+          }
+          entry.covers = [...new Set(entry.covers)].sort();
+          return entry;
+        }).sort((a, b) => a.id.localeCompare(b.id));
+        this.readDenials.clear();
+        for (const id4 of denials) this.readDenials.add(id4);
+        if (!this.alerts) return list;
+        this.alerts.update(list);
+        return this.alerts.decorate(list);
+      }
+    };
+  }
+});
+
 // src/daemon/connectionAlerts.ts
 function problemOf(connection) {
   return connection.auth.state === "signin_required" || connection.auth.state === "denied" ? connection.auth.state : void 0;
@@ -22850,15 +23885,17 @@ var init_connectionAlerts = __esm({
   "src/daemon/connectionAlerts.ts"() {
     "use strict";
     init_ids();
+    init_sources2();
     STATE_KEY = "connection.alerts";
     REMINDER_MS = 24 * 36e5;
     ConnectionAlerts = class {
-      constructor(app, store, clock, log, fixOf) {
+      constructor(app, store, clock, log, fixOf, sourceLabel2 = (source) => source) {
         this.app = app;
         this.store = store;
         this.clock = clock;
         this.log = log;
         this.fixOf = fixOf;
+        this.sourceLabel = sourceLabel2;
         this.problems = this.load();
       }
       problems;
@@ -22958,23 +23995,22 @@ var init_connectionAlerts = __esm({
       affected(connection) {
         if (!connection.types.length) return [];
         const marks = connection.types.map(() => "?").join(", ");
-        const host2 = connection.source === "github" ? connection.server : null;
+        const key = connection.id.slice(connection.source.length + 1).toLowerCase();
         return this.store.all(
-          `SELECT s.id, s.binding_id, s.group_id, s.generation, s.delivery, s.state FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
-       WHERE g.source_type IN (${marks}) AND g.account = ? AND g.state <> 'completed' AND s.state IN ('active', 'paused', 'suspended')
-         ${host2 !== null ? "AND lower(coalesce(json_extract(g.locator_json, '$.host'), 'github.com')) = ?" : ""}
+          `SELECT s.id, s.binding_id, s.group_id, s.generation, s.delivery, s.state, g.source_type, g.account, g.budget_key
+       FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
+       WHERE g.source_type IN (${marks}) AND lower(g.account) = lower(?) AND g.state <> 'completed' AND s.state IN ('active', 'paused', 'suspended')
        ORDER BY s.created_at, s.id`,
           ...connection.types,
-          connection.account,
-          ...host2 !== null ? [host2] : []
-        );
+          connection.account
+        ).filter((row) => connectionKey(connection.source, row.source_type, row.account, row.budget_key).toLowerCase() === key);
       }
       /** One message per session with affected watches, carried by one of its active chat watches. */
       notifySessions(connection, kind, stored, affected) {
         const now = this.clock.now();
         const sessions = /* @__PURE__ */ new Map();
         for (const watch of affected) sessions.set(watch.binding_id, [...sessions.get(watch.binding_id) ?? [], watch]);
-        const label = connection.source === "github" ? `GitHub ${connection.label}` : `${connection.source} ${connection.label}`;
+        const label = `${this.sourceLabel(connection.source)} ${connection.label}`;
         for (const [bindingId, watches] of sessions) {
           const carrier = watches.find((watch) => watch.state === "active" && watch.delivery === "chat");
           if (!carrier) continue;
@@ -23122,11 +24158,15 @@ function deliverable(payload, support) {
   if (payload.events.some((event) => event["kind"] === "item")) return support.version === 2;
   return payload.evidence.every(({ snapshot }) => {
     if (!isKindSnapshot(snapshot)) return support.version === 1 || (support.accepts["change"] ?? []).includes(1);
-    return support.version === 2 && (support.accepts[snapshot.kind] ?? []).includes(snapshot.kindVersion);
+    if (support.version === 1) return isChangeV1(snapshot);
+    return (support.accepts[snapshot.kind] ?? []).includes(snapshot.kindVersion);
   });
 }
 function structuredParams(payload, support, envelope) {
-  if (support.version === 1) return { ...payload, ...envelope, delivery: "structured", schemaVersion: 1 };
+  if (support.version === 1) {
+    const evidence2 = payload.evidence.map((entry) => ({ ...entry, snapshot: isChangeV1(entry.snapshot) ? pullRequestFromChange(entry.snapshot) : entry.snapshot }));
+    return { ...payload, evidence: evidence2, ...envelope, delivery: "structured", schemaVersion: 1 };
+  }
   return {
     schemaVersion: 2,
     delivery: "structured",
@@ -24187,9 +25227,7 @@ var init_server = __esm({
             if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
             try {
               const result = this.sources.accountsReload(id4);
-              const plugin = this.sources.pluginName(id4);
-              this.collector.clearEvidenceRoutes(plugin);
-              if (plugin === void 0) this.collector.clearAuthDeferrals();
+              this.collector.clearEvidenceRoutes(id4);
               return result;
             } catch (error40) {
               throw new RemoteError(ERR.notFound, error40 instanceof Error ? error40.message : String(error40));
@@ -24198,12 +25236,12 @@ var init_server = __esm({
           // Deprecated aliases of sources.list, sources.enable/disable plus plugins.reload, and sources.accountsReload.
           case "plugins.list":
             this.user(peer);
-            return this.plugins?.status() ?? [];
+            return this.plugins?.status().filter((plugin) => !plugin.builtIn) ?? [];
           case "plugins.reload":
             this.user(peer);
             await this.plugins?.reload();
             this.app.emit("watches");
-            return { plugins: this.plugins?.status() ?? [] };
+            return { plugins: this.plugins?.status().filter((plugin) => !plugin.builtIn) ?? [] };
           case "plugins.accountsReload": {
             this.user(peer);
             const { name: name3 } = parse3(pluginRef, params);
@@ -24225,7 +25263,7 @@ var init_server = __esm({
 });
 
 // src/plugin/adapter.ts
-var RESOLVE_MS, HINTS_MS, PluginError, PluginSource;
+var RESOLVE_MS, HINTS_MS, PluginError2, PluginSource;
 var init_adapter = __esm({
   "src/plugin/adapter.ts"() {
     "use strict";
@@ -24236,18 +25274,19 @@ var init_adapter = __esm({
     init_protocol();
     RESOLVE_MS = 25e3;
     HINTS_MS = 14e3;
-    PluginError = class extends Error {
+    PluginError2 = class extends Error {
     };
     PluginSource = class {
-      constructor(host2, manifest2, source, extensionSchema, accounts2, now = Date.now) {
+      constructor(host2, manifest2, source, extensionSchema, accounts2, now = Date.now, inProcess = false, id4) {
         this.host = host2;
         this.manifest = manifest2;
         this.source = source;
         this.extensionSchema = extensionSchema;
         this.accounts = accounts2;
         this.now = now;
+        this.inProcess = inProcess;
         this.type = source.type;
-        this.plugin = manifest2.name;
+        this.plugin = id4 ?? manifest2.name;
         this.categories = source.categories;
         this.units = source.units;
         this.defaults = source.defaults;
@@ -24297,22 +25336,19 @@ var init_adapter = __esm({
       }
       /** Stored projections and summaries of every known item, within ITEM_CONTEXT_LIMITS. */
       itemContext(items2) {
-        const context = [];
-        let total = 0;
-        let complete2 = true;
+        const entries = [];
         for (const item of items2.values()) {
           const stored = item;
           if (stored.removed) continue;
-          const entry = { key: item.key, unit: item.unit, projection: item.projection, summary: stored.summary ?? {} };
-          const bytes = Buffer.byteLength(JSON.stringify(entry));
-          if (bytes > ITEM_CONTEXT_LIMITS.itemBytes || total + bytes > ITEM_CONTEXT_LIMITS.totalBytes) {
-            complete2 = false;
-            continue;
+          const summary2 = {};
+          for (const [field, value] of Object.entries(stored.summary ?? {}).slice(0, 50)) {
+            if (field.length > 50) continue;
+            if (typeof value === "string") summary2[field] = value.slice(0, 2e3);
+            else if (typeof value === "number" && Number.isFinite(value)) summary2[field] = value;
           }
-          total += bytes;
-          context.push(entry);
+          entries.push({ key: item.key, unit: item.unit, projection: item.projection, summary: summary2 });
         }
-        return { itemContext: context, itemContextComplete: complete2 };
+        return boundItemContext(entries);
       }
       async call(name3, params, deadline) {
         if (this.switching) await this.switching;
@@ -24340,20 +25376,20 @@ var init_adapter = __esm({
       }
       async canonicalize(input) {
         const url2 = typeof input === "string" ? input : String(input?.url ?? "");
-        if (!this.matches(url2)) throw new PluginError(`Not a ${this.type} URL: ${url2}`);
+        if (!this.inProcess && !this.matches(url2)) throw new PluginError2(`Not a ${this.type} URL: ${url2}`);
         try {
           const deadline = this.now() + RESOLVE_MS;
           return await this.call("canonicalize", { type: this.type, url: url2, deadline }, deadline);
         } catch (error40) {
-          throw new PluginError(this.describe(error40));
+          throw new PluginError2(this.describe(error40));
         }
       }
       async resolveAccount(locator) {
         try {
           return await this.call("resolveAccount", { type: this.type, locator }, this.now() + RESOLVE_MS);
         } catch (error40) {
-          if (error40 instanceof RemoteError && error40.code === PLUGIN_ERR.signIn) throw new PluginError(`Sign-in required for ${this.plugin}: ${this.signInHint()}`);
-          throw new PluginError(this.describe(error40));
+          if (error40 instanceof RemoteError && error40.code === PLUGIN_ERR.signIn) throw new PluginError2(`Sign-in required for ${this.plugin}: ${this.signInHint()}`);
+          throw new PluginError2(this.describe(error40));
         }
       }
       describe(error40) {
@@ -24447,6 +25483,7 @@ var init_adapter = __esm({
           else this.host.log("warn", `terminal state ${reply.terminal} is not declared in defaults.until; ignored`);
         }
         if (reply.terminalEvent) result.terminalEvent = reply.terminalEvent;
+        if (reply.finishedReport) result.finishedReport = reply.finishedReport;
         if (reply.evidence !== void 0) {
           const evidence2 = this.evidence(reply.evidence);
           if (evidence2) result.evidence = evidence2;
@@ -24482,6 +25519,9 @@ var init_adapter = __esm({
       }
       /** Rules the schema cannot express; a violation fails the whole read. */
       invalid(reply, due) {
+        if (reply.finishedReport && !this.categories.includes(reply.finishedReport.category)) {
+          return `finishedReport.category: ${reply.finishedReport.category} is not declared`;
+        }
         if (reply.terminalEvent && !this.categories.includes(reply.terminalEvent.category)) {
           return `terminalEvent.category: ${reply.terminalEvent.category} is not declared`;
         }
@@ -24554,18 +25594,20 @@ var init_adapter = __esm({
 });
 
 // src/plugin/manager.ts
-var CAPABILITIES_KEY, DESCRIBE_MS, DESCRIBE_TTL_MS, AUTHORIZE_MS, PluginManager;
+var CAPABILITIES_KEY, DESCRIBE_MS, DESCRIBE_TTL_MS, AUTHORIZE_MS, builtInDisabledKey, PluginManager;
 var init_manager = __esm({
   "src/plugin/manager.ts"() {
     "use strict";
     init_adapter();
     init_host();
+    init_inProcess();
     init_install();
     init_manifest();
     CAPABILITIES_KEY = "plugin.capabilities:";
     DESCRIBE_MS = 5e3;
     DESCRIBE_TTL_MS = 6e4;
     AUTHORIZE_MS = 15 * 6e4;
+    builtInDisabledKey = (name3) => `source.${name3}.disabled`;
     PluginManager = class {
       constructor(paths, sources, store, log, onAccountReady, onTypesInstalled, timings, now = Date.now) {
         this.paths = paths;
@@ -24629,23 +25671,7 @@ var init_manager = __esm({
             const current = readInstalled(this.paths)[plugin.name];
             if (current?.enabled && current.dir === plugin.dir) setEnabled(this.paths, plugin.name, false, reason2);
           },
-          onNotification: (method2, params) => {
-            if (method2 === "account.state") {
-              const state = params;
-              this.set(plugin.name, state.account, state.state, state.message);
-              this.described.delete(plugin.name);
-            } else if (method2 === "sources.changed") {
-              const changed = params;
-              if (!manifest2.sources.some((source) => source.type === changed.type)) {
-                this.log.warn(`plugin ${plugin.name}: sources.changed for ${changed.type}, which it does not provide; ignored`);
-                return;
-              }
-              this.onSourcesChanged?.(changed.type, changed.keys, changed.account);
-            } else if (method2 === "authorize.progress") {
-              const { requestId, step: step2 } = params;
-              this.progress.get(requestId)?.(step2);
-            }
-          },
+          onNotification: (method2, params) => this.notification(this.idOf(plugin.name), manifest2, method2, params),
           ...!plugin.enabled ? { disabled: plugin.disabledReason ?? "disabled with ssw plugin disable" } : {},
           ...this.cachedCapabilities(plugin) ? { capabilities: this.cachedCapabilities(plugin) } : {},
           onCapabilities: (capabilities) => this.store.run(
@@ -24656,6 +25682,90 @@ var init_manager = __esm({
           ...this.timings ? { timings: this.timings } : {},
           now: this.now
         });
+      }
+      notification(name3, manifest2, method2, params) {
+        if (method2 === "account.state") {
+          const state = params;
+          this.set(name3, state.account, state.state, state.message);
+          this.described.delete(name3);
+        } else if (method2 === "sources.changed") {
+          const changed = params;
+          if (!manifest2.sources.some((source) => source.type === changed.type)) {
+            this.log.warn(`plugin ${name3}: sources.changed for ${changed.type}, which it does not provide; ignored`);
+            return;
+          }
+          this.onSourcesChanged?.(changed.type, changed.keys, changed.account);
+        } else if (method2 === "authorize.progress") {
+          const { requestId, step: step2 } = params;
+          this.progress.get(requestId)?.(step2);
+        }
+      }
+      /**
+       * Add a plugin built into the daemon. It runs in the daemon's process, is always present and
+       * is enabled unless the user disabled it (persisted in the store, not in installed.json).
+       */
+      addBuiltIn(builtIn) {
+        const { manifest: manifest2 } = builtIn.plugin;
+        if (this.entries.has(manifest2.name)) throw new Error(`plugin ${manifest2.name} is already loaded`);
+        this.entries.set(manifest2.name, this.createBuiltIn(builtIn));
+      }
+      createBuiltIn(builtIn) {
+        const { manifest: manifest2 } = builtIn.plugin;
+        const disabledReason = this.store.get("SELECT value FROM meta WHERE key = ?", builtInDisabledKey(manifest2.name))?.value;
+        const plugin = {
+          name: manifest2.name,
+          version: manifest2.version,
+          dir: "",
+          enabled: disabledReason === void 0,
+          hashes: {},
+          installedAt: 0,
+          ...disabledReason !== void 0 ? { disabledReason } : {}
+        };
+        const host2 = new InProcessHost(builtIn.plugin, {
+          log: this.log,
+          onNotification: (method2, params) => this.notification(manifest2.name, manifest2, method2, params),
+          ...disabledReason !== void 0 ? { disabled: disabledReason } : {},
+          now: this.now
+        });
+        const adapters = manifest2.sources.map((source) => new PluginSource(host2, manifest2, source, void 0, this, this.now, true));
+        for (const adapter of adapters) this.sources.register(adapter);
+        this.onTypesInstalled(adapters.map((adapter) => adapter.type));
+        return { plugin, builtIn, host: host2, adapters };
+      }
+      /** Enable or disable a built-in plugin; persists. Enabling brings its accounts' reads forward. */
+      async setBuiltInEnabled(name3, enabled, reason2 = "disabled with ssw sources disable") {
+        const entry = this.entries.get(name3);
+        if (!entry?.builtIn) throw new Error(`No built-in source named ${name3}`);
+        if (enabled === entry.plugin.enabled) return;
+        if (enabled) this.store.run("DELETE FROM meta WHERE key = ?", builtInDisabledKey(name3));
+        else this.store.run("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", builtInDisabledKey(name3), reason2);
+        await entry.host?.close();
+        const next = this.createBuiltIn(entry.builtIn);
+        this.entries.set(name3, next);
+        this.described.delete(name3);
+        if (enabled) {
+          for (const type of next.adapters.map((adapter) => adapter.type)) {
+            for (const row of this.store.all("SELECT DISTINCT account FROM collection_groups WHERE source_type = ?", type)) {
+              this.onAccountReady([type], row.account);
+            }
+          }
+        }
+      }
+      /** The source ID of a plugin: its name, or plugin:<name> when a built-in source has that name. */
+      idOf(name3) {
+        const holder = this.entries.get(name3);
+        return holder?.builtIn ? `plugin:${name3}` : name3;
+      }
+      /** A user retries an account's reads: forget its sign-in gap once; a read hitting it again records it again. */
+      clearGap(type, account) {
+        for (const [id4, entry] of this.entries) {
+          if (!entry.adapters.some((adapter) => adapter.type === type)) continue;
+          this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND account = ? AND state IN ('sign-in-required', 'denied')", id4, account);
+        }
+      }
+      /** Whether a source is a plugin built into the daemon. */
+      isBuiltIn(name3) {
+        return !!this.entries.get(name3)?.builtIn;
       }
       /** Capabilities of this exact installed version from an earlier start; an upgrade or reinstall forgets them. */
       cachedCapabilities(plugin) {
@@ -24678,7 +25788,7 @@ var init_manager = __esm({
           return { plugin, adapters: [], error: message };
         }
         const host2 = this.host(plugin, loaded.manifest);
-        const adapters = loaded.manifest.sources.map((source) => new PluginSource(host2, loaded.manifest, source, loaded.extensionSchemas.get(source.type), this, this.now));
+        const adapters = loaded.manifest.sources.map((source) => new PluginSource(host2, loaded.manifest, source, loaded.extensionSchemas.get(source.type), this, this.now, false, this.idOf(plugin.name)));
         if (previous?.host) {
           const old = previous.host;
           const switching = old.drain().then(() => old.close(), () => old.close());
@@ -24686,7 +25796,7 @@ var init_manager = __esm({
         }
         for (const adapter of adapters) {
           const holder = this.sources.has(adapter.type) ? this.sources.get(adapter.type) : void 0;
-          if (holder && holder.plugin !== plugin.name) {
+          if (holder && holder.plugin !== this.idOf(plugin.name)) {
             this.log.error(`plugin ${plugin.name}: source type ${adapter.type} is already provided; skipped`);
             continue;
           }
@@ -24697,18 +25807,20 @@ var init_manager = __esm({
       }
       async apply() {
         const installed = readInstalled(this.paths);
+        const installedIds = new Set(Object.keys(installed).map((name3) => this.idOf(name3)));
         for (const [name3, entry] of [...this.entries]) {
-          if (installed[name3]) continue;
+          if (entry.builtIn || installedIds.has(name3)) continue;
           for (const adapter of entry.adapters) if (this.sources.has(adapter.type) && this.sources.get(adapter.type) === adapter) this.sources.unregister(adapter.type);
           this.entries.delete(name3);
-          this.store.run("DELETE FROM meta WHERE key = ?", CAPABILITIES_KEY + name3);
+          this.store.run("DELETE FROM meta WHERE key = ?", CAPABILITIES_KEY + entry.plugin.name);
           await entry.host?.close();
           this.log.info(`plugin ${name3} removed`);
         }
         for (const plugin of Object.values(installed)) {
-          const entry = this.entries.get(plugin.name);
+          const id4 = this.idOf(plugin.name);
+          const entry = this.entries.get(id4);
           if (!entry) {
-            this.entries.set(plugin.name, this.create(plugin));
+            this.entries.set(id4, this.create(plugin));
             continue;
           }
           if (entry.plugin.dir !== plugin.dir) {
@@ -24716,7 +25828,7 @@ var init_manager = __esm({
             for (const adapter of entry.adapters) {
               if (!next.adapters.some((candidate) => candidate.type === adapter.type) && this.sources.get(adapter.type) === adapter) this.sources.unregister(adapter.type);
             }
-            this.entries.set(plugin.name, next);
+            this.entries.set(id4, next);
             this.log.info(`plugin ${plugin.name} upgraded ${entry.plugin.version} -> ${plugin.version}`);
             continue;
           }
@@ -24725,7 +25837,7 @@ var init_manager = __esm({
           } else if (plugin.enabled && entry.host?.disabled !== void 0) {
             const next = this.create(plugin);
             await entry.host.close();
-            this.entries.set(plugin.name, next);
+            this.entries.set(id4, next);
             for (const type of next.adapters.map((adapter) => adapter.type)) {
               for (const row of this.store.all("SELECT DISTINCT account FROM collection_groups WHERE source_type = ?", type)) {
                 this.onAccountReady([type], row.account);
@@ -24831,8 +25943,10 @@ var init_manager = __esm({
         }
       }
       status() {
-        return [...this.entries.values()].map((entry) => ({
+        return [...this.entries].map(([id4, entry]) => ({
+          id: id4,
           name: entry.plugin.name,
+          ...entry.builtIn ? { builtIn: { label: entry.builtIn.label } } : {},
           version: entry.plugin.version,
           enabled: entry.plugin.enabled,
           state: entry.error ? "invalid" : entry.host?.state ?? "stopped",
@@ -24841,10 +25955,10 @@ var init_manager = __esm({
           types: entry.adapters.map((adapter) => adapter.type),
           ...entry.host?.disabled ?? entry.plugin.disabledReason ? { disabledReason: entry.host?.disabled ?? entry.plugin.disabledReason } : {},
           ...entry.error ? { error: entry.error } : {},
-          ...entry.adapters[0]?.manifest.signIn ? { signIn: `ssw plugin run ${entry.plugin.name} ${entry.adapters[0].manifest.signIn}` } : {},
+          ...entry.builtIn?.signIn ? { signIn: entry.builtIn.signIn } : entry.adapters[0]?.manifest.signIn ? { signIn: `ssw plugin run ${entry.plugin.name} ${entry.adapters[0].manifest.signIn}` } : {},
           accounts: this.store.all(
             "SELECT account, state, message FROM plugin_accounts WHERE plugin = ? ORDER BY account",
-            entry.plugin.name
+            id4
           )
         }));
       }
@@ -24870,372 +25984,6 @@ var init_manager = __esm({
       /** Daemon exit: shut every plugin down; none outlives the daemon. */
       async closeAll() {
         await Promise.all([...this.entries.values()].map((entry) => entry.host?.close()));
-      }
-    };
-  }
-});
-
-// src/daemon/sources.ts
-import { execFile as execFile3 } from "node:child_process";
-import { readFileSync as readFileSync9 } from "node:fs";
-import { join as join10 } from "node:path";
-function pluginSourceId(name3) {
-  return name3 === GITHUB ? `plugin:${name3}` : name3;
-}
-function ghTokenPresent(host2, login3) {
-  if (process.env["SSW_GITHUB_TOKEN"]) return Promise.resolve(true);
-  return new Promise((resolve2) => {
-    execFile3(
-      "gh",
-      ["auth", "token", "--hostname", host2, "--user", login3],
-      { timeout: PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
-      (error40, stdout) => resolve2(!error40 && stdout.trim().length > 0)
-    );
-  });
-}
-function deniedEverywhere(denied, polled) {
-  return denied >= 2 && denied === polled;
-}
-var GITHUB, GITHUB_DISABLED, PROBE_TTL_MS, PROBE_TIMEOUT_MS, MAX_PROBES, PROBE_CONCURRENCY, Sources;
-var init_sources2 = __esm({
-  "src/daemon/sources.ts"() {
-    "use strict";
-    init_install();
-    GITHUB = "github";
-    GITHUB_DISABLED = "source.github.disabled";
-    PROBE_TTL_MS = 6e4;
-    PROBE_TIMEOUT_MS = 5e3;
-    MAX_PROBES = 32;
-    PROBE_CONCURRENCY = 8;
-    Sources = class {
-      constructor(app, store, registry3, plugins, budgets, paths, clock) {
-        this.app = app;
-        this.store = store;
-        this.registry = registry3;
-        this.plugins = plugins;
-        this.budgets = budgets;
-        this.paths = paths;
-        this.clock = clock;
-      }
-      /** Signals sign-in problems; every connections listing updates it. */
-      alerts;
-      lastProbeAt = -Infinity;
-      /** The command that fixes a connection's sign-in problem, if known. */
-      fixOf(connection) {
-        if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
-        if (connection.source === GITHUB && connection.auth.state === "denied") {
-          const message = connection.auth.message ?? "";
-          const sso = /authorize the token at (\S+)/.exec(message)?.[1];
-          if (sso) return `Authorize the token for single sign-on at ${sso}`;
-          if (/permitted IP addresses/.test(message)) return "Connect to a network the organization permits, such as the corporate VPN";
-          return `Check that ${connection.account} has access, or map these owners to another account in github-accounts.json`;
-        }
-        if (connection.source === GITHUB) return `gh auth login --hostname ${connection.server ?? "github.com"}`;
-        return this.plugins.status().find((plugin) => pluginSourceId(plugin.name) === connection.source)?.signIn ?? null;
-      }
-      /**
-       * Re-evaluate connection states for the sign-in signal: cheap store reads, plus the local token
-       * checks and plugins' `accounts.describe` at most every `probeEveryMs`.
-       */
-      async check(probeEveryMs = 5 * 6e4) {
-        const now = this.clock.now();
-        const probe = now - this.lastProbeAt >= probeEveryMs;
-        if (probe) this.lastProbeAt = now;
-        await this.connections(probe);
-      }
-      /** Local token check for a GitHub connection; replaceable in tests. */
-      probe = ghTokenPresent;
-      probes = /* @__PURE__ */ new Map();
-      /** Probe results for GitHub connections, cached per host and login; at most MAX_PROBES, PROBE_CONCURRENCY at a time. */
-      async probeAll(targets) {
-        const now = this.clock.now();
-        const result = /* @__PURE__ */ new Map();
-        const queue = targets.slice(0, MAX_PROBES);
-        const worker = async () => {
-          for (let target = queue.shift(); target; target = queue.shift()) {
-            const key = `${target.host}/${target.login}`;
-            let cached2 = this.probes.get(key);
-            if (!cached2 || now - cached2.at >= PROBE_TTL_MS) {
-              cached2 = { at: now, present: this.probe(target.host, target.login).catch(() => true) };
-              this.probes.set(key, cached2);
-            }
-            result.set(key, await cached2.present);
-          }
-        };
-        await Promise.all(Array.from({ length: PROBE_CONCURRENCY }, worker));
-        return result;
-      }
-      /** Why GitHub is disabled, or undefined when it is enabled. */
-      githubDisabled() {
-        return this.store.get("SELECT value FROM meta WHERE key = ?", GITHUB_DISABLED)?.value;
-      }
-      /** Why new watches and reads of a source type are refused, or undefined. */
-      typeDisabled(type) {
-        if (!this.registry.has(type)) return void 0;
-        if (this.registry.get(type).plugin) {
-          const plugin = this.plugins.typeDisabled(type);
-          return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${pluginSourceId(plugin.plugin)}".` : void 0;
-        }
-        const reason2 = this.githubDisabled();
-        return reason2 === void 0 ? void 0 : `The GitHub source is disabled (${reason2}); enable it with "ssw sources enable github".`;
-      }
-      githubTypes() {
-        return this.registry.builtIn().map((adapter) => adapter.type);
-      }
-      async list() {
-        const connections = await this.connections(false);
-        const count2 = (source) => connections.filter((connection) => connection.source === source).length;
-        const disabled = this.githubDisabled();
-        const github = {
-          id: GITHUB,
-          kind: "builtin",
-          label: "GitHub",
-          version: null,
-          state: disabled === void 0 ? "running" : "disabled",
-          enabled: disabled === void 0,
-          types: this.githubTypes(),
-          ...disabled !== void 0 ? { disabledReason: disabled } : {},
-          signIn: "gh auth login --hostname <host>",
-          connections: count2(GITHUB)
-        };
-        return [github, ...this.plugins.status().map((plugin) => ({
-          id: pluginSourceId(plugin.name),
-          kind: "plugin",
-          label: plugin.name,
-          version: plugin.version,
-          state: plugin.state,
-          enabled: plugin.enabled,
-          types: plugin.types,
-          ...plugin.disabledReason ? { disabledReason: plugin.disabledReason } : {},
-          ...plugin.error ? { error: plugin.error } : {},
-          ...plugin.signIn ? { signIn: plugin.signIn } : {},
-          connections: count2(pluginSourceId(plugin.name))
-        }))];
-      }
-      /** The plugin a source ID names, or undefined for the built-in GitHub source. */
-      pluginName(id4) {
-        if (id4 === GITHUB) return void 0;
-        return this.plugin(id4).name;
-      }
-      plugin(id4) {
-        const plugin = this.plugins.status().find((candidate) => pluginSourceId(candidate.name) === id4);
-        if (!plugin) throw new Error(`No source named ${id4}; see ssw sources.`);
-        return plugin;
-      }
-      async setEnabled(id4, enabled) {
-        const name3 = this.pluginName(id4);
-        if (name3 === void 0) {
-          if (enabled) {
-            const was = this.githubDisabled() !== void 0;
-            this.store.run("DELETE FROM meta WHERE key = ?", GITHUB_DISABLED);
-            if (was) for (const account of this.githubAccounts()) this.app.wakeAccount(this.githubTypes(), account);
-          } else {
-            this.store.run(
-              "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-              GITHUB_DISABLED,
-              "disabled with ssw sources disable"
-            );
-          }
-        } else {
-          setEnabled(this.paths, name3, enabled, enabled ? void 0 : "disabled with ssw sources disable");
-          await this.plugins.reload();
-        }
-        this.app.emit("watches");
-        return (await this.list()).find((source) => source.id === id4);
-      }
-      githubAccounts() {
-        const marks = this.githubTypes().map(() => "?").join(", ");
-        if (!marks) return [];
-        return this.store.all(`SELECT DISTINCT account FROM collection_groups WHERE source_type IN (${marks})`, ...this.githubTypes()).map((row) => row.account);
-      }
-      /**
-       * After a sign-in. GitHub reads `gh auth token` for every read, so this only brings reads
-       * that failed with an auth error forward; a plugin reloads its credentials.
-       */
-      accountsReload(id4) {
-        const name3 = this.pluginName(id4);
-        if (name3 !== void 0) return this.plugins.accountsReload(name3);
-        const types = this.githubTypes();
-        const marks = types.map(() => "?").join(", ");
-        const blocked = marks ? this.store.all(
-          `SELECT DISTINCT account FROM collection_groups WHERE source_type IN (${marks}) AND state <> 'completed' AND last_error LIKE 'auth:%'`,
-          ...types
-        ) : [];
-        for (const row of blocked) this.app.wakeAccount(types, row.account);
-        return { notified: false, accounts: blocked.length };
-      }
-      /** GitHub accounts configured in github-accounts.json, by host, with the scopes they cover. */
-      mappedGitHub() {
-        const result = /* @__PURE__ */ new Map();
-        let map2 = {};
-        try {
-          map2 = JSON.parse(readFileSync9(join10(this.paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
-        } catch {
-          return result;
-        }
-        for (const [scope, login3] of Object.entries(map2)) {
-          if (typeof login3 !== "string") continue;
-          const host2 = scope.split("/")[0].toLowerCase();
-          const key = `${host2}/${login3}`.toLowerCase();
-          const entry = result.get(key) ?? { host: host2, account: login3, covers: [] };
-          entry.covers.push(scope);
-          result.set(key, entry);
-        }
-        return result;
-      }
-      /** Connections; `probe` checks GitHub CLI tokens locally (cached). */
-      async connections(probe = true) {
-        const now = this.clock.now();
-        const stats = this.store.all(
-          `SELECT g.source_type, g.account, json_extract(g.locator_json, '$.host') AS host, g.budget_key, g.state, g.health, g.last_error,
-              g.next_run_at, g.cadence_s, g.lease_until,
-              EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS active,
-              (SELECT count(*) FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended')) AS live,
-              (SELECT max(s.active_until) FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polling_until,
-              (SELECT max(c.complete_through) FROM checkpoints c WHERE c.group_id = g.id) AS last_ok
-       FROM collection_groups g
-       WHERE EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended'))`
-        );
-        const pluginOf = /* @__PURE__ */ new Map();
-        const plugins = this.plugins.status();
-        for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, pluginSourceId(plugin.name));
-        const githubTypes = new Set(this.githubTypes());
-        const byId = /* @__PURE__ */ new Map();
-        const connection = (source, account, server, types) => {
-          const id4 = server ? `${source}:${server}/${account}` : `${source}:${account}`;
-          const lookup = source === GITHUB ? id4.toLowerCase() : id4;
-          let entry = byId.get(lookup);
-          if (!entry) {
-            entry = {
-              id: id4,
-              source,
-              label: server ? `${server}/${account}` : account,
-              server,
-              account,
-              covers: [],
-              types: [...types].sort(),
-              auth: { state: "unknown", message: null, lastOkAt: null },
-              budget: null,
-              counts: { byType: {} },
-              watches: 0,
-              budgetKeys: /* @__PURE__ */ new Set(),
-              errors: [],
-              denied: [],
-              polled: 0
-            };
-            byId.set(lookup, entry);
-          }
-          return entry;
-        };
-        for (const row of stats) {
-          const github = githubTypes.has(row.source_type);
-          const source = github ? GITHUB : pluginOf.get(row.source_type);
-          if (!source) continue;
-          const entry = connection(
-            source,
-            row.account,
-            github ? (row.host ?? "github.com").toLowerCase() : null,
-            github ? [...githubTypes] : plugins.find((plugin) => pluginSourceId(plugin.name) === source)?.types ?? []
-          );
-          const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
-          entry.watches += row.live;
-          entry.budgetKeys.add(row.budget_key ?? `${row.source_type}:${row.account}`);
-          if (row.last_ok !== null && (entry.auth.lastOkAt === null || row.last_ok > Date.parse(entry.auth.lastOkAt))) entry.auth.lastOkAt = new Date(row.last_ok).toISOString();
-          if (row.state === "completed") {
-            counts.done++;
-            continue;
-          }
-          if (this.typeDisabled(row.source_type)) {
-            counts.disabled++;
-            continue;
-          }
-          if (!row.active) counts.idle++;
-          else if (this.app.usesActivePolling(row.source_type) && !(row.polling_until !== null && row.polling_until > now)) counts.sleeping++;
-          else counts.active++;
-          if (row.health === "blocked") counts.blocked++;
-          if (row.health === "degraded") counts.degraded++;
-          if (row.active && row.next_run_at < now - Math.max(row.cadence_s * 1e3, 6e4) && !(row.lease_until !== null && row.lease_until >= now)) counts.overdue++;
-          if (row.last_error?.startsWith("auth:")) entry.errors.push(row.last_error.slice(5).trim());
-          if (row.active) {
-            entry.polled++;
-            if (row.last_error?.startsWith("denied:")) entry.denied.push(row.last_error.slice(7).trim());
-          }
-        }
-        for (const mapped of this.mappedGitHub().values()) {
-          connection(GITHUB, mapped.account, mapped.host, [...githubTypes]).covers.push(...mapped.covers);
-        }
-        for (const plugin of plugins) {
-          for (const account of plugin.accounts) {
-            const entry = connection(pluginSourceId(plugin.name), account.account, null, plugin.types);
-            entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : account.state === "ready" ? "ready" : "unknown";
-            entry.auth.message = account.message;
-          }
-        }
-        const described = probe ? await Promise.all(plugins.map(async (plugin) => [plugin, await this.plugins.describeAccounts(plugin.name)])) : [];
-        for (const [plugin, accounts2] of described) {
-          for (const account of accounts2 ?? []) {
-            const entry = connection(pluginSourceId(plugin.name), account.account, null, plugin.types);
-            entry.label = account.label;
-            if (account.server !== void 0) entry.server = account.server;
-            if (account.covers) entry.covers.push(...account.covers);
-            if (account.signIn) entry.signIn = account.signIn;
-            if (entry.auth.state !== "signin_required" && entry.auth.state !== "denied") entry.auth = { ...entry.auth, state: account.state, message: account.message ?? null };
-          }
-        }
-        const budgetRows = this.store.all(
-          "SELECT account, remaining, rate_limit, reset_at FROM budgets WHERE provider = 'github'"
-        );
-        const calls = this.budgets.snapshot(now);
-        const githubDisabled = this.githubDisabled();
-        const tokens = probe && githubDisabled === void 0 ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server, login: entry.account }))) : /* @__PURE__ */ new Map();
-        const list = [...byId.values()].map(({ budgetKeys, errors, denied, polled, ...entry }) => {
-          if (entry.source === GITHUB) {
-            const token = tokens.get(`${entry.server}/${entry.account}`);
-            if (githubDisabled !== void 0) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
-            else if (token === false) {
-              entry.auth = {
-                ...entry.auth,
-                state: "signin_required",
-                tokenPresent: false,
-                message: `No GitHub CLI token for ${entry.account} on ${entry.server}; run "gh auth login --hostname ${entry.server}" as ${entry.account}.`
-              };
-            } else if (errors.length) entry.auth = { ...entry.auth, state: "signin_required", message: errors[0] };
-            else if (deniedEverywhere(denied.length, polled)) {
-              entry.auth = { ...entry.auth, state: "denied", message: `${denied[0]} (all ${polled} polled watches)` };
-            } else if (entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
-            else if (token) entry.auth = { ...entry.auth, message: "GitHub CLI token present; not read yet" };
-            if (token !== void 0) entry.auth.tokenPresent = token;
-            const budget = budgetRows.find((row) => row.account.toLowerCase() === `${entry.server}/${entry.account}`.toLowerCase());
-            if (budget && budget.rate_limit !== null && budget.remaining !== null) {
-              entry.budget = {
-                used: budget.rate_limit - budget.remaining,
-                remaining: budget.remaining,
-                limit: budget.rate_limit,
-                resetAt: budget.reset_at !== null ? new Date(budget.reset_at).toISOString() : null
-              };
-            }
-          } else {
-            const plugin = plugins.find((candidate) => pluginSourceId(candidate.name) === entry.source);
-            if (plugin && (!plugin.enabled || plugin.state === "disabled")) entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? "The plugin is disabled" };
-            else if (entry.auth.state === "unknown" && entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
-            const windows = calls.filter((window) => budgetKeys.has(window.budgetKey) && window.resetAt > now);
-            const limit = entry.types.map((type) => this.registry.has(type) ? this.registry.get(type).budget?.callsPerHour : void 0).find((value) => value !== void 0);
-            if (windows.length) {
-              const used = windows.reduce((sum, window) => sum + window.used + window.reserved, 0);
-              entry.budget = {
-                used,
-                remaining: limit !== void 0 ? Math.max(0, limit - used) : null,
-                limit: limit ?? null,
-                resetAt: new Date(Math.min(...windows.map((window) => window.resetAt))).toISOString()
-              };
-            }
-          }
-          entry.covers = [...new Set(entry.covers)].sort();
-          return entry;
-        }).sort((a, b) => a.id.localeCompare(b.id));
-        if (!this.alerts) return list;
-        this.alerts.update(list);
-        return this.alerts.decorate(list);
       }
     };
   }
@@ -25319,6 +26067,8 @@ var init_daemon = __esm({
           () => this.clock.now()
         );
         this.app.accountGap = (type, account) => this.plugins.accountGap(type, account);
+        for (const builtIn of options.builtIns ?? []) this.plugins.addBuiltIn(builtIn);
+        this.app.retryAccount = (type, account) => this.plugins.clearGap(type, account);
         this.pluginsReady = options.plugins === false ? Promise.resolve() : this.plugins.reload();
         for (const adapter of options.sources.all()) {
           for (const group of this.store.all("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
@@ -25334,13 +26084,14 @@ var init_daemon = __esm({
         this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
         this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
         this.server.sources = this.sources;
-        this.alerts = new ConnectionAlerts(this.app, this.store, this.clock, this.log, (connection) => this.sources.fixOf(connection));
+        this.alerts = new ConnectionAlerts(this.app, this.store, this.clock, this.log, (connection) => this.sources.fixOf(connection), (source) => this.sources.label(source));
         this.sources.alerts = this.alerts;
         this.server.observeConnections(this.alerts);
         this.plugins.onAccountState = () => {
+          this.sources.forgetDescribed();
           if (!this.options.manual) setImmediate(() => void this.sources.connections(false).catch((error40) => this.log.warn(`connections: ${String(error40)}`)));
         };
-        this.server.settings = { ...settings };
+        this.server.settings = this.effectiveSettings();
         this.server.extras = () => ({
           plugins: this.plugins.status(),
           callBudgets: this.collector.budgets.snapshot(this.clock.now()),
@@ -25393,8 +26144,16 @@ var init_daemon = __esm({
         }
         throw new Error(`Could not acquire ${path}`);
       }
+      /** Settings as daemon.info reports them: pollSeconds holds every source type's effective sleeping interval. */
+      effectiveSettings() {
+        const configured = this.settings.pollSeconds;
+        const pollSeconds = { ...configured };
+        for (const adapter of this.options.sources.all()) pollSeconds[adapter.type] = configured[adapter.type] ?? adapter.defaults.cadenceS;
+        return { ...this.settings, pollSeconds: Object.fromEntries(Object.entries(pollSeconds).sort(([a], [b]) => a.localeCompare(b))) };
+      }
       async start() {
         await this.pluginsReady;
+        this.server.settings = this.effectiveSettings();
         const socket = this.options.paths.socket;
         if (process.platform !== "win32" && existsSync5(socket)) {
           if (await socketInUse(socket)) throw new AlreadyRunning(`Another daemon is listening on ${socket}`);
@@ -25417,6 +26176,7 @@ var init_daemon = __esm({
         this.store.run("UPDATE bindings SET status = 'disconnected', status_since = ?, busy = 0 WHERE status = 'connected'", this.clock.now());
         this.log.info(`daemon started pid ${process.pid}`);
         if (this.options.manual) return;
+        setImmediate(() => void this.collector.refreshBudgetKeys().catch((error40) => this.log.warn(`budget keys: ${String(error40)}`)));
         this.every(1e3, () => this.collect());
         this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
         this.every(36e5, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));
@@ -25516,7 +26276,7 @@ var init_daemon = __esm({
 init_source();
 import { execFile as execFile4, spawn as spawn5 } from "node:child_process";
 import { mkdirSync as mkdirSync6, readFileSync as readFileSync11, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { dirname as dirname3, join as join11 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
@@ -25651,6 +26411,7 @@ import { resolve } from "node:path";
 init_paths();
 
 // src/plugin/conformance.ts
+init_inProcess();
 init_diff();
 init_evidenceKinds();
 init_jsonSchema();
@@ -25687,6 +26448,10 @@ var RawPlugin = class _RawPlugin {
   violations = [];
   notifications = [];
   exited;
+  /** A plugin built into the daemon, over an in-memory stdio transport. */
+  static inProcess(plugin) {
+    return new _RawPlugin(stdioTransport(plugin));
+  }
   static start(dir, loaded, stateDir) {
     const { program, args } = resolveCommand(dir, loaded.manifest.command);
     return new _RawPlugin(spawn3(program, args, { cwd: dir, env: pluginEnv(stateDir, "daemon"), stdio: ["pipe", "pipe", "pipe"] }));
@@ -25804,7 +26569,7 @@ async function runConformance(dir, options = {}) {
   const timeout = options.timeoutMs ?? 3e4;
   let loaded;
   try {
-    loaded = loadManifest(dir);
+    loaded = options.inProcess ? { manifest: options.inProcess.manifest, extensionSchemas: /* @__PURE__ */ new Map() } : loadManifest(dir);
     record2("manifest", "pass");
   } catch (error40) {
     record2("manifest", "fail", error40 instanceof Error ? error40.message : String(error40));
@@ -25814,7 +26579,7 @@ async function runConformance(dir, options = {}) {
   const stateDir = options.stateDir ?? temporary;
   const started = [];
   const start = () => {
-    const plugin = RawPlugin.start(dir, loaded, stateDir);
+    const plugin = options.inProcess ? RawPlugin.inProcess(options.inProcess) : RawPlugin.start(dir, loaded, stateDir);
     started.push(plugin);
     return plugin;
   };
@@ -25980,10 +26745,7 @@ async function runConformance(dir, options = {}) {
         ..."cursor" in outcome && outcome.cursor ? { cursor: outcome.cursor } : {},
         ...outcome.outcome === "full" ? { lastFullAt: Date.now() } : {}
       }]));
-      const context = capabilities.itemContext ? {
-        itemContext: Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary })) : []),
-        itemContextComplete: true
-      } : {};
+      const context = capabilities.itemContext ? boundItemContext(Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary ?? {} })) : [])) : {};
       const second = await read({ items: items2, ...context, checkpoints, cache: result.cache, snapshotRequired: false });
       const secondProblem = !second || second.error ? second?.error ? `error ${second.error.code}: ${second.error.message}` : "no reply before the deadline" : readViolation(loaded, source, dueUnits, second.result, checkpoints);
       record2(`${label}: follow-up read with cache, checkpoints and known items`, secondProblem ? "fail" : "pass", secondProblem);
@@ -26085,7 +26847,7 @@ async function daemon(method2, params = {}) {
   }
 }
 function builtIns() {
-  return defaultSources().builtIn().map((adapter) => ({ type: adapter.type, ...adapter.hosts ? { hosts: adapter.hosts } : {} }));
+  return builtInClaims();
 }
 async function reload() {
   const reply = await daemon("plugins.reload");
@@ -26324,10 +27086,10 @@ async function runDaemon(detach, idleExit) {
     }
   }
   const { AlreadyRunning: AlreadyRunning2, Daemon: Daemon2 } = await Promise.resolve().then(() => (init_daemon(), daemon_exports));
-  const { defaultSources: defaultSources2 } = await Promise.resolve().then(() => (init_sources(), sources_exports));
+  const { defaultBuiltIns: defaultBuiltIns2, defaultSources: defaultSources2 } = await Promise.resolve().then(() => (init_sources(), sources_exports));
   let daemon2;
   try {
-    daemon2 = new Daemon2({ paths, sources: defaultSources2(), idleExitMs: idleExit ? 10 * 6e4 : 0 });
+    daemon2 = new Daemon2({ paths, sources: defaultSources2(), builtIns: defaultBuiltIns2(), idleExitMs: idleExit ? 10 * 6e4 : 0 });
     await daemon2.start();
   } catch (error40) {
     if (error40 instanceof AlreadyRunning2) {
@@ -26441,7 +27203,7 @@ async function doctor() {
 function installService() {
   const label = "io.github.session-source-watcher";
   if (process.platform === "darwin") {
-    const path = join11(homedir2(), "Library", "LaunchAgents", `${label}.plist`);
+    const path = join11(homedir3(), "Library", "LaunchAgents", `${label}.plist`);
     mkdirSync6(dirname3(path), { recursive: true });
     const args = [process.execPath, script, "daemon", "--no-idle-exit"].map((arg) => `    <string>${arg}</string>`).join("\n");
     writeFileSync5(
@@ -26466,7 +27228,7 @@ Load it with: launchctl bootstrap gui/$(id -u) ${path}`);
     return;
   }
   if (process.platform === "linux") {
-    const path = join11(homedir2(), ".config", "systemd", "user", "session-source-watcher.service");
+    const path = join11(homedir3(), ".config", "systemd", "user", "session-source-watcher.service");
     mkdirSync6(dirname3(path), { recursive: true });
     writeFileSync5(
       path,
