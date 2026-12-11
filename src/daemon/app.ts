@@ -602,17 +602,19 @@ export class App {
   /** Watches no longer needed: of long-archived or disconnected sessions, or already finished. */
   prune(actor: Actor, params: PruneParams): PruneResult {
     const dryRun = params.dryRun ?? true;
-    if (!dryRun && actor.role !== "user") throw refuse("Only the user can prune watches.", ERR.unauthorized);
+    // An agent prunes only its own session's agent-added watches, like watch.remove; by source is CLI/UI only.
+    if (actor.role === "agent" && params.source !== undefined) throw refuse("Only the user can prune by source.", ERR.unauthorized);
+    const agentOnly = actor.role === "agent";
     const binding = actor.role === "agent" || params.session !== undefined ? this.resolveBinding(actor, params.session) : undefined;
     const now = this.clock.now();
     const before = now - (params.olderThan ? parseDuration(params.olderThan) : 0);
     const rows = this.store.all<SubscriptionRow & { b_status: string; since: number; source_key: string; source_url: string; source_type: string }>(
       `SELECT s.*, b.status AS b_status, COALESCE(b.status_since, b.last_seen_at) AS since, g.source_key, g.source_url, g.source_type
        FROM subscriptions s JOIN bindings b ON b.id = s.binding_id JOIN collection_groups g ON g.id = s.group_id
-       WHERE s.state <> 'removed' AND (? IS NULL OR s.binding_id = ?)
+       WHERE s.state <> 'removed' AND (? IS NULL OR s.binding_id = ?) AND (? = 0 OR s.origin = 'agent')
          AND (? IS NULL OR g.source_key = ? OR g.source_url = ? OR s.id = ? OR s.id LIKE '%' || upper(?))
        ORDER BY s.created_at`,
-      binding?.id ?? null, binding?.id ?? null,
+      binding?.id ?? null, binding?.id ?? null, agentOnly ? 1 : 0,
       params.source ?? null, params.source ?? null, params.source ?? null, params.source ?? null,
       (params.source ?? "").replace(/^w-/, ""),
     );

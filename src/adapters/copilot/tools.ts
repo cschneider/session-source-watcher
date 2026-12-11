@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { sourceName } from "../../core/source.js";
-import type { PendingView, WatchView } from "../../protocol/methods.js";
+import type { PendingView, PruneResult, WatchView } from "../../protocol/methods.js";
 
 export interface ToolSpec {
   name: string;
@@ -102,6 +102,24 @@ export const TOOLS: readonly ToolSpec[] = [
     description: "Remove a watch this session no longer needs.",
     parameters: { type: "object", properties: { watch: watchArg, expectedRevision: revisionArg }, required: ["watch"] },
     format: (result) => `Removed ${(result as { removed: string }).removed}.`,
+  },
+  {
+    name: "watch_prune",
+    method: "watch.prune",
+    description: "List watches this session added that are no longer needed (finished, or of a session archived, done or gone). Pass dryRun false to remove them; removal can be undone for a minute. User-added watches are never pruned.",
+    parameters: {
+      type: "object",
+      properties: {
+        dryRun: { type: "boolean", description: "Default true: only list candidates." },
+        olderThan: { type: "string", description: "Minimum age such as 12h or 7d." },
+      },
+    },
+    format: (result) => {
+      const r = result as PruneResult;
+      const lines = Object.entries(r.candidates).flatMap(([reason, list]) => list.map((c) => `${c.watch} ${reason}: ${c.source} (${c.state} since ${c.since})`));
+      if (!r.dryRun) return `Removed ${r.removed} watch${r.removed === 1 ? "" : "es"}.${lines.length ? "\n" + lines.join("\n") : ""}`;
+      return lines.length ? `${lines.join("\n")}\nDry run; call again with dryRun false to remove them.` : "Nothing to prune.";
+    },
   },
   {
     name: "watch_pending",

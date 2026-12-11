@@ -78,7 +78,7 @@ export const watchAddParams = sessionScope.extend({
 });
 
 export const pruneParams = sessionScope.extend({
-  /** Only list candidates (default); `false` removes them, for user-authority clients only. */
+  /** Only list candidates (default); `false` removes them. Agents act on their own agent-added watches only. */
   dryRun: z.boolean().optional(),
   /** Source key or URL, or watch ID. */
   source: z.string().min(1).max(2000).optional(),

@@ -121,6 +121,7 @@ collision prevents the extension from loading, which `ssw doctor` reports.
 | `watch_update` | `watch`, `expectedRevision`, changes | `watch.update` |
 | `watch_pause`, `watch_resume` | `watch`, `expectedRevision` | `watch.pause`, `watch.resume` |
 | `watch_remove` | `watch`, `expectedRevision` | `watch.remove` |
+| `watch_prune` | `dryRun` (default true), `olderThan` | `watch.prune` |
 | `watch_pending` | none | `watch.pending` |
 | `watch_ack` | `packet`, `events`, `outcome`, `deferUntil`, `note` | `watch.ack` |
 

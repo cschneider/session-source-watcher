@@ -1218,9 +1218,13 @@ describe("watch lifecycle cleanup", () => {
       await userWatch(cli);
       await adapter.request("session.lifecycle", { state: "archived" });
       h.clock.advance(2 * DAY);
-      const preview = await adapter.request<{ candidates: Record<string, unknown[]> }>("watch.prune", {});
+      const preview = await cli.request<{ candidates: Record<string, unknown[]> }>("watch.prune", { session: adapter.bindingId });
       assert.equal(preview.candidates["session-archived"]?.length, 1);
-      await assert.rejects(adapter.request("watch.prune", { dryRun: false }), /Only the user/);
+      // The only watch is user-added, so the agent's own prune finds and removes nothing.
+      const agentRun = await adapter.request<{ removed: number; candidates: Record<string, unknown[]> }>("watch.prune", { dryRun: false });
+      assert.equal(agentRun.removed, 0);
+      assert.deepEqual(agentRun.candidates, {});
+      await assert.rejects(adapter.request("watch.prune", { source: "test://pr" }), /by source/);
       assert.equal((await cli.request<{ candidates: Record<string, unknown[]> }>("watch.prune", { olderThan: "3d" })).candidates["session-archived"], undefined);
       const applied = await cli.request<{ removed: number }>("watch.prune", { dryRun: false, olderThan: "1d" });
       assert.equal(applied.removed, 1);
@@ -1229,6 +1233,33 @@ describe("watch lifecycle cleanup", () => {
       assert.equal(restored.state, "suspended");
       assert.equal(restored.endReason, undefined);
     } finally {
+      cli.close();
+    }
+  });
+
+  it("lets an agent prune only its own session's agent-added watches, undoably", async () => {
+    const cli = await user(h.paths);
+    const other = await FakeAdapter.connect(h.paths, "session-2");
+    try {
+      const mine = await addWatch("test://a", { policy: { expiresAt: new Date(h.clock.now() + 60_000).toISOString() } });
+      await userWatch(cli, "test://b");
+      await other.request("watch.add", { source: "test://c", reason: "other", policy: { expiresAt: new Date(h.clock.now() + 60_000).toISOString() } });
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      const preview = await adapter.request<{ dryRun: boolean; candidates: Record<string, Array<{ watch: string }>> }>("watch.prune", {});
+      assert.equal(preview.dryRun, true);
+      assert.deepEqual(preview.candidates["finished"]?.map((c) => c.watch), [mine.label], "user-added and other sessions' watches are not candidates");
+      await assert.rejects(adapter.request("watch.prune", { session: other.bindingId }), /own watches/);
+      const applied = await adapter.request<{ removed: number }>("watch.prune", { dryRun: false });
+      assert.equal(applied.removed, 1);
+      const list = await adapter.request<{ watches: WatchView[]; removed: Array<{ watch?: string; undoable: boolean }> }>("watch.list");
+      assert.deepEqual(list.watches.map((w) => w.source.key), ["test/b"]);
+      assert.equal(list.removed[0]?.undoable, true);
+      const restored = await adapter.request<WatchView>("watch.restore", { watch: list.removed[0]!.watch });
+      assert.equal(restored.state, "expired");
+      assert.equal((await other.request<{ watches: WatchView[] }>("watch.list")).watches.length, 1);
+    } finally {
+      other.close();
       cli.close();
     }
   });
