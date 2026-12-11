@@ -21,6 +21,7 @@ const USAGE = `Usage: ssw <command> [options]
 Commands:
   daemon [--detach] [--no-idle-exit]   Run the watcher daemon
   status                               Daemon, collectors and budgets
+  info                                 Daemon release, protocol, pid, uptime and settings
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
   read <url> [--json]                  Read typed evidence without adding a watch
@@ -173,7 +174,7 @@ async function doctor(): Promise<void> {
   } catch {
     // No mappings.
   }
-  let status: { watches: number; sessions: number; collectors: Array<{ source: string; type?: string; state?: string; health: string; error: string | null }> } | undefined;
+  let status: { watches: number; sessions: number; release?: string; overdueCollectors?: number; collectors: Array<{ source: string; type?: string; state?: string; health: string; overdue?: boolean; error: string | null }> } | undefined;
   try {
     const { connection } = await connectDaemon({ role: "cli", client: "ssw-doctor", startTimeoutMs: 1 });
     status = (await connection.request<Record<string, unknown>>("status")) as typeof status;
@@ -198,7 +199,11 @@ async function doctor(): Promise<void> {
   }
   healthy &&= await pluginDoctor(check);
   if (status) {
-    check("Daemon", true, `${status.watches} active watches, ${status.sessions} connected sessions`);
+    check("Daemon", true, `release ${status.release ?? "unknown"}, ${status.watches} active watches, ${status.sessions} connected sessions`);
+    if (status.overdueCollectors) {
+      console.log(`warn  Overdue collectors: ${status.overdueCollectors} due for longer than their cadence with no read in progress`);
+      for (const collector of status.collectors) if (collector.overdue) console.log(`warn  Overdue ${collector.source}`);
+    }
     for (const collector of status.collectors) {
       if (collector.state === "idle") continue;
       healthy &&= check(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
@@ -305,6 +310,9 @@ async function main(argv: string[]): Promise<void> {
   const connection = await user();
   try {
     switch (command) {
+      case "info":
+        out(await connection.request("daemon.info"), (s: Record<string, unknown>) => console.log(JSON.stringify(s, null, 2)));
+        break;
       case "status":
         out(await connection.request("status"), (s: Record<string, unknown>) => console.log(JSON.stringify(s, null, 2)));
         break;

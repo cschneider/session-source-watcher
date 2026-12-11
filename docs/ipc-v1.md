@@ -45,7 +45,8 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `session.bind` | Adapter | `{harness, hostId, nativeSessionId, label?, tier, capabilities?}`; tier is `message`, `next-turn` or `pull` | `{bindingId, epoch, capabilities?}` |
 | `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived` or `resumed` | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
-| `status` | Authenticated | None | `{sessions, watches, collectors, budgets, callBudgets, plugins, openPackets, clients}`; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled |
+| `daemon.info` | Authenticated | None | `DaemonInfo` in `methods.ts`: `{release, protocol, pid, node, startedAt, uptimeS, clients, settings}`; `settings` are the effective values of `settings.json` after defaults |
+| `status` | Authenticated | None | `{release, sessions, watches, collectors, overdueCollectors, budgets, callBudgets, plugins, openPackets, clients}`; a polled collector has `overdue: true` when `nextRun` is older than max(cadence, 60 s) and no read lease is live; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled |
 | `source.read` | CLI/UI | `{source}` | `SourceEvidence` (see below) |
 | `source.observe` | CLI/UI | `{type, key}` | `{ok: true}` |
 | `source.unobserve` | CLI/UI | `{type, key}` | `{removed: boolean}` |
