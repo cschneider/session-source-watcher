@@ -147,7 +147,8 @@ export class Collector {
   }
 
   /** Sign-in can change the resource or account selected by a previously canonicalized URL. */
-  clearEvidenceRoutes(plugin: string): void {
+  /** Forget canonicalized routes of a plugin, or of the built-in sources without one. */
+  clearEvidenceRoutes(plugin: string | undefined): void {
     this.evidenceRouteEpoch++;
     for (const [key, route] of this.evidenceRoutes) {
       if (route.adapter.plugin === plugin) this.evidenceRoutes.delete(key);
@@ -225,6 +226,7 @@ export class Collector {
     );
     const reads: Promise<void>[] = [];
     for (const group of groups) {
+      if (this.app.sourceDisabled(group.source_type)) continue;
       const running = this.inFlight.get(group.account) ?? 0;
       if (running >= MAX_READS_PER_ACCOUNT) continue;
       const leased = this.store.run(

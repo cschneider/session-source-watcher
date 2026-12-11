@@ -17,6 +17,7 @@ import { IpcServer } from "./server.js";
 import { PluginManager } from "../plugin/manager.js";
 import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
 import type { HostTimings } from "../plugin/host.js";
+import { Sources } from "./sources.js";
 
 /** A first read usually takes a second or two; past this, `watch.add` returns without it. */
 export const FIRST_READ_WAIT_MS = 8_000;
@@ -66,6 +67,7 @@ export class Daemon {
   readonly hints: Hints;
   readonly server: IpcServer;
   readonly plugins: PluginManager;
+  readonly sources: Sources;
   private readonly clock: Clock;
   private readonly log: Logger;
   private readonly timers: NodeJS.Timeout[] = [];
@@ -107,6 +109,9 @@ export class Daemon {
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
     this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
     this.server.plugins = this.plugins;
+    this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
+    this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
+    this.server.sources = this.sources;
     this.server.settings = { ...settings };
     this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
     this.idleSince = this.clock.now();

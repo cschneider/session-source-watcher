@@ -312,11 +312,15 @@ export class App {
     const type = typeof source === "string" ? undefined : source.type;
     // Canonicalization of a plugin source runs in another process and may read the provider.
     const controller = new AbortController();
+    let resolved: Awaited<ReturnType<SourceRegistry["resolve"]>>;
     try {
-      return await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
+      resolved = await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
     } catch (error) {
       throw refuse(error instanceof Error ? error.message : String(error), ERR.params);
     }
+    const disabled = this.sourceDisabled(resolved.adapter.type);
+    if (disabled) throw refuse(disabled);
+    return resolved;
   }
 
   async resolveAccount({ adapter, locator, url }: Awaited<ReturnType<SourceRegistry["resolve"]>>): Promise<AccountRef> {
@@ -887,6 +891,8 @@ export class App {
   structuredAvailable: (bindingId: string) => boolean = () => false;
   structuredSupport: (bindingId: string) => StructuredSupport | undefined = () => undefined;
   /** The sign-in gap of an account read by a plugin source; set by the plugin manager. */
+  /** Why a source type's reads and new watches are refused, or undefined when it is enabled. */
+  sourceDisabled: (type: string) => string | undefined = () => undefined;
   accountGap: (type: string, account: string) => { plugin: string; hint: string; message?: string } | undefined = () => undefined;
 
   /** Read watches of source types that were missing, such as a reinstalled plugin's, right away. */

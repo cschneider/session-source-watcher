@@ -55,7 +55,8 @@ schemas cannot express.
 ```sh
 ssw plugin check ./my-plugin --url <test resource URL>   # before installing
 ssw plugin install ./my-plugin                           # copy, hash and record it
-ssw plugin list                                          # state, files and accounts
+ssw sources                                              # state and connections (ssw plugin list: files)
+ssw connections                                          # accounts: auth, budget, watches
 ssw plugin disable <name> | enable <name>
 ssw plugin remove <name> [--purge]
 ssw plugin run <name> <command> [args...]                # interactive commands, such as sign-in

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { connectDaemon } from "../protocol/client.js";
 import type { Connection } from "../protocol/connection.js";
-import type { PendingView, PruneResult, SourceEvidence, WatchView } from "../protocol/methods.js";
+import type { ConnectionView, PendingView, PruneResult, SourceEvidence, SourceView, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
@@ -35,6 +35,10 @@ Commands:
                                        archived, done or gone sessions and finished watches
   accounts [set <scope> <login> | clear <scope>]
                                        GitHub CLI account per host or host/owner
+  sources [enable|disable|accounts-reload <id>]
+                                       Sources (github and plugins); enable, disable or
+                                       retry reads after a sign-in
+  connections                          One row per source and account: auth, budget, watches
   plugin <install|enable|disable|remove|list|run|check> ...
                                        Source plugins; see "ssw plugin help"
   enable                               Let Copilot sessions use the watcher
@@ -331,6 +335,22 @@ async function main(argv: string[]): Promise<void> {
       case "list":
         out(await connection.request("watch.list", { session }), printWatches);
         break;
+      case "sources": {
+        if (!argument || argument === "list") {
+          out(await connection.request<SourceView[]>("sources.list"), printSources);
+          break;
+        }
+        const id = positionals[2];
+        const methods: Record<string, string> = { enable: "sources.enable", disable: "sources.disable", "accounts-reload": "sources.accountsReload" };
+        const method = methods[argument];
+        if (!method || !id || positionals.length !== 3) throw new Error("Usage: ssw sources [enable|disable|accounts-reload <id>]");
+        out(await connection.request(method, { id }), (result: unknown) =>
+          argument === "accounts-reload" ? console.log(JSON.stringify(result)) : printSources([result as SourceView]));
+        break;
+      }
+      case "connections":
+        out(await connection.request<ConnectionView[]>("connections.list"), printConnections);
+        break;
       case "read": {
         if (!argument || positionals.length !== 2) throw new Error("Usage: ssw read <url> [--json]");
         // Two 30 s resolution phases, a provider read of up to 120 s, and IPC overhead.
@@ -384,6 +404,34 @@ main(process.argv.slice(2)).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });
+
+function printSources(sources: SourceView[]): void {
+  for (const source of sources) {
+    const version = source.version ? ` ${source.version}` : "";
+    console.log(`${source.id}${version}  ${source.kind}  [${source.state}]  ${source.connections} connections  ${source.types.join(", ")}`);
+    if (source.disabledReason) console.log(`      disabled: ${source.disabledReason}`);
+    if (source.error) console.log(`      error: ${source.error}`);
+  }
+}
+
+function printConnections(connections: ConnectionView[]): void {
+  if (!connections.length) {
+    console.log("No connections.");
+    return;
+  }
+  const rows = connections.map((c) => {
+    const totals = { active: 0, sleeping: 0, idle: 0, done: 0, blocked: 0, degraded: 0, overdue: 0 };
+    for (const counts of Object.values(c.counts.byType)) for (const key of Object.keys(totals) as Array<keyof typeof totals>) totals[key] += counts[key];
+    const state = [`${totals.active} active`, `${totals.sleeping} sleeping`, `${totals.idle} idle`, `${totals.done} done`,
+      ...(["blocked", "degraded", "overdue"] as const).filter((key) => totals[key]).map((key) => `${totals[key]} ${key}`)].join(", ");
+    const budget = c.budget ? `${c.budget.remaining ?? "?"}/${c.budget.limit ?? "?"}` : "-";
+    return [c.id, c.auth.state, String(c.watches), budget, state];
+  });
+  const header = ["CONNECTION", "AUTH", "WATCHES", "BUDGET", "COLLECTORS"];
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i]!.length)));
+  for (const row of [header, ...rows]) console.log(row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  "));
+  for (const c of connections) if (c.auth.message && c.auth.state !== "ready") console.log(`${c.id}: ${c.auth.message}`);
+}
 
 function printPrune(result: PruneResult): void {
   const reasons = Object.entries(result.candidates);
