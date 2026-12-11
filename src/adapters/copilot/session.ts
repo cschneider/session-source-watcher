@@ -26,7 +26,7 @@ let session: JoinedSession | undefined;
 let agent: Connection | undefined;
 const turns = new TurnSync(() => {
   const connection = agent;
-  return connection ? (state) => connection.request("session.lifecycle", { state }) : undefined;
+  return connection ? (state, at) => connection.request("session.lifecycle", { state, at }) : undefined;
 });
 let epoch = 0;
 let bindingId = "";

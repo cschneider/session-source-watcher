@@ -198,8 +198,10 @@ export class App {
    * record reopens (`resumed` from the completion signal); an adapter's `resumed` only reconciles
    * archiving and leaves a done session done, so reconnects and reopened windows keep it done.
    */
-  lifecycle(bindingId: string, state: "connected" | "busy" | "idle" | "disconnected" | "archived" | "done" | "resumed", origin: "adapter" | "completion" = "adapter"): void {
+  lifecycle(bindingId: string, state: "connected" | "busy" | "idle" | "disconnected" | "archived" | "done" | "resumed", origin: "adapter" | "completion" = "adapter", at?: number): void {
     const now = this.clock.now();
+    // A turn starts when the adapter observed it, never in the future.
+    const turnStart = Math.min(at ?? now, now);
     if (state === "resumed" && origin === "adapter" &&
       this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done") {
       this.store.run("UPDATE bindings SET last_seen_at = ? WHERE id = ?", now, bindingId);
@@ -220,7 +222,7 @@ export class App {
             resume();
             watchesChanged = true;
           }
-          this.store.run("UPDATE bindings SET busy = 1, turn_started_at = ?, last_seen_at = ? WHERE id = ?", now, now, bindingId);
+          this.store.run("UPDATE bindings SET busy = 1, turn_started_at = ?, last_seen_at = ? WHERE id = ?", turnStart, now, bindingId);
           break;
         case "idle":
           this.store.run("UPDATE bindings SET busy = 0, last_seen_at = ? WHERE id = ?", now, bindingId);

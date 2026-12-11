@@ -110,18 +110,22 @@ describe("watch_pending result", () => {
 describe("Copilot turn transitions", () => {
   it("keeps transitions observed while disconnected or failed, and sends them in order after a bind", async () => {
     const sent: string[] = [];
+    const times: number[] = [];
+    let clock = 1000;
     let connected = false;
     let failing = false;
-    const turns = new TurnSync(() => connected ? async (state) => {
+    const turns = new TurnSync(() => connected ? async (state, at) => {
       if (failing) throw new Error("closed");
       sent.push(state);
-    } : undefined);
+      times.push(at);
+    } : undefined, () => clock++);
     await turns.started();
     await turns.ended();
     assert.deepEqual(sent, []);
     connected = true;
     await turns.flush();
     assert.deepEqual(sent, ["busy", "idle"], "a turn during the outage still continues a done session and ends idle");
+    assert.deepEqual(times, [1000, 1001], "each transition carries the time it was observed, not the time it was sent");
     await turns.flush();
     assert.deepEqual(sent, ["busy", "idle"], "nothing is replayed once delivered");
     failing = true;

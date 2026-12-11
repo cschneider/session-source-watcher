@@ -68,15 +68,15 @@ describe("completion outcome signal", () => {
   it("marks a session done when its record gets an outcome and resumes it when the outcome is cleared", async () => {
     await start();
     await watch();
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     store!.outcome("session-1", { kind: "completed", at: "2026-01-01T00:00:00Z" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "done");
     assert.equal(await watchState(), "suspended");
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "done", "an unchanged outcome is applied once");
     store!.outcome("session-1", null);
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "connected");
     assert.equal(await watchState(), "active");
   });
@@ -84,47 +84,67 @@ describe("completion outcome signal", () => {
   it("keeps a done session done when its adapter reconnects, and continues it on a new turn", async () => {
     await start();
     await watch();
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     store!.outcome("session-1", { kind: "abandoned", at: "2026-01-01T00:00:00Z" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     await adapter.request("session.lifecycle", { state: "resumed" });
     assert.equal(status(), "done", "an adapter's archive reconciliation does not end done");
     await adapter.request("session.lifecycle", { state: "busy" });
     assert.equal(status(), "connected");
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "connected", "the outcome it already applied does not end the new turn");
     store!.outcome("session-1", { kind: "completed", at: "2027-01-04T09:00:01Z" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "done", "a new outcome of the current turn marks it done again");
   });
 
   it("does not end a new turn with an outcome recorded before it started", async () => {
     await start();
     await watch();
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     // The previous turn records an outcome; the user sends a follow-up before the next poll.
     store!.outcome("session-1", { kind: "completed", at: "2027-01-04T08:59:59Z" });
     await adapter.request("session.lifecycle", { state: "busy" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "connected");
     assert.equal(await watchState(), "active");
     await adapter.request("session.lifecycle", { state: "idle" });
     h.clock.advance(60_000);
     store!.outcome("session-1", { kind: "completed", at: "2027-01-04T09:00:30Z" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "done", "an outcome recorded during the turn still ends it");
+  });
+
+  it("applies an outcome of a turn whose busy arrived late, by the turn's observed start", async () => {
+    await start();
+    await watch();
+    await h.daemon.completion!.tick();
+    const turnStart = h.clock.now();
+    // The adapter was reconnecting: the turn ran and recorded its outcome before busy reached the daemon.
+    h.clock.advance(60_000);
+    store!.outcome("session-1", { kind: "completed", at: new Date(turnStart + 30_000).toISOString() });
+    await adapter.request("session.lifecycle", { state: "busy", at: turnStart });
+    await h.daemon.completion!.tick();
+    assert.equal(status(), "done");
+  });
+
+  it("never dates a turn after the daemon's clock", async () => {
+    await start();
+    await adapter.request("session.lifecycle", { state: "busy", at: h.clock.now() + 3_600_000 });
+    assert.equal(h.daemon.store.get<{ turn_started_at: number }>("SELECT turn_started_at FROM bindings WHERE id = ?", adapter.bindingId)?.turn_started_at,
+      h.clock.now());
   });
 
   it("skips a pass when neither the store nor the bound sessions changed", async () => {
     await start();
     await watch();
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     store!.outcome("session-1", { kind: "completed", at: "2027-01-04T09:00:01Z" });
     h.daemon.store.run("UPDATE bindings SET completion_outcome = 'stale' WHERE id = ?", adapter.bindingId);
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "done");
     h.daemon.store.run("UPDATE bindings SET completion_outcome = 'stale' WHERE id = ?", adapter.bindingId);
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(h.daemon.store.get<{ completion_outcome: string }>("SELECT completion_outcome FROM bindings WHERE id = ?", adapter.bindingId)?.completion_outcome,
       "stale", "an unchanged store is not read again");
   });
@@ -133,26 +153,26 @@ describe("completion outcome signal", () => {
     await start();
     store!.outcome("session-1", { kind: "completed", at: "2026-01-01T00:00:00Z" });
     await watch();
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "connected");
   });
 
   it("ignores a record another harness reported under the same identifier", async () => {
     await start();
     store!.harness("session-1", "other");
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     store!.outcome("session-1", { kind: "completed", at: "2026-01-01T00:00:00Z" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "connected");
   });
 
   it("does nothing without a completion store, and starts once one appears", async () => {
     await start(false);
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     store = completionStore(path);
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     store!.outcome("session-1", { kind: "not-ours", at: "2026-01-01T00:00:00Z" });
-    h.daemon.completion!.tick();
+    await h.daemon.completion!.tick();
     assert.equal(status(), "done");
   });
 
