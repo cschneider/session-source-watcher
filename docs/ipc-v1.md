@@ -107,8 +107,9 @@ locally whether the GitHub CLI has a token for the login on that host
 cached for 60 s, at most 32 connections per call); the token is discarded and
 never logged or returned, and `auth.tokenPresent` carries the result. Without
 a token the state is `signin_required` with the `gh auth login` command; with
-one, auth errors of the account's collectors give `signin_required` or
-`denied`, a completed read gives `ready`, and otherwise the state stays
+one, auth errors of the account's collectors give `signin_required`, resource
+denials give `denied` only under the rule in
+[GitHub access errors](#github-access-errors), a completed read gives `ready`, and otherwise the state stays
 `unknown` with the message "GitHub CLI token present; not read yet". For
 plugins it is the account state the plugin reports. A plugin that implements
 `accounts.describe` (see the [plugin API](plugin-api.md#accountsdescribe))
@@ -126,12 +127,30 @@ active watch), `done` and `disabled` (source disabled) partition them, and
 `blocked`, `degraded` and `overdue` (as in `status`) count polled collectors
 with that condition. `watches` counts live watches.
 
+### GitHub access errors
+
+GitHub's `401` and a failing local credential (`gh auth token`) are `auth`
+errors: the login itself is unusable, the collector waits a day or for a
+sign-in, and the connection needs sign-in. A `403` refuses one resource, not
+the login: it is a `denied` error of that collector, which backs off like a
+failing read (at most 30 minutes) so access that returns is noticed. Its
+message carries GitHub's reason: the single sign-on authorization URL from
+`X-GitHub-SSO`, an organization IP allow list (connect to a permitted
+network), or GitHub's own message. A `403` with `x-ratelimit-remaining: 0`, a
+`Retry-After` or a secondary rate limit message is a rate limit. The watch view
+then carries `problem: {kind: "denied", message}` and `health: "blocked"`;
+other watches of the connection keep reading. The connection itself is
+`denied` only when every polled watch of the account is denied and there are
+at least two; its fix names the cause (permitted network, single sign-on
+authorization, or access for the account) instead of `gh auth login`.
+
 ### Sign-in problems
 
 A connection has a sign-in problem while its `auth.state` is
 `signin_required` or `denied`. Its view then carries `problem: {state,
 message, since, fix}`: when the problem started and the command that fixes it
-(GitHub: `gh auth login --hostname <host>`; plugins: the `signIn` command of
+(GitHub: `gh auth login --hostname <host>`, or for `denied` the step that
+[restores access](#github-access-errors); plugins: the `signIn` command of
 `accounts.describe` or the manifest). The daemon re-evaluates connections
 every 30 seconds from its store, and every 5 minutes also with the local
 GitHub token check and plugins' `accounts.describe`; every `connections.list`

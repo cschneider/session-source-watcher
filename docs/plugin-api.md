@@ -388,8 +388,10 @@ Other result fields:
   manifest and `summary` has the same shape as an observed item's summary.
 - `calls` is the number of provider calls the read made.
 - `rateLimit` reports provider quota when known.
-- `error` describes a failure with `kind` `auth`, `not-found`, `rate-limit`,
-  `network` or `server`. `auth` marks the account sign-in required;
+- `error` describes a failure with `kind` `auth`, `denied`, `not-found`,
+  `rate-limit`, `network` or `server`. `auth` marks the account sign-in
+  required; `denied` marks only this resource as refused to a working account
+  (the watch shows `problem`, the account stays ready);
   `rate-limit` with `retryAfterS` defers every source with the same budget key.
 
 The daemon validates the result before using it. A result that fails the

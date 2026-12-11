@@ -78,6 +78,13 @@ export class Sources {
   /** The command that fixes a connection's sign-in problem, if known. */
   fixOf(connection: ConnectionView): string | null {
     if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
+    if (connection.source === GITHUB && connection.auth.state === "denied") {
+      const message = connection.auth.message ?? "";
+      const sso = /authorize the token at (\S+)/.exec(message)?.[1];
+      if (sso) return `Authorize the token for single sign-on at ${sso}`;
+      if (/permitted IP addresses/.test(message)) return "Connect to a network the organization permits, such as the corporate VPN";
+      return `Check that ${connection.account} has access, or map these owners to another account in github-accounts.json`;
+    }
     if (connection.source === GITHUB) return `gh auth login --hostname ${connection.server ?? "github.com"}`;
     return this.plugins.status().find((plugin) => pluginSourceId(plugin.name) === connection.source)?.signIn ?? null;
   }
@@ -260,7 +267,7 @@ export class Sources {
     for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, pluginSourceId(plugin.name));
     const githubTypes = new Set(this.githubTypes());
 
-    const byId = new Map<string, ConnectionView & { budgetKeys: Set<string>; errors: string[] }>();
+    const byId = new Map<string, ConnectionView & { budgetKeys: Set<string>; errors: string[]; denied: string[]; polled: number }>();
     const connection = (source: string, account: string, server: string | null, types: string[]) => {
       const id = server ? `${source}:${server}/${account}` : `${source}:${account}`;
       // GitHub logins are case-insensitive: one connection per account whatever its spelling.
@@ -270,7 +277,7 @@ export class Sources {
         entry = {
           id, source, label: server ? `${server}/${account}` : account, server, account, covers: [], types: [...types].sort(),
           auth: { state: "unknown", message: null, lastOkAt: null }, budget: null,
-          counts: { byType: {} }, watches: 0, budgetKeys: new Set(), errors: [],
+          counts: { byType: {} }, watches: 0, budgetKeys: new Set(), errors: [], denied: [], polled: 0,
         };
         byId.set(lookup, entry);
       }
@@ -303,6 +310,10 @@ export class Sources {
       if (row.health === "degraded") counts.degraded++;
       if (row.active && row.next_run_at < now - Math.max(row.cadence_s * 1000, 60_000) && !(row.lease_until !== null && row.lease_until >= now)) counts.overdue++;
       if (row.last_error?.startsWith("auth:")) entry.errors.push(row.last_error.slice(5).trim());
+      if (row.active) {
+        entry.polled++;
+        if (row.last_error?.startsWith("denied:")) entry.denied.push(row.last_error.slice(7).trim());
+      }
     }
 
     for (const mapped of this.mappedGitHub().values()) {
@@ -338,14 +349,17 @@ export class Sources {
     const tokens = probe && githubDisabled === undefined
       ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server!, login: entry.account })))
       : new Map<string, boolean>();
-    const list = [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
+    const list = [...byId.values()].map(({ budgetKeys, errors, denied, polled, ...entry }) => {
       if (entry.source === GITHUB) {
         const token = tokens.get(`${entry.server}/${entry.account}`);
         if (githubDisabled !== undefined) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
         else if (token === false) {
           entry.auth = { ...entry.auth, state: "signin_required", tokenPresent: false,
             message: `No GitHub CLI token for ${entry.account} on ${entry.server}; run "gh auth login --hostname ${entry.server}" as ${entry.account}.` };
-        } else if (errors.length) entry.auth = { ...entry.auth, state: /denied|forbidden|403/i.test(errors[0]!) ? "denied" : "signin_required", message: errors[0]! };
+        } else if (errors.length) entry.auth = { ...entry.auth, state: "signin_required", message: errors[0]! };
+        else if (deniedEverywhere(denied.length, polled)) {
+          entry.auth = { ...entry.auth, state: "denied", message: `${denied[0]!} (all ${polled} polled watches)` };
+        }
         else if (entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
         else if (token) entry.auth = { ...entry.auth, message: "GitHub CLI token present; not read yet" };
         if (token !== undefined) entry.auth.tokenPresent = token;
@@ -379,4 +393,13 @@ export class Sources {
     this.alerts.update(list);
     return this.alerts.decorate(list);
   }
+}
+
+/**
+ * A GitHub 403 refuses one resource; the connection itself counts as denied only when every
+ * polled watch of the account is refused, and at least two are, so one inaccessible repository
+ * never reads as an account problem.
+ */
+export function deniedEverywhere(denied: number, polled: number): boolean {
+  return denied >= 2 && denied === polled;
 }

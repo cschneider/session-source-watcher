@@ -295,7 +295,7 @@ interface ReadResult {
   status?: SourceStatus;                         // used when the adapter has no status function
   calls?: number;                                // provider calls made, for call accounting
   rateLimit?: { remaining: number; limit: number; resetAt: number };
-  error?: { kind: "auth" | "not-found" | "rate-limit" | "network" | "server"; retryAfterS?: number };
+  error?: { kind: "auth" | "denied" | "not-found" | "rate-limit" | "network" | "server"; retryAfterS?: number };
 }
 
 type UnitResult =

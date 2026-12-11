@@ -86,7 +86,12 @@ export interface ReadInput<L> {
   callAllowance?: number;
 }
 
-export type ReadErrorKind = "auth" | "not-found" | "rate-limit" | "network" | "server";
+/**
+ * `auth`: the account's credentials are missing or rejected; every read with them fails.
+ * `denied`: the provider refuses this one resource to an otherwise working account, such as a
+ * repository the account cannot see or an organization that allows only some networks.
+ */
+export type ReadErrorKind = "auth" | "denied" | "not-found" | "rate-limit" | "network" | "server";
 
 export interface ReadResult {
   units: Record<string, UnitResult>;

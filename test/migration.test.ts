@@ -106,7 +106,7 @@ it("starts the retention of a legacy finished watch at the upgrade, but keeps a 
   try {
     const old = new DatabaseSync(path);
     try {
-      const last = MIGRATIONS.length - 1;
+      const last = MIGRATIONS.findIndex((migration) => migration.includes("ADD COLUMN end_reason"));
       for (const migration of MIGRATIONS.slice(0, last)) old.exec(migration);
       old.exec(`
         PRAGMA user_version = ${last};
@@ -128,6 +128,37 @@ it("starts the retention of a legacy finished watch at the upgrade, but keeps a 
       const ended = new Map(store.all<{ id: string; ended_at: number }>("SELECT id, ended_at FROM subscriptions").map((row) => [row.id, row.ended_at]));
       assert.ok(ended.get("done")! >= Math.floor(before / 1000) * 1000, "a finished watch's end is unknown, so retention starts now");
       assert.equal(ended.get("gone"), 3000);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("reads collectors held by a legacy GitHub 403 sign-in failure again at once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  try {
+    const old = new DatabaseSync(path);
+    try {
+      const last = MIGRATIONS.findIndex((migration) => migration.includes("auth: GitHub denied access (403)"));
+      for (const migration of MIGRATIONS.slice(0, last)) old.exec(migration);
+      old.exec(`
+        PRAGMA user_version = ${last};
+        INSERT INTO collection_groups (id,source_type,source_key,source_url,locator_json,account,state,cadence_s,next_run_at,health,failures,last_error)
+          VALUES ('denied','github.pull_request','github.com/o/r#1','https://github.com/o/r/pull/1','{}','me','active',30,9999999999999,'blocked',3,'auth: GitHub denied access (403)'),
+                 ('login','github.pull_request','github.com/o/r#2','https://github.com/o/r/pull/2','{}','me','active',30,9999999999999,'blocked',3,'auth: GitHub rejected the credentials (401)');
+      `);
+    } finally {
+      old.close();
+    }
+    const store = new Store(path);
+    try {
+      const rows = new Map(store.all<{ id: string; health: string; next_run_at: number; last_error: string | null }>(
+        "SELECT id, health, next_run_at, last_error FROM collection_groups").map((row) => [row.id, row]));
+      assert.deepEqual({ ...rows.get("denied") }, { id: "denied", health: "stale", next_run_at: 0, last_error: null });
+      assert.equal(rows.get("login")!.health, "blocked", "a rejected login keeps its sign-in backoff");
     } finally {
       store.close();
     }

@@ -270,4 +270,10 @@ UPDATE bindings SET status_since = last_seen_at;
 ALTER TABLE collection_groups ADD COLUMN completed_at INTEGER;
 UPDATE collection_groups SET completed_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE state = 'completed';
 `,
+  `
+-- A GitHub 403 refuses one resource and no longer counts as a sign-in failure with a day of backoff:
+-- collectors held by one are read again at once and classified anew.
+UPDATE collection_groups SET health = 'stale', failures = 0, last_error = NULL, next_run_at = 0
+ WHERE last_error = 'auth: GitHub denied access (403)' AND state <> 'completed';
+`,
 ];

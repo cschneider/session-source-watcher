@@ -70,7 +70,7 @@ function printWatches(result: { watches: WatchView[]; removed: Array<{ source: s
   if (!result.watches.length) console.log("No watches.");
   for (const watch of result.watches) {
     const pending = watch.pending ? ` · ${watch.pending} pending` : "";
-    console.log(`${watch.label}  ${sourceName(watch.source)}  [${watch.state}, ${watch.health}]${pending}`);
+    console.log(`${watch.label}  ${sourceName(watch.source)}  [${watch.state}, ${watch.health}]${pending}${watch.problem ? `  no access: ${watch.problem.message}` : ""}`);
     const origin = watch.origin === "agent" ? `added by agent${watch.reason ? `: "${watch.reason}"` : ""}` : "added by you";
     const until = watch.until.length ? ` · until ${watch.until.join(" or ")}` : "";
     const expires = watch.expiresAt ? ` · expires ${watch.expiresAt}` : "";

@@ -1037,6 +1037,7 @@ export class App {
       ...(subscription.end_reason && ["expired", "completed", "removed"].includes(subscription.state) ? { endReason: subscription.end_reason } : {}),
       state: subscription.state,
       health: group.health,
+      ...(group.last_error?.startsWith("denied:") ? { problem: { kind: "denied" as const, message: group.last_error.slice(7).trim() } } : {}),
       revision: subscription.revision,
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],

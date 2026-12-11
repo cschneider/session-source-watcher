@@ -627,7 +627,7 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
           next = response.next ? pagePath(response.next, "/notifications") : undefined;
         }
       } catch (error) {
-        if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "not-found")) this.hintsOff.set(key, now + 3_600_000);
+        if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "denied" || error.kind === "not-found")) this.hintsOff.set(key, now + 3_600_000);
         else if (error instanceof GitHubError && error.kind === "rate-limit") this.hintsOff.set(key, now + (error.retryAfterS ?? 600) * 1000);
         else throw error;
       }
