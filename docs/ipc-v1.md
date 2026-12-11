@@ -45,7 +45,8 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `session.bind` | Adapter | `{harness, hostId, nativeSessionId, label?, tier, capabilities?}`; tier is `message`, `next-turn` or `pull` | `{bindingId, epoch, capabilities?}` |
 | `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived`, `done` or `resumed`. `archived` and `done` suspend the session's active watches and start one shared expiry clock (`archivedWatchExpiryDays`) after which its suspended and paused watches expire; `resumed` reactivates the suspended ones, and so does `busy` for a done session; paused watches stay paused. An adapter reports `done` only from a host signal and does not send `resumed` while the host still considers the session done | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
-| `daemon.info` | Authenticated | None | `DaemonInfo` in `methods.ts`: `{release, protocol, pid, node, startedAt, uptimeS, clients, settings}`; `settings` are the effective values of `settings.json` after defaults |
+| `daemon.info` | Authenticated | None | `DaemonInfo` in `methods.ts`: `{release, protocol, pid, node, startedAt, uptimeS, clients, settings, supervisor}`; `settings` are the effective values of `settings.json` after defaults; `supervisor` `{kind, restart, restartsAfterStop, startedBy?}` says how the daemon was started (see [Stopping and restarting](#stopping-and-restarting)) |
+| `daemon.stop`, `daemon.restart` | CLI/UI | `{drainMs?}`: 0 to 60000, default 10000 | `DaemonShutdown` in `methods.ts`: `{action, started, pid, drainMs, supervisor}`, sent before the daemon drains; `started: false` with the `action` in progress when one was already requested |
 | `status` | Authenticated | None | `{release, sessions, watches, expiredWatches, collectors, overdueCollectors, budgets, callBudgets, plugins, connectionProblems, openPackets, clients}`; `connectionProblems` lists the current [sign-in problems](#sign-in-problems) as `{id, label, state, message, since, fix}`; a polled collector has `overdue: true` when `nextRun` is older than max(cadence, 60 s) and no read lease is live; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled. `expiredWatches` counts expired watches by `endReason` |
 | `source.read` | CLI/UI | `{source}` | `SourceEvidence` (see below) |
 | `source.observe` | CLI/UI | `{type, key}` | `{ok: true}` |
@@ -231,6 +232,36 @@ A live duplicate returns the existing watch rather than updating it. Removal
 leaves a tombstone: an agent cannot silently recreate a user-removed watch.
 Within 60 seconds, the actor that removed a watch can restore it, provided
 no replacement exists.
+
+## Stopping and restarting
+
+`daemon.stop` and `daemon.restart` are a planned stop, for user interfaces
+and `ssw stop`/`ssw restart` (which confirm unless `--yes`); bound session
+adapters are refused. After the reply, the daemon takes no new collector
+leases and starts no new deliveries, waits up to `drainMs` for reads and
+sends in progress to commit their results, then closes its clients and
+plugins, which cancels what is still running: such a read keeps its lease
+until the next daemon starts, and such a packet is reconciled as after any
+restart. It then releases its socket and lock and exits. Requests are still
+answered while it drains. Watches, pending updates and delivery state are
+kept in the store.
+
+What restarts the daemon depends on how it was started, reported as
+`daemon.info` `supervisor.kind`:
+
+| `kind` | Started by | `daemon.restart` | `daemon.stop` |
+| --- | --- | --- | --- |
+| `launchd` | The macOS login service from `ssw service install` (`KeepAlive`) | Exits; launchd starts the next daemon | Exits, and launchd starts it again (`restartsAfterStop`); unload the service with `launchctl bootout gui/$(id -u)/io.github.session-source-watcher` to stop it for good |
+| `systemd` | The Linux user service from `ssw service install` (`Restart=on-failure`) | Exits with 75; systemd starts the next daemon | Exits with 0; it stays stopped until the service is started |
+| `detached` | An adapter or the CLI on demand (Copilot, OpenCode and OpenChamber), or `ssw daemon --detach`; `startedBy` is `client`, `detach` or `restart` | Starts the next daemon detached, with the same command, once its lock and socket are released | Exits; a connected adapter starts a daemon again when it reconnects |
+| `foreground` | `ssw daemon` in a terminal | As `detached`: the next daemon runs detached, not in the terminal | Exits |
+
+OpenChamber has no daemon supervisor of its own: its OpenCode plugin starts
+the daemon on demand, so the daemon is `detached`, and the plugin reconnects
+after a stop or restart. The kind is detected from the process environment:
+`SSW_DAEMON_STARTED_BY` set by the starter, launchd's `XPC_SERVICE_NAME`
+equal to the service label, or systemd's `INVOCATION_ID` for the daemon's own
+process.
 
 ## Read-only source evidence
 

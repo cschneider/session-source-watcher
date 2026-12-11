@@ -419,6 +419,8 @@ npx ssw list --session <id>        # a session's watches, with origin and covera
 npx ssw pending --session <id>     # outstanding deliveries and delivery gaps
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
+npx ssw restart                    # drain and restart the daemon; watches are kept
+npx ssw stop                       # drain and stop the daemon
 npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
 npx ssw sources                    # GitHub and installed plugins; enable|disable <id>
 npx ssw connections                # one row per source and account: auth, budget, watches

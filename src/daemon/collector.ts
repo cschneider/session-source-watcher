@@ -72,6 +72,10 @@ export function ownChange(
 
 export class Collector {
   private readonly inFlight = new Map<string, number>();
+  /** Set while the daemon drains before a stop: no new leases. */
+  draining = false;
+  /** Scheduled reads in progress. */
+  private readonly reads = new Set<Promise<void>>();
   private directReads = 0;
   private readonly directAuthDeferrals = new Map<string, { until: number; credentialVersion: string | undefined }>();
   private readonly evidenceRoutes = new Map<string, { source: SourceEvidence["source"]; adapter: SourceAdapter; locator: unknown; account: string; budgetKey: string }>();
@@ -226,8 +230,19 @@ export class Collector {
     else this.inFlight.set(account, running - 1);
   }
 
+  /**
+   * Stop taking leases and wait up to `ms` for scheduled reads in progress to commit. Returns how
+   * many are still running; their leases are released when the next daemon starts.
+   */
+  async drain(ms: number): Promise<number> {
+    this.draining = true;
+    await settleWithin([...this.reads], ms);
+    return this.reads.size;
+  }
+
   /** Run every due collection group once; resolves when their reads committed. */
   async tick(): Promise<number> {
+    if (this.draining) return 0;
     const now = this.clock.now();
     this.expireSubscriptions(now);
     const groups = this.store.all<GroupRow>(
@@ -252,9 +267,12 @@ export class Collector {
       );
       if (!leased) continue;
       this.inFlight.set(group.account, running + 1);
-      reads.push(
-        this.read(group).finally(() => this.releaseAccount(group.account)),
-      );
+      const read: Promise<void> = this.read(group).finally(() => {
+        this.releaseAccount(group.account);
+        this.reads.delete(read);
+      });
+      this.reads.add(read);
+      reads.push(read);
     }
     await Promise.all(reads);
     return reads.length;
@@ -992,4 +1010,18 @@ function itemPayload(observation: DiffObservation, projection: Record<string, un
     projection: truncated ? {} : content,
     ...(truncated ? { projectionTruncated: true as const } : {}),
   };
+}
+
+/** Wait until every promise settled or `ms` passed. */
+export async function settleWithin(promises: Array<Promise<unknown>>, ms: number): Promise<void> {
+  if (!promises.length) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    Promise.allSettled(promises),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    }),
+  ]);
+  clearTimeout(timer);
 }

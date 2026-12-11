@@ -19,6 +19,10 @@ import { PluginManager, type BuiltInPlugin } from "../plugin/manager.js";
 import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
 import type { HostTimings } from "../plugin/host.js";
 import { Sources } from "./sources.js";
+import { processSupervisor, type Supervisor } from "./supervisor.js";
+
+/** How long a planned stop waits by default for reads and sends in progress. */
+export const DRAIN_MS = 10_000;
 
 /** How often connection states are re-evaluated for the sign-in signal. */
 export const CONNECTION_CHECK_MS = 30_000;
@@ -41,6 +45,8 @@ export interface DaemonOptions {
   builtIns?: BuiltInPlugin[];
   /** How long `watch.add` waits for a new watch's first read. Defaults to 0 in manual mode. */
   firstReadWaitMs?: number;
+  /** How the daemon was started and restarts; detected from the process environment by default. */
+  supervisor?: Supervisor;
 }
 
 function pidAlive(pid: number): boolean {
@@ -83,6 +89,12 @@ export class Daemon {
   private stopping = false;
   private collecting = false;
   onStop: () => void = () => {};
+  readonly supervisor: Supervisor;
+  /** The planned stop in progress, from `daemon.stop` or `daemon.restart`. */
+  private shutdown: Promise<void> | undefined;
+  private restarting = false;
+  /** The process exit code once stopped. */
+  exitCode = 0;
   private readonly pluginsReady: Promise<void>;
   private readonly settings: ReturnType<typeof readSettings>;
   private syncing = false;
@@ -118,6 +130,9 @@ export class Daemon {
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
     this.plugins.onSourcesChanged = (type, keys, account) => this.hints.changed(type, keys, account);
     this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
+    this.supervisor = options.supervisor ?? processSupervisor(options.paths.stateDir);
+    this.server.supervisor = this.supervisor.info;
+    this.server.onShutdown = (restart, drainMs) => this.plannedStop(restart, drainMs);
     this.server.plugins = this.plugins;
     this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
     this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
@@ -240,7 +255,7 @@ export class Daemon {
   }
 
   async collect(): Promise<void> {
-    if (this.collecting) return;
+    if (this.collecting || this.shutdown) return;
     this.collecting = true;
     try {
       await this.hints.tick().catch((error: unknown) => this.log.warn(`hints: ${String(error)}`));
@@ -271,6 +286,23 @@ export class Daemon {
     }
   }
 
+  /**
+   * A planned stop: take no new leases and start no new sends, let reads and sends in progress
+   * finish for up to `drainMs` (the rest are cancelled with their plugins), then stop. A restart
+   * then leaves the next start to the supervisor, or spawns the next daemon itself.
+   */
+  plannedStop(restart: boolean, drainMs = DRAIN_MS): void {
+    if (this.shutdown || this.stopping) return;
+    this.restarting = restart;
+    this.log.info(`daemon ${restart ? "restart" : "stop"} requested; draining for up to ${drainMs} ms`);
+    this.shutdown = (async () => {
+      for (const timer of this.timers) clearInterval(timer);
+      const [reads, sends] = await Promise.all([this.collector.drain(drainMs), this.delivery.drain(drainMs)]);
+      if (reads || sends) this.log.warn(`daemon ${restart ? "restart" : "stop"}: cancelling ${reads} reads and ${sends} sends still in progress`);
+      await this.stop();
+    })();
+  }
+
   async stop(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
@@ -291,6 +323,15 @@ export class Daemon {
         unlinkSync(this.options.paths.socket);
       } catch {
         // Already gone.
+      }
+    }
+    this.exitCode = this.supervisor.exitCode(this.restarting);
+    if (this.restarting) {
+      try {
+        this.supervisor.restart();
+        this.log.info(`daemon restarting (${this.supervisor.info.restart === "supervisor" ? this.supervisor.info.kind : "respawned"})`);
+      } catch (error) {
+        this.log.error(`daemon restart: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     this.onStop();

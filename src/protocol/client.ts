@@ -60,7 +60,7 @@ export function startDaemon(command: readonly string[], paths: Paths): Promise<v
   mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
   const stderr = openSync(join(paths.stateDir, "daemon.stderr.log"), "a", 0o600);
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: process.env });
+    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: { ...process.env, SSW_DAEMON_STARTED_BY: "client" } });
     child.once("error", (error) => reject(Object.assign(new Error(`Could not start "${command.join(" ")}": ${error.message}`), { code: (error as NodeJS.ErrnoException).code })));
     child.once("spawn", () => resolve());
     child.unref();

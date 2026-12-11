@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { settleWithin } from "./collector.js";
 import type { Clock } from "../core/clock.js";
 import { ulid } from "../core/ids.js";
 import { renderPacket, type RenderEvent, type RenderGroup } from "../core/render.js";
@@ -98,6 +99,10 @@ export class Delivery {
   private readonly links = new Map<string, AdapterLink>();
   private readonly reconciledAt = new Map<string, number>();
   private readonly running = new Set<string>();
+  /** Delivery loops in progress, by lane. */
+  private readonly lanes = new Map<string, Promise<void>>();
+  /** Set while the daemon drains before a stop: no new sends. */
+  draining = false;
   private readonly gapRecovery = new WeakMap<AdapterLink, GapRecovery>();
 
   constructor(
@@ -132,8 +137,19 @@ export class Delivery {
     return this.current(link) && this.links.delete(link.bindingId);
   }
 
+  /**
+   * Start no new sends and wait up to `ms` for sends in progress to record the receiver's answer,
+   * so they are not left unconfirmed. Returns how many are still running.
+   */
+  async drain(ms: number): Promise<number> {
+    this.draining = true;
+    await settleWithin([...this.lanes.values()], ms);
+    return this.lanes.size;
+  }
+
   /** Run every binding's delivery loop once; resolves when sends settled. */
   async tick(): Promise<void> {
+    if (this.draining) return;
     const now = this.clock.now();
     this.housekeeping(now);
     const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status = 'connected'");
@@ -197,15 +213,20 @@ export class Delivery {
 
   private async runLane(bindingId: string, mode: DeliveryMode): Promise<void> {
     const lane = `${bindingId}:${mode}`;
-    if (this.running.has(lane)) return;
+    if (this.draining || this.running.has(lane)) return;
     this.running.add(lane);
-    try {
-      await this.step(bindingId, mode, lane);
-    } catch (error) {
-      this.log.error(`delivery ${lane}: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      this.running.delete(lane);
-    }
+    const run = (async () => {
+      try {
+        await this.step(bindingId, mode, lane);
+      } catch (error) {
+        this.log.error(`delivery ${lane}: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        this.running.delete(lane);
+        this.lanes.delete(lane);
+      }
+    })();
+    this.lanes.set(lane, run);
+    await run;
   }
 
   private async step(bindingId: string, mode: DeliveryMode, lane: string): Promise<void> {
