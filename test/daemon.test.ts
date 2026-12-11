@@ -834,6 +834,20 @@ describe("daemon restart", () => {
 });
 
 describe("daemon regressions", () => {
+  it("reports a collector without an active watch as idle, not as scheduled", async () => {
+    const watch = await addWatch();
+    await cycle();
+    let status = await adapter.request<{ collectors: Array<{ state: string; nextRun: string | null }> }>("status");
+    assert.equal(status.collectors[0]?.state, "active");
+    assert.ok(status.collectors[0]?.nextRun);
+    await adapter.request("watch.pause", { watch: watch.id });
+    h.clock.advance(3_600_000);
+    await h.daemon.collect();
+    status = await adapter.request<{ collectors: Array<{ state: string; nextRun: string | null }> }>("status");
+    assert.equal(status.collectors[0]?.state, "idle");
+    assert.equal(status.collectors[0]?.nextRun, null);
+  });
+
   it("keeps the baseline when the first read of a unit fails", async () => {
     h.source.items = [h.source.comment("1", "existing"), h.source.comment("2", "existing too")];
     h.source.fail = { kind: "server", message: "502" };

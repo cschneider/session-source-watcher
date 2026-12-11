@@ -45,7 +45,7 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `session.bind` | Adapter | `{harness, hostId, nativeSessionId, label?, tier, capabilities?}`; tier is `message`, `next-turn` or `pull` | `{bindingId, epoch, capabilities?}` |
 | `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived` or `resumed` | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
-| `status` | Authenticated | None | `{sessions, watches, collectors, budgets, callBudgets, plugins, openPackets, clients}` |
+| `status` | Authenticated | None | `{sessions, watches, collectors, budgets, callBudgets, plugins, openPackets, clients}`; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled |
 | `source.read` | CLI/UI | `{source}` | `SourceEvidence` (see below) |
 | `source.observe` | CLI/UI | `{type, key}` | `{ok: true}` |
 | `source.unobserve` | CLI/UI | `{type, key}` | `{removed: boolean}` |
