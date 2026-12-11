@@ -5,7 +5,7 @@
  * indexes and backfills them, so a release that knows only the previous schema still works on the
  * result. Every other migration raises the minimum compatible schema to its own version.
  */
-export const ADDITIVE: ReadonlySet<number> = new Set([14]);
+export const ADDITIVE: ReadonlySet<number> = new Set([14, 15]);
 
 /** The lowest schema a release must know to use a database at `version`. */
 export function minimumSchema(version: number): number {
