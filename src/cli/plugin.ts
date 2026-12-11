@@ -181,15 +181,15 @@ export async function pluginDoctor(check: (label: string, ok: boolean, detail: s
     const changed = verifyFiles(plugin);
     const live = status?.find((entry) => entry.name === plugin.name);
     const reason = live?.disabledReason ?? plugin.disabledReason;
-    if (changed.length) healthy &&= check(`Plugin ${plugin.name}`, false, `files changed since installation (${changed.slice(0, 3).join(", ")}); run "ssw plugin install <dir>" again`);
-    else if (live?.error) healthy &&= check(`Plugin ${plugin.name}`, false, live.error);
+    if (changed.length) healthy = check(`Plugin ${plugin.name}`, false, `files changed since installation (${changed.slice(0, 3).join(", ")}); run "ssw plugin install <dir>" again`);
+    else if (live?.error) healthy = check(`Plugin ${plugin.name}`, false, live.error);
     else if (!plugin.enabled) {
-      if (reason) healthy &&= check(`Plugin ${plugin.name}`, false, `disabled: ${reason}; fix it, then run "ssw plugin enable ${plugin.name}"`);
+      if (reason) healthy = check(`Plugin ${plugin.name}`, false, `disabled: ${reason}; fix it, then run "ssw plugin enable ${plugin.name}"`);
       else check(`Plugin ${plugin.name}`, true, `${plugin.version}, disabled`);
     } else check(`Plugin ${plugin.name}`, true, `${plugin.version}, ${live ? live.state : "enabled"}`);
     for (const account of live?.accounts ?? []) {
       if (account.state !== "sign-in-required") continue;
-      healthy &&= check(`Plugin ${plugin.name} account ${account.account}`, false,
+      healthy = check(`Plugin ${plugin.name} account ${account.account}`, false,
         `sign-in required${account.message ? ` (${account.message})` : ""}; run "${live?.signIn ?? `ssw plugin run ${plugin.name} <sign-in command>`}"`);
     }
   }

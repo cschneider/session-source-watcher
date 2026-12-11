@@ -197,7 +197,11 @@ function describeService(status: ServiceStatus | undefined): string {
   return `Login service (${status.manager}): ${status.installed ? `installed at ${status.path}` : "file missing"}, ${status.active ? "active" : "not active"}${status.restartsAfterExit ? `, restarted by ${status.manager} after any exit` : ""}.`;
 }
 
+/** Failed `check` lines of the current `ssw doctor` run. */
+let failedChecks = 0;
+
 function check(label: string, ok: boolean, detail: string): boolean {
+  if (!ok) failedChecks++;
   console.log(`${ok ? "ok  " : "FAIL"}  ${label}: ${detail}`);
   return ok;
 }
@@ -231,14 +235,15 @@ function accounts(args: string[]): void {
 
 async function doctor(): Promise<void> {
   const paths = resolvePaths();
-  let healthy = true;
+  // Every check runs, whatever failed before it; the exit code reflects all of them.
+  failedChecks = 0;
   const state = activation(paths, dirname(script));
   check("Activation", true, state.active ? `on (${state.reason})` : `off (${state.reason}); run "ssw enable" to turn it on`);
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
-  healthy &&= check("Node.js", major > 22 || (major === 22 && minor >= 13), process.versions.node);
+  check("Node.js", major > 22 || (major === 22 && minor >= 13), process.versions.node);
   try {
     const mode = statSync(paths.stateDir).mode & 0o777;
-    healthy &&= check("State directory", (mode & 0o077) === 0, `${paths.stateDir} (mode ${mode.toString(8)})`);
+    check("State directory", (mode & 0o077) === 0, `${paths.stateDir} (mode ${mode.toString(8)})`);
   } catch {
     check("State directory", true, `${paths.stateDir} (created on first start)`);
   }
@@ -271,16 +276,16 @@ async function doctor(): Promise<void> {
     const who = login ? `${login} on ${host}` : host;
     const required = host !== "github.com" || !!login;
     if (ok) check("GitHub CLI credentials", true, `gh auth token works for ${who}`);
-    else if (required) healthy &&= check("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host}"`);
+    else if (required) check("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host}"`);
     else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests, issues and branches)`);
   }
-  healthy &&= await pluginDoctor(check);
+  await pluginDoctor(check);
   {
     const { serviceStatus } = await import("../daemon/service.js");
     const service = await serviceStatus();
     // Installed but not loaded means the daemon does not start at login as intended.
     const ok = !service || !service.installed || service.active;
-    healthy &&= check("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
+    check("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
   }
   if (status) {
     check("Daemon", true, `release ${status.release ?? "unknown"}, ${status.watches} active watches, ${status.sessions} connected sessions`);
@@ -290,17 +295,20 @@ async function doctor(): Promise<void> {
     }
     for (const problem of status.connectionProblems ?? []) {
       const what = problem.state === "denied" ? "access denied" : "needs sign-in";
-      healthy &&= check(`Connection ${problem.id}`, false,
+      check(`Connection ${problem.id}`, false,
         `${what} since ${problem.since}${problem.fix ? `; run "${problem.fix}"` : problem.message ? `: ${problem.message}` : ""}`);
     }
     for (const collector of status.collectors) {
       if (collector.state === "idle" || collector.state === "disabled") continue;
-      healthy &&= check(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
+      check(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
     }
   } else {
     check("Daemon", true, `not running; it starts on demand (socket ${paths.socket})`);
   }
-  if (!healthy) process.exitCode = 1;
+  if (failedChecks) {
+    console.log(`${failedChecks} ${failedChecks === 1 ? "check" : "checks"} failed.`);
+    process.exitCode = 1;
+  }
 }
 
 function installService(): void {
