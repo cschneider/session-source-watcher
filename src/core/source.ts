@@ -103,6 +103,11 @@ export interface ReadResult {
   terminal?: string | undefined;
   /** Optional chat transition to queue atomically when this read confirms termination. */
   terminalEvent?: { category: string; summary: Record<string, string | number> };
+  /**
+   * How to report the terminal state to a watch added after the source had finished, such as a
+   * failed run with its failing jobs; a generic finish report without it.
+   */
+  finishedReport?: { category: string; summary: Record<string, string | number>; urgency?: Urgency };
   /** Seconds until each read unit is due again. */
   nextDueS?: Record<string, number>;
   rateLimit?: { remaining: number; limit: number; resetAt: number };

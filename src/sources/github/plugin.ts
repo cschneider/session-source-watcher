@@ -311,6 +311,7 @@ export class GitHubPlugin implements InProcessPlugin {
     const units: Record<string, unknown> = {};
     // Items after this read, for the status: stored items overlaid with what the read returned.
     const after = new Map<string, StatusItem>([...known].map(([key, item]) => [key, { projection: item.projection, summary: item.summary }]));
+    const categoryOf = new Map<string, string>([...known].map(([key, item]) => [key, String(item.summary["category"] ?? "")]));
     for (const [unit, outcome] of Object.entries(result.units)) {
       if (!("items" in outcome)) {
         units[unit] = outcome;
@@ -325,7 +326,10 @@ export class GitHubPlugin implements InProcessPlugin {
         partial = true;
       }
       const converted = items.map((item) => this.item(adapter, item, known.get(item.key), account, itemUrgency));
-      for (const item of items) after.set(item.key, { projection: item.projection, summary: item.summary });
+      for (const item of items) {
+        after.set(item.key, { projection: item.projection, summary: item.summary });
+        categoryOf.set(item.key, item.category);
+      }
       if (!partial && outcome.outcome === "partial" && result.terminal && !result.error) {
         // A finished source whose unit GitHub never lists completely (a run's job count that
         // never matches): what was read is final. A delta keeps unread items and lets the
@@ -358,11 +362,36 @@ export class GitHubPlugin implements InProcessPlugin {
       ...(evidence ? { evidence } : {}),
       ...(result.terminal ? { terminal: result.terminal } : {}),
       ...(result.terminalEvent ? { terminalEvent: { category: result.terminalEvent.category, summary: boundedSummary(result.terminalEvent.summary) } } : {}),
+      ...(result.terminal ? this.finishedReport(adapter, after, categoryOf, status) : {}),
       ...(result.calls !== undefined ? { calls: Math.min(10_000, result.calls) } : {}),
       ...(result.rateLimit ? { rateLimit: result.rateLimit } : {}),
       ...(result.error ? { error: { kind: result.error.kind, message: result.error.message.slice(0, 500),
         ...(result.error.retryAfterS ? { retryAfterS: Math.max(1, Math.min(86_400, Math.round(result.error.retryAfterS))) } : {}) } } : {}),
     };
+  }
+
+  /**
+   * What a watch added after the source finished is told: the items GitHub reports for a finished
+   * run or commit (the run and its failing jobs, the combined checks), at their urgency, so a
+   * failure stays urgent and names what failed.
+   */
+  private finishedReport(adapter: SourceAdapter, items: ReadonlyMap<string, StatusItem>, categoryOf: ReadonlyMap<string, string>,
+    status: { summary?: string } | undefined): { finishedReport?: unknown } {
+    const keys = adapter.baselineItems?.(items) ?? [];
+    const selected = keys.map((key) => ({ key, item: items.get(key), category: categoryOf.get(key) ?? "" }))
+      .filter((entry): entry is { key: string; item: StatusItem; category: string } => !!entry.item && adapter.categories.includes(entry.category));
+    const [primary, ...others] = selected;
+    if (!primary) return {};
+    const rank: Record<Urgency, number> = { passive: 0, low: 1, batched: 2, immediate: 3 };
+    const urgency = selected.map((entry) => adapter.urgency(entry.category, entry.item.summary, "existing"))
+      .reduce((best, next) => rank[next] > rank[best] ? next : best, "passive" as Urgency);
+    const names = others.map((entry) => String(entry.item.summary["what"] ?? entry.key)).filter(Boolean);
+    // Without failing items of their own (a commit's combined checks), the status names what failed.
+    const failing = names.length ? `failing: ${names.slice(0, 10).join(", ")}${names.length > 10 ? `, ${names.length - 10} more` : ""}`
+      : /failing: /.test(status?.summary ?? "") ? status!.summary!.slice(status!.summary!.indexOf("failing: ")) : undefined;
+    const summary = boundedSummary({ ...primary.item.summary, ...(failing ? { quote: failing } : {}) });
+    delete summary["category"];
+    return { finishedReport: { category: primary.category, summary, urgency: urgency === "passive" ? "batched" : urgency } };
   }
 
   /** One observed item with the urgency and own-change rules GitHub applies to it. */

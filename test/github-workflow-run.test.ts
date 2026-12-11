@@ -184,9 +184,9 @@ it("reports a run that had already failed when the watch is added once, and comp
     await h.daemon.collect();
     await poll();
     const events = await pending();
-    // Reported once through the generic finish report, with the run's status as detail.
-    assert.deepEqual(events.map((e) => [e.summary.what, e.summary.detail]), [["finished", "Failed"]]);
-    assert.ok(events.every((e) => e.urgency === "batched"));
+    // Reported once, as the run with its failing jobs, at once.
+    assert.deepEqual(events.map((e) => [e.summary.what, e.summary.quote]), [["run", "failing: job test"]]);
+    assert.ok(events.every((e) => e.urgency === "immediate"));
     assert.equal((await watch(added.id)).state, "completed");
   } finally {
     client.close();
@@ -349,7 +349,7 @@ it("reports a finished run once even when the first read failed", async () => {
     await h.daemon.collect();
     actions.runStatus = 200;
     await poll(400_000); await poll(400_000);
-    assert.ok((await pending()).some((e) => e.summary.what === "finished" && e.summary.detail === "Failed"));
+    assert.ok((await pending()).some((e) => e.summary.what === "run" && e.urgency === "immediate"));
   } finally {
     client.close();
     await h.cleanup();

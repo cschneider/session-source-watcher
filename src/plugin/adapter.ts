@@ -263,6 +263,7 @@ export class PluginSource implements SourceAdapter<unknown> {
       else this.host.log("warn", `terminal state ${reply.terminal} is not declared in defaults.until; ignored`);
     }
     if (reply.terminalEvent) result.terminalEvent = reply.terminalEvent;
+    if (reply.finishedReport) result.finishedReport = reply.finishedReport as NonNullable<ReadResult["finishedReport"]>;
     if (reply.evidence !== undefined) {
       const evidence = this.evidence(reply.evidence);
       if (evidence) result.evidence = evidence;
@@ -297,6 +298,9 @@ export class PluginSource implements SourceAdapter<unknown> {
 
   /** Rules the schema cannot express; a violation fails the whole read. */
   private invalid(reply: PluginReadResult, due: ReadonlySet<string>): string | undefined {
+    if (reply.finishedReport && !this.categories.includes(reply.finishedReport.category)) {
+      return `finishedReport.category: ${reply.finishedReport.category} is not declared`;
+    }
     if (reply.terminalEvent && !this.categories.includes(reply.terminalEvent.category)) {
       return `terminalEvent.category: ${reply.terminalEvent.category} is not declared`;
     }

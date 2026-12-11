@@ -218,6 +218,8 @@ export const readResult = def("ReadResult", z.object({
   evidence: evidence.optional(),
   terminal: z.string().min(1).max(50).optional(),
   terminalEvent: z.object({ category, summary }).strict().optional(),
+  finishedReport: z.object({ category, summary, urgency: urgency.optional() }).strict().optional()
+    .describe("With terminal: how to report the finish to a watch added after the source had finished, such as a failed run with its failing jobs"),
   calls: z.number().int().nonnegative().max(10_000).optional(),
   rateLimit: z.object({ remaining: z.number().int().nonnegative(), limit: z.number().int().positive(), resetAt: epochMs }).strict().optional(),
   error: z.object({

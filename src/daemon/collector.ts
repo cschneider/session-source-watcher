@@ -895,12 +895,13 @@ export class Collector {
       // when the source sends no terminal event.
       const finished = !terminalEvent && this.store.get(
         "SELECT 1 FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'", current.id, `finished:${subscription.id}`)
-        ? finishedEvent(adapter, changes, terminal, current) : undefined;
-      const event = terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
+        ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : undefined;
+      const event: { category: string; summary: Record<string, string | number>; urgency?: Urgency } | undefined =
+        terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
       if (event) {
         const { category, summary } = event;
         const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
-        const urgency = policy.urgency?.[category] ?? adapter.urgency(category, summary, "transition");
+        const urgency = policy.urgency?.[category] ?? event.urgency ?? adapter.urgency(category, summary, "transition");
         const observation = ulid(now);
         this.store.run(
           `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
@@ -945,8 +946,10 @@ export function evidenceView(source: SourceEvidence["source"], result: ReadResul
 }
 
 /** The generic report of a finish: the status the source last showed, or the terminal state. */
-function finishedEvent(adapter: SourceAdapter, changes: readonly string[], terminal: string, group: GroupRow):
-  { category: string; summary: Record<string, string | number> } | undefined {
+function finishedEvent(adapter: SourceAdapter, changes: readonly string[], terminal: string, group: GroupRow,
+  report: ReadResult["finishedReport"]): { category: string; summary: Record<string, string | number>; urgency?: Urgency } | undefined {
+  // The source's own report, such as a failed run with its failing jobs, when the watch selected its category.
+  if (report && changes.includes(report.category)) return report;
   const category = changes.includes("state") ? "state" : adapter.units.map((unit) => unit.category).find((candidate) => changes.includes(candidate));
   if (!category) return undefined;
   const label = group.status_json ? safeStatus(json<SourceStatus>(group.status_json, undefined as never))?.label : undefined;
