@@ -4287,7 +4287,7 @@ async function connectDaemon(options) {
     } catch (error) {
       const denied = accessError(error, paths);
       if (denied) throw denied;
-      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`);
+      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`, { cause: error });
       if (!started) {
         started = true;
         try {
@@ -4415,6 +4415,8 @@ var WatcherRoutes = class {
   revision = 0;
   changeWaiters = /* @__PURE__ */ new Set();
   signIns = /* @__PURE__ */ new Map();
+  /** The last plugin sync started from the page; it can outlast a page request, so the page polls it. */
+  sync = { running: false };
   /** Routes under `/watcher`; anything else is not this module's. */
   static matches(path) {
     return path === "/watcher" || path.startsWith("/watcher/");
@@ -4427,6 +4429,8 @@ var WatcherRoutes = class {
       if (!post && path === "/watcher/changed") return { status: 200, data: await this.changed(Number(url.searchParams.get("after") ?? -1)) };
       if (post && path === "/watcher/restart") return { status: 200, data: await this.once((c) => c.request("daemon.restart", {}, 5e3)) };
       if (post && path === "/watcher/refresh") return { status: 200, data: await this.refreshAll() };
+      if (post && path === "/watcher/plugins/sync") return { status: 200, data: this.startSync() };
+      if (!post && path === "/watcher/plugins/sync") return { status: 200, data: this.sync };
       if (post && path === "/watcher/prune") return { status: 200, data: await this.prune(parseJson(body2)) };
       const source = /^\/watcher\/sources\/(enable|disable)$/.exec(path);
       if (post && source) {
@@ -4474,8 +4478,9 @@ var WatcherRoutes = class {
         sources,
         connections,
         totals: {
-          sessions: status.sessions,
-          watches: status.watches,
+          sessions: status.watchingSessions,
+          watches: status.liveWatches,
+          active: status.watches,
           collectors: status.collectors.length,
           overdue: status.overdueCollectors,
           pending: status.openPackets,
@@ -4537,6 +4542,16 @@ var WatcherRoutes = class {
       }
       return { sessions: sessions.length, refreshed };
     });
+  }
+  startSync() {
+    if (this.sync.running) return { running: true };
+    this.sync = { running: true };
+    void this.once((c) => c.request("plugins.sync", {}, 3e5)).then((result) => {
+      this.sync = { running: false, result };
+    }).catch((error) => {
+      this.sync = { running: false, error: error instanceof RemoteError ? error.message : "The plugin sync did not finish" };
+    });
+    return { running: true };
   }
   prune(input2) {
     const params = pruneInput.parse(input2);

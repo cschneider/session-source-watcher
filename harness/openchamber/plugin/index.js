@@ -4317,7 +4317,7 @@ async function connectDaemon(options) {
     } catch (error) {
       const denied = accessError(error, paths);
       if (denied) throw denied;
-      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`);
+      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`, { cause: error });
       if (!started) {
         started = true;
         try {

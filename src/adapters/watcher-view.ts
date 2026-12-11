@@ -5,7 +5,8 @@ import type { AuthorizeProgressStep, ConnectionView, DaemonInfo, SourceView } fr
 /** What the service sends for `GET /watcher`: the daemon, its totals, sources and connections. */
 export interface WatcherOverview {
   info: DaemonInfo;
-  totals: { sessions: number; watches: number; collectors: number; overdue: number; pending: number; problems: number };
+  /** `watches` are live (active, paused or suspended), `active` the active ones; `sessions` have live watches. */
+  totals: { sessions: number; watches: number; active: number; collectors: number; overdue: number; pending: number; problems: number };
   sources: SourceView[];
   connections: ConnectionView[];
 }
@@ -38,11 +39,36 @@ export function authBadge(auth: ConnectionView["auth"]["state"]): Badge {
   }
 }
 
-/** The status dot of the header: red when a connection needs attention, amber when collectors are overdue. */
-export function daemonTone(overview: WatcherOverview): Tone {
-  if (overview.totals.problems) return "error";
-  if (overview.totals.overdue) return "warning";
-  return "success";
+/** The status dot of the header: green while the daemon answers; problems are counted separately. */
+export function daemonTone(overview: WatcherOverview | undefined): Tone {
+  return overview ? "success" : "error";
+}
+
+/** Header badges for what needs attention: sign-in problems and overdue collectors. */
+export function attention(overview: WatcherOverview): Badge[] {
+  const badges: Badge[] = [];
+  const { problems, overdue } = overview.totals;
+  if (problems) badges.push({ label: `${problems} need${problems === 1 ? "s" : ""} sign-in`, tone: "warning" });
+  if (overdue) badges.push({ label: `${overdue} overdue`, tone: "warning" });
+  return badges;
+}
+
+/** "58 watches · 43 active". */
+export function watchTotals(totals: WatcherOverview["totals"]): string {
+  return `${totals.watches} watch${totals.watches === 1 ? "" : "es"} · ${totals.active} active`;
+}
+
+/** Plugin sync outcomes as display lines. */
+export function syncLines(outcomes: Array<{ repo: string; result: string; name?: string; version?: string; previous?: string; error?: string }>): Array<{ text: string; tone: Tone }> {
+  return outcomes.map((o) => {
+    const name = o.name ?? o.repo;
+    switch (o.result) {
+      case "installed": return { text: `${name}: installed ${o.version ?? ""}`.trim(), tone: "success" };
+      case "upgraded": return { text: `${name}: ${o.previous ?? "?"} → ${o.version ?? "?"}`, tone: "success" };
+      case "current": return { text: `${name}: up to date${o.version ? ` (${o.version})` : ""}`, tone: "muted" };
+      default: return { text: `${name}: ${o.error ?? "failed"}`, tone: "error" };
+    }
+  });
 }
 
 /** How the daemon is supervised, as one line; names the login service when one is installed. */

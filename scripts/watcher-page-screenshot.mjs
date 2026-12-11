@@ -117,6 +117,10 @@ try {
   await frame.locator(".panel").waitFor();
   await frame.locator(".card.head").screenshot({ path: join(out, "4-prune-preview.png") });
   await frame.getByRole("button", { name: "Cancel" }).click();
+  await frame.getByRole("button", { name: "Update plugins" }).click();
+  await frame.locator(".panel").getByRole("button", { name: "Close" }).waitFor({ timeout: 300_000 });
+  await frame.locator(".card.head").screenshot({ path: join(out, "7-update-plugins.png") });
+  await frame.locator(".panel").getByRole("button", { name: "Close" }).click();
   await frame.getByRole("button", { name: "Restart…" }).click();
   await frame.locator(".card.head").screenshot({ path: join(out, "5-restart-confirm.png") });
   await frame.getByRole("button", { name: "Cancel" }).click();

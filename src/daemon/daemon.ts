@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { ERR, RemoteError } from "../protocol/connection.js";
+import type { PluginSyncResult } from "../protocol/methods.js";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { connect } from "node:net";
 import { systemClock, type Clock } from "../core/clock.js";
@@ -133,6 +135,7 @@ export class Daemon {
     this.supervisor = options.supervisor ?? processSupervisor(options.paths.stateDir);
     this.server.supervisor = this.supervisor.info;
     this.server.onShutdown = (restart, drainMs) => this.plannedStop(restart, drainMs);
+    this.server.syncPlugins = () => this.runPluginSync();
     this.server.plugins = this.plugins;
     this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
     this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
@@ -225,17 +228,27 @@ export class Daemon {
 
   /** Install or upgrade the plugins in the configured list; failures are logged, never fatal. */
   async syncPlugins(): Promise<void> {
+    try {
+      await this.runPluginSync();
+    } catch (error) {
+      this.log.warn(`plugin sync: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** `plugins.sync`, and the periodic sync: install or upgrade the listed plugins, then reload them if any changed. */
+  async runPluginSync(): Promise<PluginSyncResult> {
     const list = this.settings.pluginList;
-    if (!list || this.syncing) return;
+    if (!list) throw new RemoteError(ERR.refused, "No plugin list is configured: set pluginList in the watcher settings");
+    if (this.syncing) throw new RemoteError(ERR.refused, "A plugin sync is already running");
     this.syncing = true;
     try {
       const outcomes = await syncPlugins(this.options.paths, readPluginList(list), {
         builtIn: this.options.sources.builtIn().map((adapter) => ({ type: adapter.type, ...(adapter.hosts ? { hosts: adapter.hosts } : {}) })),
       });
       for (const outcome of outcomes) (outcome.result === "failed" ? this.log.warn : this.log.info).call(this.log, `plugin sync: ${describeOutcome(outcome)}`);
-      if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) await this.plugins.reload();
-    } catch (error) {
-      this.log.warn(`plugin sync: ${error instanceof Error ? error.message : String(error)}`);
+      const reloaded = outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded");
+      if (reloaded) await this.plugins.reload();
+      return { list, outcomes, reloaded };
     } finally {
       this.syncing = false;
     }

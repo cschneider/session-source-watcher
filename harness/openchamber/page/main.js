@@ -2238,9 +2238,32 @@ ${GUEST_UI_LOOK_CSS}`;
     }
   }
   function daemonTone(overview2) {
-    if (overview2.totals.problems) return "error";
-    if (overview2.totals.overdue) return "warning";
-    return "success";
+    return overview2 ? "success" : "error";
+  }
+  function attention(overview2) {
+    const badges = [];
+    const { problems, overdue } = overview2.totals;
+    if (problems) badges.push({ label: `${problems} need${problems === 1 ? "s" : ""} sign-in`, tone: "warning" });
+    if (overdue) badges.push({ label: `${overdue} overdue`, tone: "warning" });
+    return badges;
+  }
+  function watchTotals(totals) {
+    return `${totals.watches} watch${totals.watches === 1 ? "" : "es"} \xB7 ${totals.active} active`;
+  }
+  function syncLines(outcomes) {
+    return outcomes.map((o) => {
+      const name = o.name ?? o.repo;
+      switch (o.result) {
+        case "installed":
+          return { text: `${name}: installed ${o.version ?? ""}`.trim(), tone: "success" };
+        case "upgraded":
+          return { text: `${name}: ${o.previous ?? "?"} \u2192 ${o.version ?? "?"}`, tone: "success" };
+        case "current":
+          return { text: `${name}: up to date${o.version ? ` (${o.version})` : ""}`, tone: "muted" };
+        default:
+          return { text: `${name}: ${o.error ?? "failed"}`, tone: "error" };
+      }
+    });
   }
   function supervisorLine(info) {
     const sup = info.supervisor;
@@ -2399,6 +2422,7 @@ a{color:var(--primary-text,#0969da)}
   var error = "";
   var notice = "";
   var panel = null;
+  var sync = { running: false };
   var prune = null;
   var busy = /* @__PURE__ */ new Set();
   var expanded = /* @__PURE__ */ new Set();
@@ -2469,16 +2493,17 @@ a{color:var(--primary-text,#0969da)}
     const title = el2("h1");
     title.append(dot(daemonTone(data)), el2("span", void 0, "Session Source Watcher"));
     badge(title, data.info.release, "muted");
+    for (const item of attention(data)) badge(title, item.label, item.tone);
     card.append(title);
-    card.append(el2("div", "sub muted small", `Up ${formatUptime(data.info.uptimeS)} \xB7 ${data.info.clients} client${data.info.clients === 1 ? "" : "s"} connected \xB7 pid ${data.info.pid}`));
+    card.append(el2("div", "sub muted small", `Up ${formatUptime(data.info.uptimeS)} \xB7 ${data.info.clients} IPC client${data.info.clients === 1 ? "" : "s"} connected (adapters, UIs, CLI) \xB7 pid ${data.info.pid}`));
     card.append(el2("div", "sub muted small", supervisorLine(data.info)));
     const stats = el2("div", "stats");
-    stat(stats, "active watches", data.totals.watches);
-    stat(stats, "sessions", data.totals.sessions);
+    stat(stats, watchTotals(data.totals).replace(/^\d+ /, ""), data.totals.watches);
+    stat(stats, "agent sessions with watches", data.totals.sessions);
     stat(stats, "collectors", data.totals.collectors);
     stat(stats, "overdue", data.totals.overdue, data.totals.overdue ? "warn" : "");
     stat(stats, "pending deliveries", data.totals.pending);
-    stat(stats, "sign-in problems", data.totals.problems, data.totals.problems ? "bad" : "");
+    stat(stats, "sign-in problems", data.totals.problems, data.totals.problems ? "warn" : "");
     card.append(stats);
     const actions = el2("div", "actions");
     button2(actions, "Check all now", () => void act("refresh", async () => {
@@ -2486,6 +2511,18 @@ a{color:var(--primary-text,#0969da)}
       notice = `Brought ${result.refreshed} collector${result.refreshed === 1 ? "" : "s"} forward in ${result.sessions} session${result.sessions === 1 ? "" : "s"}.`;
       setTimeout(() => void load(), 2e3);
     }), "outline", "refresh");
+    button2(actions, "Update plugins", () => void act("sync", async () => {
+      await call("POST", "/watcher/plugins/sync");
+      panel = "sync";
+      sync = { running: true };
+      render();
+      while (sync.running) {
+        await new Promise((resolve) => setTimeout(resolve, 2e3));
+        sync = await call("GET", "/watcher/plugins/sync");
+        render();
+      }
+      if (sync.result?.reloaded) await load();
+    }), "outline", "sync");
     button2(actions, "Prune finished\u2026", () => void act("prune", async () => {
       const result = await call("POST", "/watcher/prune", { dryRun: true });
       prune = prunePreview(result.candidates);
@@ -2510,6 +2547,24 @@ a{color:var(--primary-text,#0969da)}
       const kv = el2("div", "kv");
       for (const row of settingsRows(data.info.settings)) kv.append(el2("span", "muted", row.key), el2("span", "mono", row.value));
       box.append(kv);
+    } else if (panel === "sync") {
+      if (sync.running) box.append(el2("div", "muted", "Checking the plugin list for new releases\u2026"));
+      else if (sync.error) box.append(el2("div", "err", sync.error));
+      else if (sync.result) {
+        box.append(el2("div", "small muted", `From ${sync.result.list}${sync.result.reloaded ? " \xB7 plugins reloaded" : ""}`));
+        if (!sync.result.outcomes.length) box.append(el2("div", "muted", "The plugin list is empty."));
+        for (const line of syncLines(sync.result.outcomes)) {
+          const row = el2("div", "small");
+          row.append(dot(line.tone), el2("span", void 0, ` ${line.text}`));
+          box.append(row);
+        }
+      }
+      const actions = el2("div", "actions");
+      if (!sync.running) button2(actions, "Close", () => {
+        panel = null;
+        render();
+      }, "ghost");
+      box.append(actions);
     } else if (panel === "restart") {
       box.append(el2("div", void 0, "Restart the watcher daemon? Reads and deliveries in progress get 10 seconds to finish; watches and pending updates are kept."));
       const actions = el2("div", "actions");

@@ -4,7 +4,7 @@
 // daemon methods (restart, prune, enable/disable, sign-in) stay with the user.
 import { z } from "zod";
 import { ERR, RemoteError, type Connection } from "../../protocol/connection.js";
-import type { ConnectionAuthorizeProgress, ConnectionAuthorizeStarted, ConnectionView, DaemonInfo, PruneResult, SourceView } from "../../protocol/methods.js";
+import type { PluginSyncResult, ConnectionAuthorizeProgress, ConnectionAuthorizeStarted, ConnectionView, DaemonInfo, PruneResult, SourceView } from "../../protocol/methods.js";
 import { connectionRef, sourceRef } from "../../protocol/methods.js";
 import type { WatcherOverview } from "../watcher-view.js";
 
@@ -35,6 +35,8 @@ export class WatcherRoutes {
   private revision = 0;
   private readonly changeWaiters = new Set<() => void>();
   private readonly signIns = new Map<string, SignIn>();
+  /** The last plugin sync started from the page; it can outlast a page request, so the page polls it. */
+  private sync: { running: boolean; result?: PluginSyncResult; error?: string } = { running: false };
 
   constructor(private readonly connect: () => Promise<Connection>, private readonly longPollMs = LONG_POLL_MS) {}
 
@@ -51,6 +53,8 @@ export class WatcherRoutes {
       if (!post && path === "/watcher/changed") return { status: 200, data: await this.changed(Number(url.searchParams.get("after") ?? -1)) };
       if (post && path === "/watcher/restart") return { status: 200, data: await this.once((c) => c.request("daemon.restart", {}, 5000)) };
       if (post && path === "/watcher/refresh") return { status: 200, data: await this.refreshAll() };
+      if (post && path === "/watcher/plugins/sync") return { status: 200, data: this.startSync() };
+      if (!post && path === "/watcher/plugins/sync") return { status: 200, data: this.sync };
       if (post && path === "/watcher/prune") return { status: 200, data: await this.prune(parseJson(body)) };
       const source = /^\/watcher\/sources\/(enable|disable)$/.exec(path);
       if (post && source) {
@@ -92,14 +96,14 @@ export class WatcherRoutes {
     return this.once(async (c) => {
       const [info, status, sources, connections] = await Promise.all([
         c.request<DaemonInfo>("daemon.info", {}, 5000),
-        c.request<{ sessions: number; watches: number; collectors: unknown[]; overdueCollectors: number; openPackets: number; connectionProblems?: unknown[] }>("status", {}, 5000),
+        c.request<{ watches: number; liveWatches: number; watchingSessions: number; collectors: unknown[]; overdueCollectors: number; openPackets: number; connectionProblems?: unknown[] }>("status", {}, 5000),
         c.request<SourceView[]>("sources.list", {}, 5000),
         c.request<ConnectionView[]>("connections.list", {}, 10_000),
       ]);
       return {
         info, sources, connections,
         totals: {
-          sessions: status.sessions, watches: status.watches, collectors: status.collectors.length,
+          sessions: status.watchingSessions, watches: status.liveWatches, active: status.watches, collectors: status.collectors.length,
           overdue: status.overdueCollectors, pending: status.openPackets, problems: status.connectionProblems?.length ?? 0,
         },
       };
@@ -164,6 +168,17 @@ export class WatcherRoutes {
       }
       return { sessions: sessions.length, refreshed };
     });
+  }
+
+  private startSync(): { running: boolean } {
+    if (this.sync.running) return { running: true };
+    this.sync = { running: true };
+    void this.once((c) => c.request<PluginSyncResult>("plugins.sync", {}, 300_000))
+      .then((result) => { this.sync = { running: false, result }; })
+      .catch((error: unknown) => {
+        this.sync = { running: false, error: error instanceof RemoteError ? error.message : "The plugin sync did not finish" };
+      });
+    return { running: true };
   }
 
   private prune(input: unknown): Promise<PruneResult> {

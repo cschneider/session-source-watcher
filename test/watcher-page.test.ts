@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { WatcherRoutes } from "../src/adapters/openchamber/watcher-routes.js";
 import {
-  authBadge, belongsTo, connectionTitle, readableLabel, budgetBar, canAuthorize, canStop, daemonTone, formatUptime, prunePreview, quoteArg, settingsRows, sourceRows,
+  attention, authBadge, belongsTo, syncLines, watchTotals, connectionTitle, readableLabel, budgetBar, canAuthorize, canStop, daemonTone, formatUptime, prunePreview, quoteArg, settingsRows, sourceRows,
   stepView, supervisorLine, typeRows, typeSummary, webUrl, type WatcherOverview,
 } from "../src/adapters/watcher-view.js";
 import { PluginError, type InProcessContext, type InProcessPlugin } from "../src/plugin/inProcess.js";
@@ -12,7 +12,11 @@ import { loadManifest } from "../src/plugin/manifest.js";
 import { PLUGIN_ERR, type Manifest } from "../src/plugin/protocol.js";
 import type { ConnectionView, DaemonInfo, SourceView } from "../src/protocol/methods.js";
 import { connectDaemon } from "../src/protocol/client.js";
-import { startHarness, type Harness } from "./helpers.js";
+import { FakeSource, startHarness, type Harness } from "./helpers.js";
+import { FakeClock } from "../src/core/clock.js";
+import { ERR, RemoteError } from "../src/protocol/connection.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 function connection(partial: Partial<ConnectionView> = {}): ConnectionView {
   return {
@@ -38,11 +42,15 @@ describe("watcher page view", () => {
     assert.deepEqual(authBadge("signin_required"), { label: "needs sign-in", tone: "warning" });
     assert.deepEqual(authBadge("denied"), { label: "denied", tone: "error" });
     assert.equal(authBadge("unknown").label, "unknown");
-    const totals = { sessions: 1, watches: 2, collectors: 2, overdue: 0, pending: 0, problems: 0 };
+    const totals = { sessions: 1, watches: 58, active: 43, collectors: 2, overdue: 0, pending: 0, problems: 0 };
     const base: WatcherOverview = { info: info(), totals, sources: [], connections: [] };
     assert.equal(daemonTone(base), "success");
-    assert.equal(daemonTone({ ...base, totals: { ...totals, overdue: 1 } }), "warning");
-    assert.equal(daemonTone({ ...base, totals: { ...totals, overdue: 1, problems: 1 } }), "error");
+    assert.equal(daemonTone({ ...base, totals: { ...totals, overdue: 1, problems: 1 } }), "success", "a running daemon stays green");
+    assert.equal(daemonTone(undefined), "error");
+    assert.deepEqual(attention({ ...base, totals: { ...totals, problems: 2 } }), [{ label: "2 need sign-in", tone: "warning" }]);
+    assert.equal(watchTotals(totals), "58 watches · 43 active");
+    assert.deepEqual(syncLines([{ repo: "o/a", result: "upgraded", name: "a", previous: "1.0.0", version: "1.1.0" }, { repo: "o/b", result: "failed", error: "HTTP 404" }]),
+      [{ text: "a: 1.0.0 → 1.1.0", tone: "success" }, { text: "o/b: HTTP 404", tone: "error" }]);
   });
 
   it("describes the supervisor and when stop is refused", () => {
@@ -192,6 +200,39 @@ describe("watcher page routes", () => {
     assert.equal((preview.data as { dryRun: boolean }).dryRun, true);
     const refreshed = await post("/watcher/refresh");
     assert.equal(refreshed.status, 200);
+  });
+
+  it("refuses plugins.sync without a plugin list and to adapters", async () => {
+    assert.deepEqual((await post("/watcher/plugins/sync")).data, { running: true });
+    let state = (await get("/watcher/plugins/sync")).data as { running: boolean; error?: string };
+    for (let i = 0; state.running && i < 50; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      state = (await get("/watcher/plugins/sync")).data as typeof state;
+    }
+    assert.match(state.error ?? "", /No plugin list/);
+    const adapter = (await connectDaemon({ role: "adapter", client: "test-adapter", paths: h.paths })).connection;
+    try {
+      await assert.rejects(adapter.request("plugins.sync", {}), (error: Error) => error instanceof RemoteError && error.code === ERR.unauthorized);
+    } finally {
+      adapter.close();
+    }
+  });
+});
+
+describe("plugins.sync", () => {
+  it("syncs the configured list and reports each plugin", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ssw-sync-"));
+    writeFileSync(join(dir, "plugins.json"), JSON.stringify({ plugins: [] }));
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ pluginList: join(dir, "plugins.json") }));
+    const h = await startHarness({ dir, clock: new FakeClock(), source: new FakeSource() });
+    const cli = (await connectDaemon({ role: "cli", client: "test", paths: h.paths })).connection;
+    try {
+      assert.deepEqual(await cli.request("plugins.sync", {}), { list: join(dir, "plugins.json"), outcomes: [], reloaded: false });
+    } finally {
+      cli.close();
+      await h.cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

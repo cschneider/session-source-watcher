@@ -5,7 +5,7 @@ import { connectHost } from "@openchamber/sdk";
 import { applyHostReady, mountBadge, mountButton, mountProgress, mountSwitch, type Tone as UiTone } from "@openchamber/sdk/ui";
 import type { ConnectionView } from "../../protocol/methods.js";
 import {
-  authBadge, budgetBar, canAuthorize, connectionTitle, daemonTone, formatUptime, prunePreview, settingsRows, sourceRows, stepView,
+  attention, authBadge, budgetBar, syncLines, watchTotals, canAuthorize, connectionTitle, daemonTone, formatUptime, prunePreview, settingsRows, sourceRows, stepView,
   supervisorLine, typeRows, typeSummary, webUrl, type StepView, type Tone, type WatcherOverview,
 } from "../watcher-view.js";
 
@@ -56,7 +56,9 @@ interface SignInState { authorization: string; id: string; steps: StepView[]; en
 let overview: Overview | undefined;
 let error = "";
 let notice = "";
-let panel: "settings" | "prune" | "restart" | null = null;
+let panel: "settings" | "prune" | "restart" | "sync" | null = null;
+interface SyncState { running: boolean; result?: { list: string; outcomes: Parameters<typeof syncLines>[0]; reloaded: boolean }; error?: string }
+let sync: SyncState = { running: false };
 let prune: { total: number; groups: Array<{ reason: string; count: number }>; watches: string[] } | null = null;
 const busy = new Set<string>();
 const expanded = new Set<string>();
@@ -133,16 +135,17 @@ function renderHeader(root: Element, data: Overview) {
   const title = el("h1");
   title.append(dot(daemonTone(data)), el("span", undefined, "Session Source Watcher"));
   badge(title, data.info.release, "muted");
+  for (const item of attention(data)) badge(title, item.label, item.tone);
   card.append(title);
-  card.append(el("div", "sub muted small", `Up ${formatUptime(data.info.uptimeS)} · ${data.info.clients} client${data.info.clients === 1 ? "" : "s"} connected · pid ${data.info.pid}`));
+  card.append(el("div", "sub muted small", `Up ${formatUptime(data.info.uptimeS)} · ${data.info.clients} IPC client${data.info.clients === 1 ? "" : "s"} connected (adapters, UIs, CLI) · pid ${data.info.pid}`));
   card.append(el("div", "sub muted small", supervisorLine(data.info)));
   const stats = el("div", "stats");
-  stat(stats, "active watches", data.totals.watches);
-  stat(stats, "sessions", data.totals.sessions);
+  stat(stats, watchTotals(data.totals).replace(/^\d+ /, ""), data.totals.watches);
+  stat(stats, "agent sessions with watches", data.totals.sessions);
   stat(stats, "collectors", data.totals.collectors);
   stat(stats, "overdue", data.totals.overdue, data.totals.overdue ? "warn" : "");
   stat(stats, "pending deliveries", data.totals.pending);
-  stat(stats, "sign-in problems", data.totals.problems, data.totals.problems ? "bad" : "");
+  stat(stats, "sign-in problems", data.totals.problems, data.totals.problems ? "warn" : "");
   card.append(stats);
   const actions = el("div", "actions");
   button(actions, "Check all now", () => void act("refresh", async () => {
@@ -150,6 +153,18 @@ function renderHeader(root: Element, data: Overview) {
     notice = `Brought ${result.refreshed} collector${result.refreshed === 1 ? "" : "s"} forward in ${result.sessions} session${result.sessions === 1 ? "" : "s"}.`;
     setTimeout(() => void load(), 2000);
   }), "outline", "refresh");
+  button(actions, "Update plugins", () => void act("sync", async () => {
+    await call("POST", "/watcher/plugins/sync");
+    panel = "sync";
+    sync = { running: true };
+    render();
+    while (sync.running) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      sync = await call<SyncState>("GET", "/watcher/plugins/sync");
+      render();
+    }
+    if (sync.result?.reloaded) await load();
+  }), "outline", "sync");
   button(actions, "Prune finished…", () => void act("prune", async () => {
     const result = await call<{ candidates: Record<string, Array<{ watch: string }>> }>("POST", "/watcher/prune", { dryRun: true });
     prune = prunePreview(result.candidates);
@@ -169,6 +184,21 @@ function renderPanel(data: Overview): HTMLElement {
     const kv = el("div", "kv");
     for (const row of settingsRows(data.info.settings)) kv.append(el("span", "muted", row.key), el("span", "mono", row.value));
     box.append(kv);
+  } else if (panel === "sync") {
+    if (sync.running) box.append(el("div", "muted", "Checking the plugin list for new releases…"));
+    else if (sync.error) box.append(el("div", "err", sync.error));
+    else if (sync.result) {
+      box.append(el("div", "small muted", `From ${sync.result.list}${sync.result.reloaded ? " · plugins reloaded" : ""}`));
+      if (!sync.result.outcomes.length) box.append(el("div", "muted", "The plugin list is empty."));
+      for (const line of syncLines(sync.result.outcomes)) {
+        const row = el("div", "small");
+        row.append(dot(line.tone), el("span", undefined, ` ${line.text}`));
+        box.append(row);
+      }
+    }
+    const actions = el("div", "actions");
+    if (!sync.running) button(actions, "Close", () => { panel = null; render(); }, "ghost");
+    box.append(actions);
   } else if (panel === "restart") {
     box.append(el("div", undefined, "Restart the watcher daemon? Reads and deliveries in progress get 10 seconds to finish; watches and pending updates are kept."));
     const actions = el("div", "actions");

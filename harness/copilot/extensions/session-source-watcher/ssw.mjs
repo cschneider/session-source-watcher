@@ -12920,7 +12920,7 @@ var init_protocol = __esm({
         direction: "daemon-to-plugin",
         notification: false,
         summary: "Sign one account in interactively; steps for the user arrive as authorize.progress. Capability authorize.",
-        params: external_exports.object({ requestId: id(100), account: id(), deadline: epochMs2 }).strict(),
+        params: external_exports.object({ requestId: id(100), account: id(), server: text(500).optional().describe("The connection's server, when the account exists on several: sign in there"), deadline: epochMs2 }).strict(),
         result: external_exports.object({ account: id(), state: external_exports.enum(["ready", "failed"]), message: text(500).optional() }).strict(),
         errors: [
           { code: PLUGIN_ERR.params, message: "Unknown account or no interactive sign-in" },
@@ -20718,7 +20718,13 @@ var init_plugin = __esm({
             case "accounts.describe":
               return { accounts: await this.describe() };
             case "authorize":
-              return await this.authorize(String(params["account"]), String(params["requestId"]), Number(params["deadline"]), context);
+              return await this.authorize(
+                String(params["account"]),
+                typeof params["server"] === "string" ? params["server"] : void 0,
+                String(params["requestId"]),
+                Number(params["deadline"]),
+                context
+              );
             case "shutdown":
               return {};
             default:
@@ -20954,10 +20960,10 @@ var init_plugin = __esm({
       }
       /**
        * Sign-in is the GitHub CLI's: show the command, then wait until the CLI has a token for the
-       * account on one of its hosts.
+       * account on one of its hosts, or on the connection's own host when the daemon names it.
        */
-      async authorize(account, requestId, deadline, context) {
-        const hosts = [...new Set([...this.known().values()].filter((entry) => entry.account === account).map((entry) => entry.host))];
+      async authorize(account, server, requestId, deadline, context) {
+        const hosts = [...new Set([...this.known().values()].filter((entry) => entry.account === account).map((entry) => entry.host))].filter((host2) => server === void 0 || host2.toLowerCase() === server.toLowerCase());
         if (!hosts.length) throw new PluginError(PLUGIN_ERR.params, `Unknown GitHub account ${account}; map it in github-accounts.json or sign in with gh auth login`);
         for (const host2 of hosts) {
           context.notify("authorize.progress", { requestId, step: {
@@ -22741,6 +22747,8 @@ var init_app = __esm({
         return {
           sessions: count2("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
           watches: count2("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
+          liveWatches: count2("SELECT count(*) AS n FROM subscriptions WHERE state IN ('active', 'paused', 'suspended')"),
+          watchingSessions: count2("SELECT count(DISTINCT binding_id) AS n FROM subscriptions WHERE state IN ('active', 'paused', 'suspended')"),
           expiredWatches: Object.fromEntries(this.store.all(
             "SELECT COALESCE(end_reason, 'unknown') AS reason, count(*) AS n FROM subscriptions WHERE state = 'expired' GROUP BY 1"
           ).map((row) => [row.reason, row.n])),
@@ -25182,7 +25190,7 @@ function negotiate(capabilities) {
   }
   return { version: 2, accepts };
 }
-var changedParams, IpcServer;
+var changedParams, CLOSE_GRACE_MS, IpcServer;
 var init_server = __esm({
   "src/daemon/server.ts"() {
     "use strict";
@@ -25197,6 +25205,7 @@ var init_server = __esm({
     init_zod();
     init_collector();
     changedParams = external_exports2.object({ after: external_exports2.number().int().min(-1), timeoutMs: external_exports2.number().int().min(0).max(25e3).optional() }).strict();
+    CLOSE_GRACE_MS = 2e3;
     IpcServer = class {
       constructor(app, collector, delivery, secret, log) {
         this.app = app;
@@ -25221,6 +25230,7 @@ var init_server = __esm({
       }
       server;
       peers = /* @__PURE__ */ new Set();
+      sockets = /* @__PURE__ */ new Set();
       onActivity = () => {
       };
       plugins;
@@ -25235,6 +25245,8 @@ var init_server = __esm({
       /** Starts a planned stop; called after the reply is sent. */
       onShutdown = () => {
       };
+      /** `plugins.sync`: set by the daemon. */
+      syncPlugins;
       shutdownRequested;
       /** Forward connection sign-in changes to clients that called `connections.observe`. */
       observeConnections(alerts) {
@@ -25256,12 +25268,30 @@ var init_server = __esm({
           this.server.listen(path, () => resolve2());
         });
       }
-      close() {
+      /**
+       * Close every client and stop listening. A client that does not close its end within `graceMs`
+       * (a suspended process, say) has its socket destroyed, so a stop never waits on a client.
+       */
+      close(graceMs = CLOSE_GRACE_MS) {
         for (const running of this.authorizations.values()) running.controller.abort();
         for (const peer of this.peers) peer.connection.close();
-        return new Promise((resolve2) => this.server ? this.server.close(() => resolve2()) : resolve2());
+        if (!this.server) return Promise.resolve();
+        const server = this.server;
+        return new Promise((resolve2) => {
+          const force = setTimeout(() => {
+            for (const socket of this.sockets) socket.destroy();
+          }, graceMs);
+          force.unref?.();
+          server.close(() => {
+            clearTimeout(force);
+            resolve2();
+          });
+          if (!this.sockets.size) clearTimeout(force);
+        });
       }
       accept(socket) {
+        this.sockets.add(socket);
+        socket.once("close", () => this.sockets.delete(socket));
         const peer = { id: ulid3(), connection: new Connection(socket), observedSources: /* @__PURE__ */ new Set() };
         this.peers.add(peer);
         const nonce = newNonce();
@@ -25334,10 +25364,11 @@ var init_server = __esm({
         const sources = this.sources;
         const plugins = this.plugins;
         const connection = (await sources.connections()).find((candidate) => candidate.id.toLowerCase() === requested.toLowerCase());
+        if (!this.peers.has(peer)) throw new RemoteError(ERR.refused, "The requesting client disconnected");
         if (!connection) throw new RemoteError(ERR.notFound, `No connection ${requested}; see ssw connections.`);
         const key = connection.id.toLowerCase();
         if (this.authorizations.has(key)) throw new RemoteError(ERR.refused, `A sign-in of ${connection.id} is already running.`);
-        const name3 = sources.pluginName(connection.source);
+        const name3 = connection.source;
         if (connection.auth.state === "none") throw new RemoteError(ERR.refused, connection.auth.message ?? `The ${sources.label(connection.source)} source is disabled.`);
         if (connection.signIn?.authorize === false || plugins.canAuthorize(name3) === false) {
           const fix = sources.fixOf(connection);
@@ -25357,7 +25388,7 @@ var init_server = __esm({
             const result = await plugins.authorize(name3, connection.account, (step2) => {
               const view = progressStep(step2);
               if (view) send(view);
-            }, { signal: running.controller.signal });
+            }, { signal: running.controller.signal, ...connection.server ? { server: connection.server } : {} });
             if (result.state !== "ready") {
               send({ kind: "failed", message: result.message ?? "Sign-in did not complete" });
               return;
@@ -25518,6 +25549,11 @@ var init_server = __esm({
             const running = this.authorizations.get(parse3(connectionRef, params).id.toLowerCase());
             running?.controller.abort();
             return { cancelled: running !== void 0 };
+          }
+          case "plugins.sync": {
+            this.user(peer);
+            if (!this.syncPlugins) throw new RemoteError(ERR.refused, "Plugin sync is not available");
+            return this.syncPlugins();
           }
           case "sources.enable":
           case "sources.disable": {
@@ -25915,6 +25951,8 @@ var init_manager = __esm({
     init_inProcess();
     init_install();
     init_manifest();
+    init_protocol();
+    init_connection();
     CAPABILITIES_KEY = "plugin.capabilities:";
     DESCRIBE_MS = 5e3;
     DESCRIBE_TTL_MS = 6e4;
@@ -26229,7 +26267,10 @@ var init_manager = __esm({
         const entry = this.entries.get(name3);
         if (!entry?.host) throw new Error(`No plugin named ${name3}`);
         const host2 = entry.host;
+        const cancelled = () => new RemoteError(PLUGIN_ERR.cancelled, "Cancelled");
+        if (options.signal?.aborted) throw cancelled();
         if (!host2.capabilities) await host2.start();
+        if (options.signal?.aborted) throw cancelled();
         if (!host2.capabilities?.authorize) throw new Error(`Plugin ${name3} does not support authorize; ${entry.adapters[0]?.signInHint() ?? "see its documentation"}`);
         let requestId;
         const abort = () => {
@@ -26239,17 +26280,20 @@ var init_manager = __esm({
         const deadline = this.now() + (options.timeoutMs ?? AUTHORIZE_MS);
         this.log.info(`plugin ${name3}: authorize ${account} started`);
         try {
-          const result = await host2.request("authorize", { account, deadline }, deadline, (id4) => {
+          const params = { account, ...options.server ? { server: options.server } : {}, deadline };
+          const result = await host2.request("authorize", params, deadline, (id4) => {
             requestId = id4;
             this.progress.set(id4, onStep);
-            if (options.signal?.aborted) abort();
+            if (options.signal?.aborted) queueMicrotask(abort);
           });
           this.log.info(`plugin ${name3}: authorize ${account} ${result.state}`);
           if (result.state === "ready") {
             this.described.delete(name3);
             this.set(name3, result.account, "ready");
             for (const row of this.store.all("SELECT account FROM plugin_accounts WHERE plugin = ? AND account LIKE ?", name3, `%/${result.account}`)) {
-              if (row.account.endsWith(`/${result.account}`)) this.set(name3, row.account, "ready");
+              if (!row.account.endsWith(`/${result.account}`)) continue;
+              if (options.server && row.account.toLowerCase() !== `${options.server}/${result.account}`.toLowerCase()) continue;
+              this.set(name3, row.account, "ready");
             }
           }
           return result;
@@ -26338,6 +26382,7 @@ var DRAIN_MS, CONNECTION_CHECK_MS, FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
 var init_daemon = __esm({
   "src/daemon/daemon.ts"() {
     "use strict";
+    init_connection();
     init_clock();
     init_auth();
     init_paths();
@@ -26402,6 +26447,7 @@ var init_daemon = __esm({
         this.supervisor = options.supervisor ?? processSupervisor(options.paths.stateDir);
         this.server.supervisor = this.supervisor.info;
         this.server.onShutdown = (restart, drainMs) => this.plannedStop(restart, drainMs);
+        this.server.syncPlugins = () => this.runPluginSync();
         this.server.plugins = this.plugins;
         this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
         this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
@@ -26518,17 +26564,26 @@ var init_daemon = __esm({
       }
       /** Install or upgrade the plugins in the configured list; failures are logged, never fatal. */
       async syncPlugins() {
+        try {
+          await this.runPluginSync();
+        } catch (error40) {
+          this.log.warn(`plugin sync: ${error40 instanceof Error ? error40.message : String(error40)}`);
+        }
+      }
+      /** `plugins.sync`, and the periodic sync: install or upgrade the listed plugins, then reload them if any changed. */
+      async runPluginSync() {
         const list = this.settings.pluginList;
-        if (!list || this.syncing) return;
+        if (!list) throw new RemoteError(ERR.refused, "No plugin list is configured: set pluginList in the watcher settings");
+        if (this.syncing) throw new RemoteError(ERR.refused, "A plugin sync is already running");
         this.syncing = true;
         try {
           const outcomes = await syncPlugins(this.options.paths, readPluginList(list), {
             builtIn: this.options.sources.builtIn().map((adapter) => ({ type: adapter.type, ...adapter.hosts ? { hosts: adapter.hosts } : {} }))
           });
           for (const outcome of outcomes) (outcome.result === "failed" ? this.log.warn : this.log.info).call(this.log, `plugin sync: ${describeOutcome(outcome)}`);
-          if (outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded")) await this.plugins.reload();
-        } catch (error40) {
-          this.log.warn(`plugin sync: ${error40 instanceof Error ? error40.message : String(error40)}`);
+          const reloaded = outcomes.some((outcome) => outcome.result === "installed" || outcome.result === "upgraded");
+          if (reloaded) await this.plugins.reload();
+          return { list, outcomes, reloaded };
         } finally {
           this.syncing = false;
         }
@@ -26692,6 +26747,12 @@ function accessError(error40, paths) {
     `Watcher access denied (${code}): ${error40 instanceof Error ? error40.message : String(error40)}. Check filesystem and sandbox permissions for ${paths.stateDir} and ${paths.runtimeDir}; the watcher cannot override those permissions.`
   );
 }
+function daemonAbsent(error40) {
+  const cause = error40?.cause;
+  if (cause instanceof Error && cause.message === "no secret") return true;
+  const code = cause?.code;
+  return code === "ENOENT" || code === "ECONNREFUSED";
+}
 async function connectDaemon(options) {
   const paths = options.paths ?? resolvePaths();
   let started = false;
@@ -26711,7 +26772,7 @@ async function connectDaemon(options) {
     } catch (error40) {
       const denied = accessError(error40, paths);
       if (denied) throw denied;
-      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error40)}`);
+      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error40)}`, { cause: error40 });
       if (!started) {
         started = true;
         try {
@@ -26729,6 +26790,11 @@ async function connectDaemon(options) {
       delay = Math.min(delay * 2, 1e3);
     }
   }
+}
+
+// src/cli/shell.ts
+function shellCommand(argv) {
+  return argv.map((arg) => /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 }
 
 // src/protocol/activation.ts
@@ -27334,15 +27400,15 @@ async function pluginDoctor(check4) {
     const changed = verifyFiles(plugin);
     const live = status?.find((entry) => entry.name === plugin.name);
     const reason2 = live?.disabledReason ?? plugin.disabledReason;
-    if (changed.length) healthy &&= check4(`Plugin ${plugin.name}`, false, `files changed since installation (${changed.slice(0, 3).join(", ")}); run "ssw plugin install <dir>" again`);
-    else if (live?.error) healthy &&= check4(`Plugin ${plugin.name}`, false, live.error);
+    if (changed.length) healthy = check4(`Plugin ${plugin.name}`, false, `files changed since installation (${changed.slice(0, 3).join(", ")}); run "ssw plugin install <dir>" again`);
+    else if (live?.error) healthy = check4(`Plugin ${plugin.name}`, false, live.error);
     else if (!plugin.enabled) {
-      if (reason2) healthy &&= check4(`Plugin ${plugin.name}`, false, `disabled: ${reason2}; fix it, then run "ssw plugin enable ${plugin.name}"`);
+      if (reason2) healthy = check4(`Plugin ${plugin.name}`, false, `disabled: ${reason2}; fix it, then run "ssw plugin enable ${plugin.name}"`);
       else check4(`Plugin ${plugin.name}`, true, `${plugin.version}, disabled`);
     } else check4(`Plugin ${plugin.name}`, true, `${plugin.version}, ${live ? live.state : "enabled"}`);
     for (const account of live?.accounts ?? []) {
       if (account.state !== "sign-in-required") continue;
-      healthy &&= check4(
+      healthy = check4(
         `Plugin ${plugin.name} account ${account.account}`,
         false,
         `sign-in required${account.message ? ` (${account.message})` : ""}; run "${live?.signIn ?? `ssw plugin run ${plugin.name} <sign-in command>`}"`
@@ -27471,8 +27537,10 @@ async function shutdownDaemon(restart, yes, json4) {
   let connection;
   try {
     connection = (await connectDaemon({ role: "cli", client: "ssw" })).connection;
-  } catch {
-    console.log(`The daemon is not running (socket ${paths.socket}).`);
+  } catch (error40) {
+    if (!daemonAbsent(error40)) throw error40;
+    if (json4) console.log(JSON.stringify({ action: restart ? "restart" : "stop", running: false, socket: paths.socket }, null, 2));
+    else console.log(`The daemon is not running (socket ${paths.socket}).`);
     return;
   }
   let result;
@@ -27486,6 +27554,10 @@ async function shutdownDaemon(restart, yes, json4) {
     result = await connection.request(restart ? "daemon.restart" : "daemon.stop");
   } finally {
     connection.close();
+  }
+  const requested = restart ? "restart" : "stop";
+  if (result.action !== requested) {
+    throw new Error(`A daemon ${result.action} (pid ${result.pid}) is already in progress; the ${requested} was not started. Run "ssw ${requested}" again once it has finished.`);
   }
   const deadline = Date.now() + result.drainMs + 15e3;
   const alive = () => {
@@ -27521,7 +27593,9 @@ function describeService(status) {
   if (!status.installed && !status.active) return `No login service is installed (${status.path}); the daemon runs on demand.`;
   return `Login service (${status.manager}): ${status.installed ? `installed at ${status.path}` : "file missing"}, ${status.active ? "active" : "not active"}${status.restartsAfterExit ? `, restarted by ${status.manager} after any exit` : ""}.`;
 }
+var failedChecks = 0;
 function check3(label, ok, detail) {
+  if (!ok) failedChecks++;
   console.log(`${ok ? "ok  " : "FAIL"}  ${label}: ${detail}`);
   return ok;
 }
@@ -27553,14 +27627,14 @@ function accounts(args) {
 }
 async function doctor() {
   const paths = resolvePaths();
-  let healthy = true;
+  failedChecks = 0;
   const state = activation(paths, dirname3(script));
   check3("Activation", true, state.active ? `on (${state.reason})` : `off (${state.reason}); run "ssw enable" to turn it on`);
   const [major, minor] = process.versions.node.split(".").map(Number);
-  healthy &&= check3("Node.js", major > 22 || major === 22 && minor >= 13, process.versions.node);
+  check3("Node.js", major > 22 || major === 22 && minor >= 13, process.versions.node);
   try {
     const mode = statSync2(paths.stateDir).mode & 511;
-    healthy &&= check3("State directory", (mode & 63) === 0, `${paths.stateDir} (mode ${mode.toString(8)})`);
+    check3("State directory", (mode & 63) === 0, `${paths.stateDir} (mode ${mode.toString(8)})`);
   } catch {
     check3("State directory", true, `${paths.stateDir} (created on first start)`);
   }
@@ -27590,15 +27664,15 @@ async function doctor() {
     const who = login3 ? `${login3} on ${host2}` : host2;
     const required2 = host2 !== "github.com" || !!login3;
     if (ok) check3("GitHub CLI credentials", true, `gh auth token works for ${who}`);
-    else if (required2) healthy &&= check3("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host2}"`);
+    else if (required2) check3("GitHub CLI credentials", false, `none for ${who}; run "gh auth login --hostname ${host2}"`);
     else check3("GitHub CLI credentials", true, `none for ${host2} (only needed to watch its pull requests, issues and branches)`);
   }
-  healthy &&= await pluginDoctor(check3);
+  await pluginDoctor(check3);
   {
     const { serviceStatus: serviceStatus2 } = await Promise.resolve().then(() => (init_service(), service_exports));
     const service = await serviceStatus2();
     const ok = !service || !service.installed || service.active;
-    healthy &&= check3("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
+    check3("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
   }
   if (status) {
     check3("Daemon", true, `release ${status.release ?? "unknown"}, ${status.watches} active watches, ${status.sessions} connected sessions`);
@@ -27608,7 +27682,7 @@ async function doctor() {
     }
     for (const problem of status.connectionProblems ?? []) {
       const what = problem.state === "denied" ? "access denied" : "needs sign-in";
-      healthy &&= check3(
+      check3(
         `Connection ${problem.id}`,
         false,
         `${what} since ${problem.since}${problem.fix ? `; run "${problem.fix}"` : problem.message ? `: ${problem.message}` : ""}`
@@ -27616,12 +27690,15 @@ async function doctor() {
     }
     for (const collector of status.collectors) {
       if (collector.state === "idle" || collector.state === "disabled") continue;
-      healthy &&= check3(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
+      check3(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
     }
   } else {
     check3("Daemon", true, `not running; it starts on demand (socket ${paths.socket})`);
   }
-  if (!healthy) process.exitCode = 1;
+  if (failedChecks) {
+    console.log(`${failedChecks} ${failedChecks === 1 ? "check" : "checks"} failed.`);
+    process.exitCode = 1;
+  }
 }
 function installService() {
   const label = "io.github.session-source-watcher";
@@ -27830,6 +27907,7 @@ async function authorizeConnection(connection, id4, json4) {
   const early = [];
   let finish = () => {
   };
+  let ended = false;
   const finished = new Promise((resolve2) => finish = resolve2);
   const show = (progress) => {
     const { step: step2 } = progress;
@@ -27837,11 +27915,14 @@ async function authorizeConnection(connection, id4, json4) {
     else if (step2.kind === "device_code") console.log(`Open ${step2.verificationUri} and enter the code ${step2.userCode} (expires ${new Date(step2.expiresAt).toISOString()}).`);
     else if (step2.kind === "browser") console.log(`Open ${step2.url}`);
     else if (step2.kind === "command") console.log(`${step2.label ? `${step2.label}
-` : ""}Run in a terminal: ${step2.argv.join(" ")}`);
+` : ""}Run in a terminal: ${shellCommand(step2.argv)}`);
     else if (step2.kind === "waiting") console.log(step2.message);
     else if (step2.kind === "done") console.log(`Signed in: ${progress.id}`);
     else console.log(`Sign-in failed: ${step2.message}`);
-    if (step2.kind === "done" || step2.kind === "failed") finish(step2);
+    if (step2.kind === "done" || step2.kind === "failed") {
+      ended = true;
+      finish(step2);
+    }
   };
   connection.onNotification = (method2, params) => {
     if (method2 !== "connection.authorize.progress") return;
@@ -27855,7 +27936,9 @@ async function authorizeConnection(connection, id4, json4) {
   const cancel = () => void connection.request("connections.authorize.cancel", { id: started.id }).catch(() => {
   });
   process.once("SIGINT", cancel);
-  connection.onClose(() => finish({ kind: "failed", message: "The daemon closed the connection" }));
+  connection.onClose(() => {
+    if (!ended) show({ id: started.id, authorization: started.authorization, step: { kind: "failed", message: "The daemon closed the connection" } });
+  });
   try {
     const last = await finished;
     if (last.kind === "failed") process.exitCode = 1;
