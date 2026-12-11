@@ -93,9 +93,40 @@ describe("completion outcome signal", () => {
     assert.equal(status(), "connected");
     h.daemon.completion!.tick();
     assert.equal(status(), "connected", "the outcome it already applied does not end the new turn");
-    store!.outcome("session-1", { kind: "completed", at: "2026-01-02T00:00:00Z" });
+    store!.outcome("session-1", { kind: "completed", at: "2027-01-04T09:00:01Z" });
     h.daemon.completion!.tick();
-    assert.equal(status(), "done", "a new outcome marks it done again");
+    assert.equal(status(), "done", "a new outcome of the current turn marks it done again");
+  });
+
+  it("does not end a new turn with an outcome recorded before it started", async () => {
+    await start();
+    await watch();
+    h.daemon.completion!.tick();
+    // The previous turn records an outcome; the user sends a follow-up before the next poll.
+    store!.outcome("session-1", { kind: "completed", at: "2027-01-04T08:59:59Z" });
+    await adapter.request("session.lifecycle", { state: "busy" });
+    h.daemon.completion!.tick();
+    assert.equal(status(), "connected");
+    assert.equal(await watchState(), "active");
+    await adapter.request("session.lifecycle", { state: "idle" });
+    h.clock.advance(60_000);
+    store!.outcome("session-1", { kind: "completed", at: "2027-01-04T09:00:30Z" });
+    h.daemon.completion!.tick();
+    assert.equal(status(), "done", "an outcome recorded during the turn still ends it");
+  });
+
+  it("skips a pass when neither the store nor the bound sessions changed", async () => {
+    await start();
+    await watch();
+    h.daemon.completion!.tick();
+    store!.outcome("session-1", { kind: "completed", at: "2027-01-04T09:00:01Z" });
+    h.daemon.store.run("UPDATE bindings SET completion_outcome = 'stale' WHERE id = ?", adapter.bindingId);
+    h.daemon.completion!.tick();
+    assert.equal(status(), "done");
+    h.daemon.store.run("UPDATE bindings SET completion_outcome = 'stale' WHERE id = ?", adapter.bindingId);
+    h.daemon.completion!.tick();
+    assert.equal(h.daemon.store.get<{ completion_outcome: string }>("SELECT completion_outcome FROM bindings WHERE id = ?", adapter.bindingId)?.completion_outcome,
+      "stale", "an unchanged store is not read again");
   });
 
   it("leaves an outcome recorded before the first read alone", async () => {

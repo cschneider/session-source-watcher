@@ -220,7 +220,7 @@ export class App {
             resume();
             watchesChanged = true;
           }
-          this.store.run("UPDATE bindings SET busy = 1, last_seen_at = ? WHERE id = ?", now, bindingId);
+          this.store.run("UPDATE bindings SET busy = 1, turn_started_at = ?, last_seen_at = ? WHERE id = ?", now, now, bindingId);
           break;
         case "idle":
           this.store.run("UPDATE bindings SET busy = 0, last_seen_at = ? WHERE id = ?", now, bindingId);

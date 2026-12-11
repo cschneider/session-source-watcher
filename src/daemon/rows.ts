@@ -15,6 +15,7 @@ export interface BindingRow {
   status_since: number | null;
   revision: number;
   completion_outcome?: string | null;
+  turn_started_at?: number | null;
 }
 
 export interface GroupRow {

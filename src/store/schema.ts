@@ -286,4 +286,8 @@ UPDATE meta SET value = (SELECT coalesce(json_group_object(key, json(value)), '{
 -- The completion outcome the watcher last applied to a session: NULL until first seen, '' without an outcome.
 ALTER TABLE bindings ADD COLUMN completion_outcome TEXT;
 `,
+  `
+-- When the session's current turn started; a completion outcome recorded before it belongs to an earlier turn.
+ALTER TABLE bindings ADD COLUMN turn_started_at INTEGER;
+`,
 ];
