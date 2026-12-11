@@ -848,6 +848,25 @@ describe("daemon regressions", () => {
     assert.equal(status.collectors[0]?.nextRun, null);
   });
 
+  it("flags a polled collector that stays due past its cadence as overdue, and answers daemon.info", async () => {
+    await addWatch();
+    await cycle();
+    type Status = { release: string; overdueCollectors: number; collectors: Array<{ overdue: boolean }> };
+    let status = await adapter.request<Status>("status");
+    assert.equal(status.overdueCollectors, 0);
+    assert.equal(status.collectors[0]?.overdue, false);
+    h.clock.advance(24 * 3_600_000);
+    status = await adapter.request<Status>("status");
+    assert.equal(status.overdueCollectors, 1);
+    assert.equal(status.collectors[0]?.overdue, true);
+    assert.equal(typeof status.release, "string");
+    const info = await adapter.request<{ release: string; protocol: number; pid: number; clients: number; settings: Record<string, unknown> }>("daemon.info");
+    assert.equal(info.protocol, 1);
+    assert.equal(info.pid, process.pid);
+    assert.ok(info.clients >= 1);
+    assert.equal(info.settings["batchSeconds"], 30);
+  });
+
   it("keeps the baseline when the first read of a unit fails", async () => {
     h.source.items = [h.source.comment("1", "existing"), h.source.comment("2", "existing too")];
     h.source.fail = { kind: "server", message: "502" };

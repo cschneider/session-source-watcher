@@ -271,3 +271,16 @@ export interface PendingView {
   }>;
   packets: Array<{ id: string; state: string; title: string; closeReason: string | null }>;
 }
+
+/** Result of `daemon.info`. */
+export interface DaemonInfo {
+  release: string;
+  protocol: number;
+  pid: number;
+  node: string;
+  startedAt: string;
+  uptimeS: number;
+  clients: number;
+  /** Effective settings after defaults (settings.json). */
+  settings: Record<string, unknown>;
+}

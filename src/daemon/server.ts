@@ -27,7 +27,7 @@ import {
   type StructuredSupport,
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
-import { pluginRef } from "../protocol/methods.js";
+import { pluginRef, type DaemonInfo } from "../protocol/methods.js";
 import { z } from "zod";
 
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
@@ -63,6 +63,9 @@ export class IpcServer {
   onActivity: () => void = () => {};
   plugins: PluginManager | undefined;
   extras: () => Record<string, unknown> = () => ({});
+  /** Effective settings reported by daemon.info. */
+  settings: Record<string, unknown> = {};
+  private readonly startedAt = Date.now();
 
   constructor(
     private readonly app: App,
@@ -252,7 +255,15 @@ export class IpcServer {
         return { ok: true };
       }
       case "status":
-        return { ...this.app.status(), ...this.extras(), clients: this.peers.size };
+        return { release: RELEASE, ...this.app.status(), ...this.extras(), clients: this.peers.size };
+      case "daemon.info": {
+        const info: DaemonInfo = {
+          release: RELEASE, protocol: PROTOCOL_VERSION, pid: process.pid, node: process.version,
+          startedAt: new Date(this.startedAt).toISOString(), uptimeS: Math.round((Date.now() - this.startedAt) / 1000),
+          clients: this.peers.size, settings: this.settings,
+        };
+        return info;
+      }
       case "plugins.list":
         this.user(peer);
         return this.plugins?.status() ?? [];
