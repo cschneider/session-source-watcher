@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
-import { MIGRATIONS } from "../src/store/schema.js";
+import { ADDITIVE, MIGRATIONS, MINIMUM_KEY, minimumSchema } from "../src/store/schema.js";
 import { Store } from "../src/store/store.js";
 
 it("preserves an existing chat packet and its events while allowing the separate structured lane", () => {
@@ -193,5 +193,88 @@ it("drops a sign-in alert raised by a legacy GitHub 403, but keeps a real one", 
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("records the minimum compatible schema and accepts a newer database whose migrations were additive", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  try {
+    const store = new Store(path);
+    const recorded = store.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", MINIMUM_KEY)?.value;
+    assert.equal(recorded, String(minimumSchema(MIGRATIONS.length)));
+    store.close();
+
+    // A future release adds a column and a table and keeps the recorded minimum.
+    const future = new DatabaseSync(path);
+    future.exec(`
+      ALTER TABLE bindings ADD COLUMN future_note TEXT;
+      CREATE TABLE future_things (id TEXT PRIMARY KEY);
+      PRAGMA user_version = ${MIGRATIONS.length + 1};
+    `);
+    future.close();
+
+    const reopened = new Store(path);
+    try {
+      assert.equal(reopened.version, MIGRATIONS.length + 1);
+      reopened.run(`INSERT INTO bindings (id,harness,host_id,native_session_id,tier,status,last_seen_at,revision)
+        VALUES ('b','copilot','h','s','message','connected',1,1)`);
+      assert.equal(reopened.get<{ status: string }>("SELECT * FROM bindings WHERE id = 'b'")?.status, "connected");
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses a newer database whose migration raised the minimum compatible schema", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  try {
+    new Store(path).close();
+    const future = new DatabaseSync(path);
+    future.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1};`);
+    future.prepare("UPDATE meta SET value = ? WHERE key = ?").run(String(MIGRATIONS.length + 1), MINIMUM_KEY);
+    future.close();
+    assert.throws(() => new Store(path),
+      new RegExp(`Database schema ${MIGRATIONS.length + 1} needs a watcher that supports schema ${MIGRATIONS.length + 1} or newer; this one supports ${MIGRATIONS.length}\\.`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses a newer database without a recorded minimum", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  try {
+    new Store(path).close();
+    const future = new DatabaseSync(path);
+    future.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1};`);
+    future.prepare("DELETE FROM meta WHERE key = ?").run(MINIMUM_KEY);
+    future.close();
+    assert.throws(() => new Store(path), /needs a watcher that supports schema/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("names its columns in every INSERT, so columns a newer release added are ignored", () => {
+  const offending: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (path.endsWith(".ts") && /INSERT\s+(?:OR\s+\w+\s+)?INTO\s+\w+\s+(?:VALUES|SELECT)/iu.test(readFileSync(path, "utf8"))) offending.push(path);
+    }
+  };
+  walk(join(process.cwd(), "src"));
+  assert.deepEqual(offending, []);
+});
+
+it("declares every additive migration as one that adds and does not drop, rename or tighten", () => {
+  for (const version of ADDITIVE) {
+    const sql = MIGRATIONS[version - 1]!;
+    assert.doesNotMatch(sql, /\b(DROP|RENAME)\b|NOT NULL(?![^,;]*DEFAULT)/iu, `migration ${version}`);
   }
 });

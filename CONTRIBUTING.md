@@ -94,6 +94,21 @@ optional fields keep the version, anything else increases it, and the previous
 version stays supported for at least one release. Check the generated schemas
 in the release candidate and run the conformance suite against the sample.
 
+### State database migrations
+
+`src/store/schema.ts` holds the ordered migrations of the daemon's `state.db`; `PRAGMA user_version` is
+the schema version. Each migration records the minimum compatible schema in the `meta` key
+`schema.minimum`. A release opens a database at a newer schema without migrating it, as long as that
+minimum is not above the schema it knows, and ignores the columns and tables it does not know. So
+going back one release after an upgrade keeps working.
+
+Keep migrations additive and list their version in `ADDITIVE`: add tables, indexes and columns
+that are nullable or have a default, and backfill them. Code names its columns in every `INSERT`.
+A migration that drops, renames or retypes something, adds a `NOT NULL` column without a default,
+or changes what existing values mean is not additive: leave it out of `ADDITIVE`, so it raises the
+minimum to its own version and older releases refuse the database with a message to update. Say so
+in the release pull request. `test/migration.test.ts` checks both cases.
+
 ### Development overrides
 
 | Variable | Effect |
