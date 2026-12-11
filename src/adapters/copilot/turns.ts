@@ -36,9 +36,11 @@ export class TurnSync {
   private async send(): Promise<void> {
     const send = this.connection();
     if (!send) return;
-    for (const state of ["busy", "idle"] as const) {
-      const at = this[state];
-      if (at === undefined) continue;
+    // A busy is always sent before any idle: a turn that starts while a send is awaited is sent first.
+    for (;;) {
+      const state = this.busy !== undefined ? "busy" : this.idle !== undefined ? "idle" : undefined;
+      if (!state) return;
+      const at = this[state]!;
       this[state] = undefined;
       try {
         // The observed time keeps a late busy's turn start, so outcomes of that turn still apply.

@@ -137,3 +137,27 @@ describe("Copilot turn transitions", () => {
     assert.deepEqual(sent, ["busy", "idle", "busy", "busy"]);
   });
 });
+
+describe("Copilot turn order", () => {
+  it("sends a turn that starts and ends during an awaited busy in order", async () => {
+    const sent: string[] = [];
+    let release: () => void = () => {};
+    let first = true;
+    let clock = 0;
+    const turns = new TurnSync(() => async (state, at) => {
+      sent.push(`${state}@${at}`);
+      if (first) {
+        first = false;
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+    }, () => ++clock);
+    const pending = turns.started();
+    await new Promise((resolve) => setImmediate(resolve));
+    void turns.started();
+    void turns.ended();
+    release();
+    await pending;
+    await turns.flush();
+    assert.deepEqual(sent, ["busy@1", "busy@2", "idle@3"]);
+  });
+});
