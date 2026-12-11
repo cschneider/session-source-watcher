@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.31" : "dev";
+    RELEASE = true ? "0.6.32" : "dev";
   }
 });
 
@@ -21246,34 +21246,48 @@ var init_completion = __esm({
       warned = false;
       /** The completion store's data version and the bound sessions at the last complete pass. */
       seen;
+      running = false;
       /**
        * Applies outcome changes to the sessions bound to the watcher. The first read of a binding only
        * records the current outcome, so a session that already had one when it started watching, or
        * when this release first ran, stays as it is until its outcome changes.
        */
-      tick() {
-        if (!this.open()) return;
-        const bindings = this.store.all("SELECT * FROM bindings WHERE status <> 'ended'");
+      async tick() {
+        if (this.running || !this.open()) return;
+        this.running = true;
+        try {
+          await this.pass();
+        } finally {
+          this.running = false;
+        }
+      }
+      async pass() {
         let seen;
         try {
           const version2 = this.db.prepare("PRAGMA data_version").get().data_version;
-          seen = `${version2}:${bindings.length}:${bindings.at(-1)?.id ?? ""}`;
+          const bound = this.store.get("SELECT count(*) AS n, max(id) AS last FROM bindings WHERE status <> 'ended'");
+          seen = `${version2}:${bound?.n ?? 0}:${bound?.last ?? ""}`;
         } catch (error40) {
           this.fail(error40);
           return;
         }
         if (seen === this.seen) return;
-        for (let i = 0; i < bindings.length; i += BATCH) {
-          const batch = bindings.slice(i, i + BATCH);
+        let after = "";
+        for (; ; ) {
+          const batch = this.store.all("SELECT * FROM bindings WHERE status <> 'ended' AND id > ? ORDER BY id LIMIT ?", after, BATCH);
+          if (!batch.length) break;
           let records;
           let harnesses;
           try {
+            if (!this.db) return;
             ({ records, harnesses } = this.read(batch.map((binding) => binding.native_session_id)));
           } catch (error40) {
             this.fail(error40);
             return;
           }
           for (const binding of batch) this.apply(binding, records, harnesses);
+          after = batch.at(-1).id;
+          await new Promise((resolve2) => setImmediate(resolve2));
         }
         this.seen = seen;
       }
@@ -21927,8 +21941,9 @@ var init_app = __esm({
        * record reopens (`resumed` from the completion signal); an adapter's `resumed` only reconciles
        * archiving and leaves a done session done, so reconnects and reopened windows keep it done.
        */
-      lifecycle(bindingId, state, origin = "adapter") {
+      lifecycle(bindingId, state, origin = "adapter", at) {
         const now = this.clock.now();
+        const turnStart = Math.min(at ?? now, now);
         if (state === "resumed" && origin === "adapter" && this.store.get("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done") {
           this.store.run("UPDATE bindings SET last_seen_at = ? WHERE id = ?", now, bindingId);
           this.emit("binding", bindingId);
@@ -21946,7 +21961,7 @@ var init_app = __esm({
                 resume();
                 watchesChanged = true;
               }
-              this.store.run("UPDATE bindings SET busy = 1, turn_started_at = ?, last_seen_at = ? WHERE id = ?", now, now, bindingId);
+              this.store.run("UPDATE bindings SET busy = 1, turn_started_at = ?, last_seen_at = ? WHERE id = ?", turnStart, now, bindingId);
               break;
             case "idle":
               this.store.run("UPDATE bindings SET busy = 0, last_seen_at = ? WHERE id = ?", now, bindingId);
@@ -25283,7 +25298,9 @@ var init_methods = __esm({
       }).optional()
     });
     lifecycleParams = external_exports2.object({
-      state: external_exports2.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"])
+      state: external_exports2.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"]),
+      /** When the adapter observed the transition, epoch ms; a `busy` sent after a reconnect keeps its turn's start. */
+      at: external_exports2.number().int().positive().optional()
     });
     sessionScope = external_exports2.object({
       /** User-authority clients name the session; adapters are bound to one. */
@@ -25637,8 +25654,8 @@ var init_server = __esm({
           }
           case "session.lifecycle": {
             const actor = this.currentAgent(peer);
-            const { state } = parse3(lifecycleParams, params);
-            this.app.lifecycle(actor.bindingId, state);
+            const { state, at } = parse3(lifecycleParams, params);
+            this.app.lifecycle(actor.bindingId, state, "adapter", at);
             return { ok: true };
           }
           case "sessions.list":
