@@ -280,7 +280,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.22" : "dev";
+    RELEASE = true ? "0.6.23" : "dev";
   }
 });
 
@@ -548,6 +548,8 @@ function diffRead(units, known, baselineUnits, rebaselineUnits = /* @__PURE__ */
         category: item.category,
         version: item.version,
         actor: item.actor,
+        ...item.actorIsSelf ? { actorIsSelf: true } : {},
+        ...item.keepOwnUrgency ? { keepOwnUrgency: true } : {},
         occurredAt: item.occurredAt,
         summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
         previous: prior && !prior.removed ? prior.summary : void 0
@@ -12502,7 +12504,7 @@ function check2(schema, value, label) {
   const path = issue2?.path.length ? `.${issue2.path.join(".")}` : "";
   return { ok: false, error: `${label}${path}: ${issue2?.message ?? "invalid"}` };
 }
-var PLUGIN_PROTOCOL, SUPPORTED_PLUGIN_PROTOCOLS, PLUGIN_ERR, text, id, epochMs2, name2, sourceType, category, unitName, urgency, semver, host, relativePath, registry2, readUnit, manifestSource, manifest, json2, summary, observedItem, items, cursor, unitResult, iconPart, sourceStatus, evidenceSchemas, evidence, checkpoint, knownItem, readResult, runtimeReadResult, empty, METHODS;
+var PLUGIN_PROTOCOL, SUPPORTED_PLUGIN_PROTOCOLS, PLUGIN_ERR, text, id, epochMs2, name2, sourceType, category, unitName, urgency, semver, host, relativePath, registry2, readUnit, manifestSource, manifest, json2, summary, observedItem, items, cursor, unitResult, iconPart, sourceStatus, evidenceSchemas, evidence, checkpoint, knownItem, readResult, runtimeReadResult, pluginCapabilities, daemonCapabilities, accountState, signInDescriptor, describedAccount, authorizeStep, hintGroup, empty, METHODS;
 var init_protocol = __esm({
   "src/plugin/protocol.ts"() {
     "use strict";
@@ -12584,6 +12586,8 @@ var init_protocol = __esm({
       projection: external_exports.record(external_exports.string(), json2).describe("Normalized state compared across reads, without volatile fields"),
       transitionFields: external_exports.array(external_exports.string().max(100)).max(20).optional(),
       actor: id().optional().describe("Who caused the change, from provider-attributed data only"),
+      actorIsSelf: external_exports.boolean().optional().describe("The account the source is read with made this change; batched like the watching account's own changes even when actor differs from the account name"),
+      keepOwnUrgency: external_exports.boolean().optional().describe("An own change that keeps its urgency instead of being batched, such as the session's own commit or merge"),
       occurredAt: epochMs2.optional(),
       summary
     }).strict(), "An item read from a source");
@@ -12658,6 +12662,48 @@ var init_protocol = __esm({
       }).strict().optional()
     }).strict(), "The result of a read");
     runtimeReadResult = readResult.extend({ evidence: external_exports.unknown().optional() });
+    pluginCapabilities = def("PluginCapabilities", external_exports.object({
+      accountsDescribe: external_exports.boolean().optional().describe("Answers accounts.describe"),
+      authorize: external_exports.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
+      hints: external_exports.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
+      changeNotifications: external_exports.boolean().optional().describe("Sends sources.changed notifications")
+    }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
+    daemonCapabilities = def("DaemonCapabilities", external_exports.object({
+      accountsDescribe: external_exports.boolean().optional(),
+      authorize: external_exports.boolean().optional(),
+      hints: external_exports.boolean().optional(),
+      changeNotifications: external_exports.boolean().optional(),
+      ownChanges: external_exports.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency")
+    }).strict(), "Optional protocol features the daemon supports");
+    accountState = external_exports.enum(["ready", "signin_required", "denied", "unknown"]);
+    signInDescriptor = def("SignInDescriptor", external_exports.object({
+      authorize: external_exports.boolean().describe("The daemon can sign this account in with authorize"),
+      command: external_exports.array(external_exports.string().min(1).max(500)).min(1).max(20).optional().describe('Command the user runs instead, such as ["ssw", "plugin", "run", "jira", "connect"]'),
+      help: text(500).optional().describe("One line for people, such as where to create a token")
+    }).strict(), "How an account signs in");
+    describedAccount = def("DescribedAccount", external_exports.object({
+      account: id().describe("The account name resolveAccount returns"),
+      label: text(200).describe("Display name, such as the user's name and the server"),
+      server: text(200).optional().describe("Provider server, such as jira.example.com"),
+      covers: external_exports.array(text(200)).max(100).optional().describe("Scopes this account is used for, such as projects or workspaces"),
+      state: accountState,
+      message: text(500).optional(),
+      signIn: signInDescriptor.optional()
+    }).strict(), "One configured account and its credential state");
+    authorizeStep = def("AuthorizeStep", external_exports.discriminatedUnion("kind", [
+      external_exports.object({ kind: external_exports.literal("device_code"), verificationUri: id(2e3), userCode: id(100), expiresAt: epochMs2 }).strict(),
+      external_exports.object({ kind: external_exports.literal("browser"), url: id(2e3) }).strict(),
+      external_exports.object({ kind: external_exports.literal("command"), argv: external_exports.array(external_exports.string().min(1).max(500)).min(1).max(20), message: text(500).optional() }).strict(),
+      external_exports.object({ kind: external_exports.literal("waiting"), message: text(500) }).strict(),
+      external_exports.object({ kind: external_exports.literal("done") }).strict(),
+      external_exports.object({ kind: external_exports.literal("failed"), message: text(500) }).strict()
+    ]), "A step of an interactive sign-in for the user to act on; never carries a token");
+    hintGroup = def("HintGroup", external_exports.object({
+      key: id(500),
+      locator: json2,
+      account: id(),
+      lastReadAt: epochMs2.describe("When the source's state was last read completely; 0 if never")
+    }).strict(), "A watched source the daemon asks hints about");
     empty = () => external_exports.object({}).strict();
     METHODS = [
       {
@@ -12672,18 +12718,25 @@ var init_protocol = __esm({
             maxMessageBytes: external_exports.number().int().positive(),
             maxItems: external_exports.number().int().positive(),
             maxProjectionBytes: external_exports.number().int().positive()
-          }).strict()
+          }).strict(),
+          capabilities: daemonCapabilities.optional()
         }).strict(),
         result: external_exports.object({
           name: name2,
           version: semver,
           sources: external_exports.array(sourceType).min(1).max(10),
-          concurrency: external_exports.number().int().min(1).max(8).optional()
+          concurrency: external_exports.number().int().min(1).max(8).optional(),
+          capabilities: pluginCapabilities.optional()
         }).strict(),
         examples: [{
           name: "sample",
-          params: { protocol: 1, daemonVersion: "0.4.0", limits: { maxMessageBytes: 1048576, maxItems: 5e3, maxProjectionBytes: 65536 } },
-          result: { name: "sample", version: "1.0.0", sources: ["sample-record"] }
+          params: {
+            protocol: 1,
+            daemonVersion: "0.4.0",
+            limits: { maxMessageBytes: 1048576, maxItems: 5e3, maxProjectionBytes: 65536 },
+            capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true }
+          },
+          result: { name: "sample", version: "1.0.0", sources: ["sample-record"], capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true } }
         }]
       },
       {
@@ -12775,6 +12828,52 @@ var init_protocol = __esm({
         }]
       },
       {
+        name: "accounts.describe",
+        direction: "daemon-to-plugin",
+        notification: false,
+        summary: "The configured accounts and their credential state. Capability accountsDescribe.",
+        params: external_exports.object({ deadline: epochMs2 }).strict(),
+        result: external_exports.object({ accounts: external_exports.array(describedAccount).max(100) }).strict(),
+        examples: [{
+          name: "one account",
+          params: { deadline: 1764496722e3 },
+          result: { accounts: [{ account: "local-user", label: "local-user (sample)", server: "sample://records", state: "ready", signIn: { authorize: true, command: ["ssw", "plugin", "run", "sample", "connect"] } }] }
+        }]
+      },
+      {
+        name: "authorize",
+        direction: "daemon-to-plugin",
+        notification: false,
+        summary: "Sign one account in interactively; steps for the user arrive as authorize.progress. Capability authorize.",
+        params: external_exports.object({ requestId: id(100), account: id(), deadline: epochMs2 }).strict(),
+        result: external_exports.object({ account: id(), state: external_exports.enum(["ready", "failed"]), message: text(500).optional() }).strict(),
+        errors: [
+          { code: PLUGIN_ERR.params, message: "Unknown account or no interactive sign-in" },
+          { code: PLUGIN_ERR.cancelled, message: "Request cancelled" }
+        ],
+        examples: [{
+          name: "device code",
+          params: { requestId: "1-7", account: "local-user", deadline: 1764497592e3 },
+          result: { account: "local-user", state: "ready" }
+        }]
+      },
+      {
+        name: "hints",
+        direction: "daemon-to-plugin",
+        notification: false,
+        summary: "Which watched sources changed since their last complete read, from a cheap provider feed. Capability hints.",
+        params: external_exports.object({ type: sourceType, groups: external_exports.array(hintGroup).max(5e3), now: epochMs2, deadline: epochMs2 }).strict(),
+        result: external_exports.object({
+          due: external_exports.array(id(500)).max(5e3).describe("Keys of groups with changes newer than lastReadAt"),
+          nextAt: epochMs2.describe("When to ask again; the daemon waits at least 10 seconds")
+        }).strict(),
+        examples: [{
+          name: "one changed",
+          params: { type: "sample-record", groups: [{ key: "sample-record:one", locator: { id: "one" }, account: "local-user", lastReadAt: 1764496692e3 }], now: 1764496752e3, deadline: 1764496767e3 },
+          result: { due: ["sample-record:one"], nextAt: 1764496812e3 }
+        }]
+      },
+      {
         name: "cancel",
         direction: "daemon-to-plugin",
         notification: true,
@@ -12802,6 +12901,24 @@ var init_protocol = __esm({
         notification: true,
         summary: "An account became ready or needs sign-in.",
         params: external_exports.object({ account: id(), state: external_exports.enum(["ready", "sign-in-required"]), message: text(500).optional() }).strict()
+      },
+      {
+        name: "authorize.progress",
+        direction: "plugin-to-daemon",
+        notification: true,
+        summary: "A step of a running authorize request. Never include a token; a user code is shown, not logged.",
+        params: external_exports.object({ requestId: id(100), step: authorizeStep }).strict()
+      },
+      {
+        name: "sources.changed",
+        direction: "plugin-to-daemon",
+        notification: true,
+        summary: "Watched sources probably changed; the daemon reads them earlier, rate-limited. Capability changeNotifications.",
+        params: external_exports.object({
+          type: sourceType,
+          keys: external_exports.array(id(500)).min(1).max(100),
+          account: id().optional().describe("Only groups read with this account")
+        }).strict()
       },
       {
         name: "log",
@@ -12999,7 +13116,7 @@ function resolveCommand(dir, command) {
   if (!path) throw new HostError("protocol", `Command ${program ?? ""} is outside the plugin directory`);
   return { program: path, args };
 }
-var MAX_LINE_BYTES, LIMITS, DEFAULT_TIMINGS, HostError, PluginHost;
+var MAX_LINE_BYTES, LIMITS, DAEMON_CAPABILITIES, WITH_REQUEST_ID, DEFAULT_TIMINGS, HostError, PluginHost;
 var init_host = __esm({
   "src/plugin/host.ts"() {
     "use strict";
@@ -13009,6 +13126,8 @@ var init_host = __esm({
     init_protocol();
     MAX_LINE_BYTES = 1024 * 1024;
     LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5e3, maxProjectionBytes: 64 * 1024 };
+    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true };
+    WITH_REQUEST_ID = /* @__PURE__ */ new Set(["read", "authorize"]);
     DEFAULT_TIMINGS = {
       initializeMs: 1e4,
       cancelGraceMs: 5e3,
@@ -13031,6 +13150,7 @@ var init_host = __esm({
         this.timings = { ...DEFAULT_TIMINGS, ...options.timings };
         this.now = options.now ?? Date.now;
         this.disabledReason = options.disabled;
+        this.capabilitiesSeen = options.capabilities;
       }
       timings;
       now;
@@ -13044,6 +13164,7 @@ var init_host = __esm({
       idleTimer;
       draining = false;
       disabledReason;
+      capabilitiesSeen;
       stopped = false;
       get name() {
         return this.options.name;
@@ -13060,6 +13181,13 @@ var init_host = __esm({
       }
       get pid() {
         return this.running?.child.pid;
+      }
+      /**
+       * Capabilities from the last `initialize`, kept while the process is stopped; undefined until this
+       * plugin version has started once (the owner can pass capabilities cached from an earlier daemon).
+       */
+      get capabilities() {
+        return this.capabilitiesSeen;
       }
       get disabled() {
         return this.disabledReason;
@@ -13160,7 +13288,7 @@ var init_host = __esm({
         child.once("exit", end);
         this.writeLog("info", `started generation ${generation} pid ${child.pid ?? "?"}`);
         try {
-          const reply = await this.send(running, "initialize", { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS }, this.timings.initializeMs);
+          const reply = await this.send(running, "initialize", { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS, capabilities: DAEMON_CAPABILITIES }, this.timings.initializeMs);
           const init = reply;
           const declared = this.options.manifest.sources.map((source) => source.type).sort();
           if (init.name !== this.options.manifest.name || init.version !== this.options.manifest.version || JSON.stringify([...init.sources].sort()) !== JSON.stringify(declared)) {
@@ -13168,6 +13296,8 @@ var init_host = __esm({
             throw new HostError("disabled", `Plugin ${this.name} is disabled: initialize does not match plugin.json`);
           }
           running.concurrency = Math.min(this.options.manifest.concurrency, init.concurrency ?? this.options.manifest.concurrency);
+          this.capabilitiesSeen = init.capabilities ?? {};
+          this.options.onCapabilities?.(this.capabilitiesSeen);
         } catch (error40) {
           if (error40 instanceof RemoteError) this.disable(`initialize failed: ${error40.message}`);
           else if (error40 instanceof HostError && error40.reason === "protocol") this.disable(`initialize: ${error40.message}`);
@@ -13344,12 +13474,13 @@ var init_host = __esm({
        * request waits for a concurrency slot; it keeps the slot until the plugin answers it or the
        * process ends, even after its deadline.
        */
-      async request(name3, params, deadline) {
+      async request(name3, params, deadline, onId) {
         for (; ; ) {
           const running = await this.ensure();
           if (this.inFlight(running) < running.concurrency) {
             const id4 = `${running.generation}-${this.nextId++}`;
-            const body2 = name3 === "read" ? { ...params, requestId: id4 } : params;
+            const body2 = WITH_REQUEST_ID.has(name3) ? { ...params, requestId: id4 } : params;
+            onId?.(id4);
             return this.send(running, name3, body2, deadline - this.now(), id4);
           }
           if (deadline <= this.now()) throw new HostError("timeout", `${name3} timed out waiting for a free plugin slot`);
@@ -13366,6 +13497,11 @@ var init_host = __esm({
             this.waiting.push(wake);
           });
         }
+      }
+      /** Start the process if needed, so `capabilities` is known. */
+      async start() {
+        await this.ensure();
+        this.touch();
       }
       notify(name3, params) {
         if (this.running && !this.draining) this.write(this.running, { jsonrpc: "2.0", method: name3, params });
@@ -20343,8 +20479,10 @@ ALTER TABLE observations ADD COLUMN subscription_id TEXT REFERENCES subscription
 -- Why and when a watch stopped, when a session entered its current status, and when a group completed.
 ALTER TABLE subscriptions ADD COLUMN end_reason TEXT;
 ALTER TABLE subscriptions ADD COLUMN ended_at INTEGER;
-UPDATE subscriptions SET ended_at = COALESCE((SELECT max(at) FROM audit a WHERE a.subscription_id = subscriptions.id), created_at)
- WHERE state IN ('removed', 'expired', 'completed');
+-- A removal is audited; when an older watch expired or completed is unknown, so its retention starts now.
+UPDATE subscriptions SET ended_at = COALESCE((SELECT max(at) FROM audit a WHERE a.subscription_id = subscriptions.id AND a.action = 'watch.remove'), created_at)
+ WHERE state = 'removed';
+UPDATE subscriptions SET ended_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE state IN ('expired', 'completed');
 ALTER TABLE bindings ADD COLUMN status_since INTEGER;
 UPDATE bindings SET status_since = last_seen_at;
 ALTER TABLE collection_groups ADD COLUMN completed_at INTEGER;
@@ -20863,7 +21001,7 @@ var init_app = __esm({
           const hasRead = this.store.get("SELECT count(*) AS n FROM checkpoints WHERE group_id = ?", group.id).n > 0;
           this.store.run(
             `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery, structured_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, NULL, ?, ?, ?, ?, ?)`,
             id4,
             binding.id,
             group.id,
@@ -20872,6 +21010,7 @@ var init_app = __esm({
             actor.role,
             params.reason,
             params.baseline ?? "current",
+            this.liveState(binding.id),
             expiresAt,
             now,
             this.usesActivePolling(adapter.type) ? now + this.settings.activeWindowSeconds * 1e3 : null,
@@ -20968,6 +21107,11 @@ var init_app = __esm({
         }
         this.store.run("UPDATE subscriptions SET baselined_at = ? WHERE id = ?", now, subscription.id);
       }
+      /** The state a watch takes when it becomes live: archived and done sessions keep theirs suspended. */
+      liveState(bindingId) {
+        const status = this.store.get("SELECT status FROM bindings WHERE id = ?", bindingId)?.status;
+        return status === "archived" || status === "done" ? "suspended" : "active";
+      }
       /** A completed group polls again once one of its watches is live again. */
       reopenGroup(groupId, now) {
         this.store.run(
@@ -20985,8 +21129,8 @@ var init_app = __esm({
         const affected = /* @__PURE__ */ new Set();
         const rules = [
           // Paused watches stay paused when the session is archived or done, but expire on the same clock.
-          ["archived", "'suspended', 'paused'", "session-archived", this.settings.archivedWatchExpiryDays],
-          ["done", "'suspended', 'paused'", "session-done", this.settings.archivedWatchExpiryDays],
+          ["archived", "'active', 'suspended', 'paused'", "session-archived", this.settings.archivedWatchExpiryDays],
+          ["done", "'active', 'suspended', 'paused'", "session-done", this.settings.archivedWatchExpiryDays],
           ["disconnected", "'active', 'paused'", "session-gone", this.settings.disconnectedWatchExpiryDays]
         ];
         this.store.tx(() => {
@@ -21056,6 +21200,7 @@ var init_app = __esm({
           else if (row.b_status === "done") reason2 = "session-done";
           else if (row.b_status === "disconnected") reason2 = "session-gone";
           if (!reason2 || since > before) continue;
+          if (!dryRun && params.watches && !params.watches.includes(watchLabel(row.id))) continue;
           (candidates[reason2] ??= []).push({
             watch: watchLabel(row.id),
             session: row.binding_id,
@@ -21163,13 +21308,17 @@ var init_app = __esm({
           this.store.run(
             `UPDATE subscriptions SET changes_json = ?, policy_json = ?, reason = COALESCE(?, reason), expires_at = ?,
            evidence_fingerprint = CASE WHEN state = 'expired' AND delivery = 'structured' THEN NULL ELSE evidence_fingerprint END,
-           state = CASE WHEN state = 'expired' THEN 'active' ELSE state END, revision = revision + 1 WHERE id = ?`,
+           end_reason = CASE WHEN state = 'expired' THEN NULL ELSE end_reason END,
+           ended_at = CASE WHEN state = 'expired' THEN NULL ELSE ended_at END,
+           state = CASE WHEN state = 'expired' THEN ? ELSE state END, revision = revision + 1 WHERE id = ?`,
             JSON.stringify(changes),
             JSON.stringify(policy),
             params.reason,
             expiresAt,
+            this.liveState(subscription.binding_id),
             subscription.id
           );
+          if (subscription.state === "expired") this.reopenGroup(group.id, this.clock.now());
           this.refreshCadence(group.id);
           if (subscription.state === "expired" && subscription.delivery === "structured") this.scheduleWake(group.id, this.clock.now());
           this.audit(actor, "watch.update", subscription.id, { changes, policy });
@@ -21193,7 +21342,11 @@ var init_app = __esm({
             this.store.run("UPDATE subscriptions SET state = 'paused', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
             this.invalidateUnsent(subscription.id);
           } else if (!paused && subscription.state === "paused") {
-            this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1, evidence_fingerprint = NULL WHERE id = ?", subscription.id);
+            this.store.run(
+              "UPDATE subscriptions SET state = ?, revision = revision + 1, evidence_fingerprint = NULL WHERE id = ?",
+              this.liveState(subscription.binding_id),
+              subscription.id
+            );
             if (subscription.delivery === "structured") this.scheduleWake(subscription.group_id, this.clock.now());
           } else {
             throw refuse(`Watch ${watchLabel(subscription.id)} is ${subscription.state}.`);
@@ -21237,7 +21390,7 @@ var init_app = __esm({
             this.clock.now()
           );
           this.refreshCadence(subscription.group_id);
-          this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, previousReason: subscription.end_reason, reason: reason2 });
+          this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, previousReason: subscription.end_reason, previousEndedAt: subscription.ended_at, reason: reason2 });
           return watchLabel(subscription.id);
         }
       }
@@ -21266,13 +21419,14 @@ var init_app = __esm({
             throw refuse(`The removal of ${watchLabel(subscription.id)} can no longer be undone.`, ERR.refused);
           }
           const detail = json3(removal.detail_json, {});
-          const previous = ["active", "paused", "suspended", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous : "active";
+          const recorded = ["active", "paused", "suspended", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous : "active";
+          const previous = recorded === "active" ? this.liveState(binding.id) : recorded;
           const live = ["active", "paused", "suspended"].includes(previous);
           this.store.run(
             "UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1, end_reason = ?, ended_at = ? WHERE id = ?",
             previous,
             live ? null : detail.previousReason ?? null,
-            live ? null : subscription.ended_at,
+            live ? null : detail.previousEndedAt ?? subscription.ended_at,
             subscription.id
           );
           if (live) this.reopenGroup(subscription.group_id, now);
@@ -21436,7 +21590,7 @@ var init_app = __esm({
           } : {},
           origin: subscription.origin,
           reason: subscription.reason,
-          ...subscription.end_reason ? { endReason: subscription.end_reason } : {},
+          ...subscription.end_reason && ["expired", "completed", "removed"].includes(subscription.state) ? { endReason: subscription.end_reason } : {},
           state: subscription.state,
           health: group.health,
           revision: subscription.revision,
@@ -21718,8 +21872,10 @@ function rateLimitedUntil(group) {
   return group?.last_error?.startsWith("rate-limit:") ? group.next_run_at : 0;
 }
 function ownChange(observation, account, urgency3, adapter) {
-  if (urgency3 === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency3;
-  if (adapter.keepsOwnUrgency?.(observation)) return urgency3;
+  if (urgency3 === "passive") return urgency3;
+  const own = observation.actorIsSelf === true || !!observation.actor && observation.actor.toLowerCase() === account.toLowerCase();
+  if (!own) return urgency3;
+  if (observation.keepOwnUrgency || adapter.keepsOwnUrgency?.(observation)) return urgency3;
   if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency3;
   return "low";
 }
@@ -21878,6 +22034,10 @@ var init_collector = __esm({
         } finally {
           this.directReads--;
         }
+      }
+      /** After a sign-in, direct reads that failed authentication retry at once; rate-limit backoff stays. */
+      clearAuthDeferrals() {
+        this.directAuthDeferrals.clear();
       }
       /** Sign-in can change the resource or account selected by a previously canonicalized URL. */
       /** Forget canonicalized routes of a plugin, or of the built-in sources without one. */
@@ -22592,6 +22752,180 @@ var init_collector = __esm({
   }
 });
 
+// src/daemon/connectionAlerts.ts
+function problemOf(connection) {
+  return connection.auth.state === "signin_required" || connection.auth.state === "denied" ? connection.auth.state : void 0;
+}
+var STATE_KEY, REMINDER_MS, ConnectionAlerts;
+var init_connectionAlerts = __esm({
+  "src/daemon/connectionAlerts.ts"() {
+    "use strict";
+    init_ids();
+    STATE_KEY = "connection.alerts";
+    REMINDER_MS = 24 * 36e5;
+    ConnectionAlerts = class {
+      constructor(app, store, clock, log, fixOf) {
+        this.app = app;
+        this.store = store;
+        this.clock = clock;
+        this.log = log;
+        this.fixOf = fixOf;
+        this.problems = this.load();
+      }
+      problems;
+      /** Observers of connection changes, such as IPC clients. */
+      listeners = /* @__PURE__ */ new Set();
+      load() {
+        const row = this.store.get("SELECT value FROM meta WHERE key = ?", STATE_KEY);
+        try {
+          return new Map(Object.entries(row ? JSON.parse(row.value) : {}));
+        } catch {
+          return /* @__PURE__ */ new Map();
+        }
+      }
+      save() {
+        this.store.run(
+          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+          STATE_KEY,
+          JSON.stringify(Object.fromEntries(this.problems))
+        );
+      }
+      /** The current problem of a connection, for `connections.list`. */
+      problem(id4) {
+        const stored = this.problems.get(id4);
+        return stored ? { state: stored.state, message: stored.message, since: new Date(stored.since).toISOString(), fix: stored.fix } : void 0;
+      }
+      /** Every current problem, for `status`. */
+      list() {
+        return [...this.problems.keys()].sort().map((id4) => ({ id: id4, label: this.problems.get(id4).label, ...this.problem(id4) }));
+      }
+      /** Add each connection's current problem to its view. */
+      decorate(connections) {
+        for (const connection of connections) {
+          const problem = this.problem(connection.id);
+          if (problem) connection.problem = problem;
+        }
+        return connections;
+      }
+      /**
+       * Compare the current connections with the known problems. Returns the changes signalled.
+       * A connection that disappears or whose source is disabled ends its problem silently.
+       */
+      update(connections) {
+        const now = this.clock.now();
+        const changes = [];
+        const seen = /* @__PURE__ */ new Set();
+        for (const connection of connections) {
+          seen.add(connection.id);
+          const state = problemOf(connection);
+          const stored = this.problems.get(connection.id);
+          if (state) {
+            if (stored?.state === state) {
+              if (now - stored.notifiedAt >= REMINDER_MS) {
+                stored.notifiedAt = now;
+                changes.push(this.signal(connection, "reminder", stored));
+              }
+              continue;
+            }
+            const next = {
+              state,
+              message: connection.auth.message,
+              fix: this.fixOf(connection),
+              label: connection.label,
+              since: now,
+              notifiedAt: now
+            };
+            this.problems.set(connection.id, next);
+            changes.push(this.signal(connection, "problem", next));
+          } else if (stored && (connection.auth.state === "ready" || connection.auth.state === "none")) {
+            this.problems.delete(connection.id);
+            if (connection.auth.state === "ready") changes.push(this.signal(connection, "recovered", stored));
+          }
+        }
+        for (const id4 of [...this.problems.keys()]) if (!seen.has(id4)) this.problems.delete(id4);
+        this.save();
+        return changes;
+      }
+      signal(connection, kind, stored) {
+        const affected = this.affected(connection);
+        const change = {
+          kind,
+          id: connection.id,
+          source: connection.source,
+          label: connection.label,
+          state: connection.auth.state,
+          message: stored.message,
+          fix: stored.fix,
+          since: new Date(stored.since).toISOString(),
+          watches: affected.length
+        };
+        const verb = kind === "recovered" ? "recovered" : stored.state === "denied" ? "is denied access" : "needs sign-in";
+        this.log[kind === "recovered" ? "info" : "warn"](`connection ${connection.id} ${verb}${kind === "reminder" ? " (reminder)" : ""}; ${affected.length} watches`);
+        this.notifySessions(connection, kind, stored, affected);
+        for (const listener of this.listeners) listener(change);
+        return change;
+      }
+      /** Live watches read through a connection. */
+      affected(connection) {
+        if (!connection.types.length) return [];
+        const marks = connection.types.map(() => "?").join(", ");
+        const host2 = connection.source === "github" ? connection.server : null;
+        return this.store.all(
+          `SELECT s.id, s.binding_id, s.group_id, s.generation, s.delivery, s.state FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
+       WHERE g.source_type IN (${marks}) AND g.account = ? AND g.state <> 'completed' AND s.state IN ('active', 'paused', 'suspended')
+         ${host2 !== null ? "AND lower(coalesce(json_extract(g.locator_json, '$.host'), 'github.com')) = ?" : ""}
+       ORDER BY s.created_at, s.id`,
+          ...connection.types,
+          connection.account,
+          ...host2 !== null ? [host2] : []
+        );
+      }
+      /** One message per session with affected watches, carried by one of its active chat watches. */
+      notifySessions(connection, kind, stored, affected) {
+        const now = this.clock.now();
+        const sessions = /* @__PURE__ */ new Map();
+        for (const watch of affected) sessions.set(watch.binding_id, [...sessions.get(watch.binding_id) ?? [], watch]);
+        const label = connection.source === "github" ? `GitHub ${connection.label}` : `${connection.source} ${connection.label}`;
+        for (const [bindingId, watches] of sessions) {
+          const carrier = watches.find((watch) => watch.state === "active" && watch.delivery === "chat");
+          if (!carrier) continue;
+          const count2 = `${watches.length} watch${watches.length === 1 ? "" : "es"}`;
+          const summary2 = kind === "recovered" ? { what: `${label} signed in again`, detail: `${count2} reading again` } : {
+            what: `${label} ${stored.state === "denied" ? "access denied" : "needs sign-in"}`,
+            detail: `${count2} paused${kind === "reminder" ? " (still)" : ""}`,
+            quote: stored.fix ? `Run: ${stored.fix}` : stored.message ?? "Sign in again"
+          };
+          const itemKey = `connection:${connection.id}:${bindingId}`;
+          const revision = (this.store.get("SELECT max(revision) AS n FROM observations WHERE group_id = ? AND item_key = ?", carrier.group_id, itemKey)?.n ?? 0) + 1;
+          const observation = ulid3(now);
+          this.store.run(
+            `INSERT INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, subscription_id)
+         VALUES (?, ?, ?, ?, 'transition', 'connection', ?, ?, ?)`,
+            observation,
+            carrier.group_id,
+            itemKey,
+            revision,
+            now,
+            JSON.stringify({ ...summary2, intermediate: 1 }),
+            carrier.id
+          );
+          this.store.run(
+            `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+            ulid3(now),
+            carrier.id,
+            carrier.generation,
+            observation,
+            kind === "recovered" ? "low" : "batched",
+            now
+          );
+          this.app.emit("events", bindingId);
+        }
+      }
+    };
+  }
+});
+
 // src/core/render.ts
 function sanitize(value, max) {
   let text3 = String(value ?? "").replace(/\r\n|\r|\n|\t/g, " ").replace(UNSAFE, "").replace(/\s+/g, " ").trim();
@@ -23167,12 +23501,14 @@ var init_delivery = __esm({
 });
 
 // src/daemon/hints.ts
-var RETRY_AFTER_ERROR_MS, HINT_TIMEOUT_MS, Hints;
+var RETRY_AFTER_ERROR_MS, HINT_TIMEOUT_MS, CHANGE_KEY_INTERVAL_MS, CHANGE_KEYS_PER_MINUTE, Hints;
 var init_hints = __esm({
   "src/daemon/hints.ts"() {
     "use strict";
     RETRY_AFTER_ERROR_MS = 5 * 6e4;
     HINT_TIMEOUT_MS = 15e3;
+    CHANGE_KEY_INTERVAL_MS = 3e4;
+    CHANGE_KEYS_PER_MINUTE = 120;
     Hints = class {
       constructor(app, store, clock, log) {
         this.app = app;
@@ -23181,6 +23517,8 @@ var init_hints = __esm({
         this.log = log;
       }
       nextAt = /* @__PURE__ */ new Map();
+      changedAt = /* @__PURE__ */ new Map();
+      window = /* @__PURE__ */ new Map();
       async tick() {
         let poked = 0;
         for (const adapter of this.app.sources.all()) {
@@ -23208,22 +23546,60 @@ var init_hints = __esm({
           try {
             const result = await adapter.hints(groups, AbortSignal.timeout(HINT_TIMEOUT_MS), now);
             this.nextAt.set(adapter.type, Math.max(result.nextAt, now + 1e4));
-            for (const key of result.due) {
-              poked += this.store.run(
-                // A group backing off after a failure or a rate limit keeps its retry time.
-                "UPDATE collection_groups SET next_run_at = ? WHERE source_type = ? AND source_key = ? AND state = 'active' AND failures = 0 AND next_run_at > ?",
-                now,
-                adapter.type,
-                key,
-                now
-              );
-            }
+            for (const key of result.due) poked += this.poke(adapter.type, key, now);
             if (result.due.length) this.log.info(`hints: ${adapter.type} read now: ${result.due.join(", ")}`);
           } catch (error40) {
             this.nextAt.set(adapter.type, now + RETRY_AFTER_ERROR_MS);
             this.log.warn(`hints: ${adapter.type} failed: ${error40 instanceof Error ? error40.message : String(error40)}`);
           }
         }
+        return poked;
+      }
+      /** Bring an active, healthy group's next read forward to now. */
+      poke(type, key, now, account) {
+        return this.store.run(
+          `UPDATE collection_groups SET next_run_at = ? WHERE source_type = ? AND source_key = ? AND state = 'active' AND failures = 0 AND next_run_at > ?
+         AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = collection_groups.id AND s.state = 'active')${account !== void 0 ? " AND account = ?" : ""}`,
+          now,
+          type,
+          key,
+          now,
+          ...account !== void 0 ? [account] : []
+        );
+      }
+      /**
+       * A source pushed that some of its watched sources probably changed (plugin `sources.changed`).
+       * Rate-limited per key and per type; dropped hints only cost latency, since polling continues.
+       */
+      changed(type, keys, account) {
+        if (this.app.sourceDisabled(type)) return 0;
+        const now = this.clock.now();
+        let window = this.window.get(type);
+        if (!window || now - window.start >= 6e4) {
+          window = { start: now, count: 0 };
+          this.window.set(type, window);
+        }
+        let poked = 0;
+        const read = [];
+        let dropped = 0;
+        for (const key of new Set(keys)) {
+          const id4 = `${type}\0${key}`;
+          if (now - (this.changedAt.get(id4) ?? -Infinity) < CHANGE_KEY_INTERVAL_MS) continue;
+          if (window.count >= CHANGE_KEYS_PER_MINUTE) {
+            dropped++;
+            continue;
+          }
+          window.count++;
+          this.changedAt.set(id4, now);
+          const count2 = this.poke(type, key, now, account);
+          if (count2) read.push(key);
+          poked += count2;
+        }
+        if (this.changedAt.size > 1e4) {
+          for (const [id4, at] of this.changedAt) if (now - at >= CHANGE_KEY_INTERVAL_MS) this.changedAt.delete(id4);
+        }
+        if (read.length) this.log.info(`hints: ${type} changed, read now: ${read.join(", ")}`);
+        if (dropped) this.log.warn(`hints: ${type} sent more than ${CHANGE_KEYS_PER_MINUTE} changes per minute; ${dropped} dropped`);
         return poked;
       }
     };
@@ -23324,7 +23700,8 @@ function deleteFinished(store, cutoff) {
     store.run("DELETE FROM items WHERE group_id = ?", group.id);
     store.run("DELETE FROM checkpoints WHERE group_id = ?", group.id);
     store.run("DELETE FROM expected_writes WHERE group_id = ?", group.id);
-    if (!group.kept) store.run("DELETE FROM collection_groups WHERE id = ?", group.id);
+    if (group.kept) store.run("UPDATE collection_groups SET cache_json = '{}', status_json = NULL, status_candidate = NULL WHERE id = ?", group.id);
+    else store.run("DELETE FROM collection_groups WHERE id = ?", group.id);
   }
 }
 var DAY;
@@ -23397,7 +23774,9 @@ var init_methods = __esm({
       /** Source key or URL, or watch ID. */
       source: external_exports2.string().min(1).max(2e3).optional(),
       /** Minimum age such as 7d or 12h, measured from the session's archive or disconnect, or the watch's end. */
-      olderThan: external_exports2.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional()
+      olderThan: external_exports2.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional(),
+      /** Remove only these previewed candidates (watch labels); a watch that became eligible since is left alone. */
+      watches: external_exports2.array(external_exports2.string().min(1).max(100)).max(1e4).optional()
     });
     watchRef = sessionScope.extend({
       watch: id3,
@@ -23426,7 +23805,7 @@ var init_methods = __esm({
       reason: external_exports2.string().max(500).optional()
     });
     pluginRef = external_exports2.object({ name: external_exports2.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
-    sourceRef = external_exports2.object({ id: external_exports2.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
+    sourceRef = external_exports2.object({ id: external_exports2.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
   }
 });
 
@@ -23500,6 +23879,19 @@ var init_server = __esm({
       /** Effective settings reported by daemon.info. */
       settings = {};
       startedAt = Date.now();
+      /** Forward connection sign-in changes to clients that called `connections.observe`. */
+      observeConnections(alerts) {
+        alerts.listeners.add((change) => {
+          for (const peer of this.peers) {
+            if (!peer.observesConnections) continue;
+            if (peer.connection.socket.writableLength > MAX_FRAME_BYTES) {
+              peer.connection.socket.destroy();
+              continue;
+            }
+            peer.connection.notify("connection.changed", change);
+          }
+        });
+      }
       listen(path) {
         return new Promise((resolve2, reject) => {
           this.server = createServer((socket) => this.accept(socket));
@@ -23679,6 +24071,16 @@ var init_server = __esm({
           case "connections.list":
             this.actor(peer);
             return this.sources?.connections() ?? [];
+          case "connections.observe":
+            this.actor(peer);
+            peer.observesConnections = true;
+            return { ok: true };
+          case "connections.unobserve": {
+            this.actor(peer);
+            const removed = peer.observesConnections === true;
+            peer.observesConnections = false;
+            return { removed };
+          }
           case "sources.enable":
           case "sources.disable": {
             this.user(peer);
@@ -23696,7 +24098,9 @@ var init_server = __esm({
             if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
             try {
               const result = this.sources.accountsReload(id4);
-              this.collector.clearEvidenceRoutes(id4 === "github" ? void 0 : id4);
+              const plugin = this.sources.pluginName(id4);
+              this.collector.clearEvidenceRoutes(plugin);
+              if (plugin === void 0) this.collector.clearAuthDeferrals();
               return result;
             } catch (error40) {
               throw new RemoteError(ERR.notFound, error40 instanceof Error ? error40.message : String(error40));
@@ -23732,7 +24136,7 @@ var init_server = __esm({
 });
 
 // src/plugin/adapter.ts
-var RESOLVE_MS, PluginError, PluginSource;
+var RESOLVE_MS, HINTS_MS, PluginError, PluginSource;
 var init_adapter = __esm({
   "src/plugin/adapter.ts"() {
     "use strict";
@@ -23742,6 +24146,7 @@ var init_adapter = __esm({
     init_host();
     init_protocol();
     RESOLVE_MS = 25e3;
+    HINTS_MS = 14e3;
     PluginError = class extends Error {
     };
     PluginSource = class {
@@ -23799,6 +24204,26 @@ var init_adapter = __esm({
         if (this.switching) await this.switching;
         return this.host.request(name3, params, deadline);
       }
+      /**
+       * Hints through the plugin when it declared the capability. A plugin that has not started yet
+       * is not started for hints; its first read reveals its capabilities.
+       */
+      async hints(groups, _signal, now) {
+        const capabilities = this.host.capabilities;
+        if (this.host.disabled !== void 0 || !capabilities) return { due: [], nextAt: now + 6e4 };
+        if (!capabilities.hints) return { due: [], nextAt: now + 36e5 };
+        const ready = groups.filter((group) => !this.accounts.get(this.plugin, group.account));
+        if (!ready.length) return { due: [], nextAt: now + 6e4 };
+        const deadline = now + HINTS_MS;
+        const reply = await this.call("hints", {
+          type: this.type,
+          groups: ready.map((group) => ({ key: group.key, locator: group.locator, account: group.account, lastReadAt: group.lastReadAt })),
+          now,
+          deadline
+        }, deadline);
+        const keys = new Set(ready.map((group) => group.key));
+        return { due: [...new Set(reply.due)].filter((key) => keys.has(key)), nextAt: reply.nextAt };
+      }
       async canonicalize(input) {
         const url2 = typeof input === "string" ? input : String(input?.url ?? "");
         if (!this.matches(url2)) throw new PluginError(`Not a ${this.type} URL: ${url2}`);
@@ -23836,7 +24261,8 @@ var init_adapter = __esm({
       async read(input) {
         const gap = this.accounts.get(this.plugin, input.account);
         if (gap) {
-          return this.failed(input, { kind: "auth", message: `sign-in required: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required", 0);
+          const what = gap.state === "denied" ? "access denied" : "sign-in required";
+          return this.failed(input, { kind: "auth", message: `${what}: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required", 0);
         }
         if (this.host.disabled !== void 0) {
           return this.failed(input, { kind: "server", message: `plugin ${this.plugin} is disabled: ${this.host.disabled}` }, "plugin-disabled", 0);
@@ -24009,7 +24435,7 @@ var init_adapter = __esm({
 });
 
 // src/plugin/manager.ts
-var PluginManager;
+var CAPABILITIES_KEY, DESCRIBE_MS, DESCRIBE_TTL_MS, AUTHORIZE_MS, PluginManager;
 var init_manager = __esm({
   "src/plugin/manager.ts"() {
     "use strict";
@@ -24017,6 +24443,10 @@ var init_manager = __esm({
     init_host();
     init_install();
     init_manifest();
+    CAPABILITIES_KEY = "plugin.capabilities:";
+    DESCRIBE_MS = 5e3;
+    DESCRIBE_TTL_MS = 6e4;
+    AUTHORIZE_MS = 15 * 6e4;
     PluginManager = class {
       constructor(paths, sources, store, log, onAccountReady, onTypesInstalled, timings, now = Date.now) {
         this.paths = paths;
@@ -24030,9 +24460,15 @@ var init_manager = __esm({
       }
       entries = /* @__PURE__ */ new Map();
       reloading = Promise.resolve();
+      described = /* @__PURE__ */ new Map();
+      progress = /* @__PURE__ */ new Map();
+      /** A plugin pushed `sources.changed` for one of its own types; set by the daemon. */
+      onSourcesChanged;
+      /** An account's sign-in state changed; set by the daemon. */
+      onAccountState;
       get(plugin, account) {
         const row = this.store.get("SELECT state, message FROM plugin_accounts WHERE plugin = ? AND account = ?", plugin, account);
-        return row?.state === "sign-in-required" ? { state: "sign-in-required", ...row.message ? { message: row.message } : {} } : void 0;
+        return row?.state === "sign-in-required" || row?.state === "denied" ? { state: row.state, ...row.message ? { message: row.message } : {} } : void 0;
       }
       set(plugin, account, state, message) {
         const before = this.get(plugin, account);
@@ -24048,9 +24484,10 @@ var init_manager = __esm({
         if (before && state === "ready") {
           this.log.info(`plugin ${plugin}: account ${account} ready`);
           this.onAccountReady(this.types(plugin), account);
-        } else if (!before && state === "sign-in-required") {
-          this.log.warn(`plugin ${plugin}: account ${account} needs sign-in`);
+        } else if (state !== "ready" && before?.state !== state) {
+          this.log.warn(`plugin ${plugin}: account ${account} ${state === "denied" ? "is denied access" : "needs sign-in"}`);
         }
+        if (state !== "ready" || before) this.onAccountState?.();
       }
       types(plugin) {
         return this.entries.get(plugin)?.adapters.map((adapter) => adapter.type) ?? [];
@@ -24077,12 +24514,40 @@ var init_manager = __esm({
             if (method2 === "account.state") {
               const state = params;
               this.set(plugin.name, state.account, state.state, state.message);
+              this.described.delete(plugin.name);
+            } else if (method2 === "sources.changed") {
+              const changed = params;
+              if (!manifest2.sources.some((source) => source.type === changed.type)) {
+                this.log.warn(`plugin ${plugin.name}: sources.changed for ${changed.type}, which it does not provide; ignored`);
+                return;
+              }
+              this.onSourcesChanged?.(changed.type, changed.keys, changed.account);
+            } else if (method2 === "authorize.progress") {
+              const { requestId, step: step2 } = params;
+              this.progress.get(requestId)?.(step2);
             }
           },
           ...!plugin.enabled ? { disabled: plugin.disabledReason ?? "disabled with ssw plugin disable" } : {},
+          ...this.cachedCapabilities(plugin) ? { capabilities: this.cachedCapabilities(plugin) } : {},
+          onCapabilities: (capabilities) => this.store.run(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            CAPABILITIES_KEY + plugin.name,
+            JSON.stringify({ version: plugin.version, dir: plugin.dir, capabilities })
+          ),
           ...this.timings ? { timings: this.timings } : {},
           now: this.now
         });
+      }
+      /** Capabilities of this exact installed version from an earlier start; an upgrade or reinstall forgets them. */
+      cachedCapabilities(plugin) {
+        const row = this.store.get("SELECT value FROM meta WHERE key = ?", CAPABILITIES_KEY + plugin.name);
+        if (!row) return void 0;
+        try {
+          const cached2 = JSON.parse(row.value);
+          return cached2.version === plugin.version && cached2.dir === plugin.dir ? cached2.capabilities : void 0;
+        } catch {
+          return void 0;
+        }
       }
       create(plugin, previous) {
         let loaded;
@@ -24117,6 +24582,7 @@ var init_manager = __esm({
           if (installed[name3]) continue;
           for (const adapter of entry.adapters) if (this.sources.has(adapter.type) && this.sources.get(adapter.type) === adapter) this.sources.unregister(adapter.type);
           this.entries.delete(name3);
+          this.store.run("DELETE FROM meta WHERE key = ?", CAPABILITIES_KEY + name3);
           await entry.host?.close();
           this.log.info(`plugin ${name3} removed`);
         }
@@ -24155,10 +24621,95 @@ var init_manager = __esm({
         const entry = this.entries.get(name3);
         if (!entry) throw new Error(`No plugin named ${name3}`);
         entry.host?.notify("accounts.reload", {});
-        const blocked = this.store.all("SELECT account FROM plugin_accounts WHERE plugin = ? AND state = 'sign-in-required'", name3);
-        this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND state = 'sign-in-required'", name3);
+        const blocked = this.store.all("SELECT account FROM plugin_accounts WHERE plugin = ? AND state IN ('sign-in-required', 'denied')", name3);
+        this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND state IN ('sign-in-required', 'denied')", name3);
+        this.described.delete(name3);
         for (const row of blocked) this.onAccountReady(this.types(name3), row.account);
+        if (blocked.length) this.onAccountState?.();
         return { notified: entry.host?.state === "running", accounts: blocked.length };
+      }
+      /**
+       * The plugin's own description of its accounts, when it implements `accounts.describe`; undefined
+       * otherwise or when it fails, and callers fall back to the reported account states. Starts the
+       * plugin once if its capabilities are not known yet. Cached briefly.
+       */
+      describeAccounts(name3) {
+        const entry = this.entries.get(name3);
+        if (!entry?.host || entry.host.disabled !== void 0 || !entry.plugin.enabled) return Promise.resolve(void 0);
+        const now = this.now();
+        const cached2 = this.described.get(name3);
+        if (cached2 && now - cached2.at < DESCRIBE_TTL_MS) return cached2.accounts;
+        const host2 = entry.host;
+        const accounts2 = (async () => {
+          try {
+            if (!host2.capabilities) await host2.start();
+            if (!host2.capabilities?.accountsDescribe) return void 0;
+            const deadline = this.now() + DESCRIBE_MS;
+            const described = (await host2.request("accounts.describe", { deadline }, deadline)).accounts;
+            this.applyDescribed(name3, described);
+            return described;
+          } catch (error40) {
+            this.log.warn(`plugin ${name3}: accounts.describe failed: ${error40 instanceof Error ? error40.message : String(error40)}`);
+            return void 0;
+          }
+        })();
+        this.described.set(name3, { at: now, accounts: accounts2 });
+        return accounts2;
+      }
+      /**
+       * A described account that needs sign-in or is denied blocks its reads, as an auth error would;
+       * one described ready again lets its held reads run at once.
+       */
+      applyDescribed(name3, accounts2) {
+        for (const account of accounts2) {
+          const gap = this.get(name3, account.account);
+          if (account.state === "signin_required" || account.state === "denied") {
+            const state = account.state === "denied" ? "denied" : "sign-in-required";
+            if (gap?.state !== state) this.set(name3, account.account, state, account.message);
+          } else if (account.state === "ready" && gap) {
+            this.set(name3, account.account, "ready");
+          }
+        }
+      }
+      /** Whether a plugin implements `authorize`, as far as known without starting it. */
+      canAuthorize(name3) {
+        const capabilities = this.entries.get(name3)?.host?.capabilities;
+        return capabilities ? capabilities.authorize === true : void 0;
+      }
+      /**
+       * Sign one account in through the plugin's `authorize`. Steps for the user (device code, URL,
+       * command) go to `onStep` only; they are never logged. On success the account is ready and its
+       * blocked reads run again. Internal API for the daemon's future `connections.authorize`.
+       */
+      async authorize(name3, account, onStep, options = {}) {
+        const entry = this.entries.get(name3);
+        if (!entry?.host) throw new Error(`No plugin named ${name3}`);
+        const host2 = entry.host;
+        if (!host2.capabilities) await host2.start();
+        if (!host2.capabilities?.authorize) throw new Error(`Plugin ${name3} does not support authorize; ${entry.adapters[0]?.signInHint() ?? "see its documentation"}`);
+        let requestId;
+        const abort = () => {
+          if (requestId) host2.notify("cancel", { requestId });
+        };
+        options.signal?.addEventListener("abort", abort, { once: true });
+        const deadline = this.now() + (options.timeoutMs ?? AUTHORIZE_MS);
+        this.log.info(`plugin ${name3}: authorize ${account} started`);
+        try {
+          const result = await host2.request("authorize", { account, deadline }, deadline, (id4) => {
+            requestId = id4;
+            this.progress.set(id4, onStep);
+            if (options.signal?.aborted) abort();
+          });
+          this.log.info(`plugin ${name3}: authorize ${account} ${result.state}`);
+          if (result.state === "ready") {
+            this.described.delete(name3);
+            this.set(name3, result.account, "ready");
+          }
+          return result;
+        } finally {
+          options.signal?.removeEventListener("abort", abort);
+          if (requestId) this.progress.delete(requestId);
+        }
       }
       status() {
         return [...this.entries.values()].map((entry) => ({
@@ -24209,6 +24760,9 @@ var init_manager = __esm({
 import { execFile as execFile3 } from "node:child_process";
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
+function pluginSourceId(name3) {
+  return name3 === GITHUB ? `plugin:${name3}` : name3;
+}
 function ghTokenPresent(host2, login3) {
   if (process.env["SSW_GITHUB_TOKEN"]) return Promise.resolve(true);
   return new Promise((resolve2) => {
@@ -24241,6 +24795,25 @@ var init_sources2 = __esm({
         this.paths = paths;
         this.clock = clock;
       }
+      /** Signals sign-in problems; every connections listing updates it. */
+      alerts;
+      lastProbeAt = -Infinity;
+      /** The command that fixes a connection's sign-in problem, if known. */
+      fixOf(connection) {
+        if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
+        if (connection.source === GITHUB) return `gh auth login --hostname ${connection.server ?? "github.com"}`;
+        return this.plugins.status().find((plugin) => pluginSourceId(plugin.name) === connection.source)?.signIn ?? null;
+      }
+      /**
+       * Re-evaluate connection states for the sign-in signal: cheap store reads, plus the local token
+       * checks and plugins' `accounts.describe` at most every `probeEveryMs`.
+       */
+      async check(probeEveryMs = 5 * 6e4) {
+        const now = this.clock.now();
+        const probe = now - this.lastProbeAt >= probeEveryMs;
+        if (probe) this.lastProbeAt = now;
+        await this.connections(probe);
+      }
       /** Local token check for a GitHub connection; replaceable in tests. */
       probe = ghTokenPresent;
       probes = /* @__PURE__ */ new Map();
@@ -24272,7 +24845,7 @@ var init_sources2 = __esm({
         if (!this.registry.has(type)) return void 0;
         if (this.registry.get(type).plugin) {
           const plugin = this.plugins.typeDisabled(type);
-          return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${plugin.plugin}".` : void 0;
+          return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${pluginSourceId(plugin.plugin)}".` : void 0;
         }
         const reason2 = this.githubDisabled();
         return reason2 === void 0 ? void 0 : `The GitHub source is disabled (${reason2}); enable it with "ssw sources enable github".`;
@@ -24297,7 +24870,7 @@ var init_sources2 = __esm({
           connections: count2(GITHUB)
         };
         return [github, ...this.plugins.status().map((plugin) => ({
-          id: plugin.name,
+          id: pluginSourceId(plugin.name),
           kind: "plugin",
           label: plugin.name,
           version: plugin.version,
@@ -24307,16 +24880,22 @@ var init_sources2 = __esm({
           ...plugin.disabledReason ? { disabledReason: plugin.disabledReason } : {},
           ...plugin.error ? { error: plugin.error } : {},
           ...plugin.signIn ? { signIn: plugin.signIn } : {},
-          connections: count2(plugin.name)
+          connections: count2(pluginSourceId(plugin.name))
         }))];
       }
+      /** The plugin a source ID names, or undefined for the built-in GitHub source. */
+      pluginName(id4) {
+        if (id4 === GITHUB) return void 0;
+        return this.plugin(id4).name;
+      }
       plugin(id4) {
-        const plugin = this.plugins.status().find((candidate) => candidate.name === id4);
+        const plugin = this.plugins.status().find((candidate) => pluginSourceId(candidate.name) === id4);
         if (!plugin) throw new Error(`No source named ${id4}; see ssw sources.`);
         return plugin;
       }
       async setEnabled(id4, enabled) {
-        if (id4 === GITHUB) {
+        const name3 = this.pluginName(id4);
+        if (name3 === void 0) {
           if (enabled) {
             const was = this.githubDisabled() !== void 0;
             this.store.run("DELETE FROM meta WHERE key = ?", GITHUB_DISABLED);
@@ -24329,8 +24908,7 @@ var init_sources2 = __esm({
             );
           }
         } else {
-          this.plugin(id4);
-          setEnabled(this.paths, id4, enabled, enabled ? void 0 : "disabled with ssw sources disable");
+          setEnabled(this.paths, name3, enabled, enabled ? void 0 : "disabled with ssw sources disable");
           await this.plugins.reload();
         }
         this.app.emit("watches");
@@ -24346,10 +24924,8 @@ var init_sources2 = __esm({
        * that failed with an auth error forward; a plugin reloads its credentials.
        */
       accountsReload(id4) {
-        if (id4 !== GITHUB) {
-          this.plugin(id4);
-          return this.plugins.accountsReload(id4);
-        }
+        const name3 = this.pluginName(id4);
+        if (name3 !== void 0) return this.plugins.accountsReload(name3);
         const types = this.githubTypes();
         const marks = types.map(() => "?").join(", ");
         const blocked = marks ? this.store.all(
@@ -24393,12 +24969,13 @@ var init_sources2 = __esm({
         );
         const pluginOf = /* @__PURE__ */ new Map();
         const plugins = this.plugins.status();
-        for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, plugin.name);
+        for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, pluginSourceId(plugin.name));
         const githubTypes = new Set(this.githubTypes());
         const byId = /* @__PURE__ */ new Map();
         const connection = (source, account, server, types) => {
           const id4 = server ? `${source}:${server}/${account}` : `${source}:${account}`;
-          let entry = byId.get(id4);
+          const lookup = source === GITHUB ? id4.toLowerCase() : id4;
+          let entry = byId.get(lookup);
           if (!entry) {
             entry = {
               id: id4,
@@ -24415,7 +24992,7 @@ var init_sources2 = __esm({
               budgetKeys: /* @__PURE__ */ new Set(),
               errors: []
             };
-            byId.set(id4, entry);
+            byId.set(lookup, entry);
           }
           return entry;
         };
@@ -24427,7 +25004,7 @@ var init_sources2 = __esm({
             source,
             row.account,
             github ? (row.host ?? "github.com").toLowerCase() : null,
-            github ? [...githubTypes] : plugins.find((plugin) => plugin.name === source)?.types ?? []
+            github ? [...githubTypes] : plugins.find((plugin) => pluginSourceId(plugin.name) === source)?.types ?? []
           );
           const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
           entry.watches += row.live;
@@ -24454,9 +25031,20 @@ var init_sources2 = __esm({
         }
         for (const plugin of plugins) {
           for (const account of plugin.accounts) {
-            const entry = connection(plugin.name, account.account, null, plugin.types);
-            entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "ready" ? "ready" : "unknown";
+            const entry = connection(pluginSourceId(plugin.name), account.account, null, plugin.types);
+            entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : account.state === "ready" ? "ready" : "unknown";
             entry.auth.message = account.message;
+          }
+        }
+        const described = probe ? await Promise.all(plugins.map(async (plugin) => [plugin, await this.plugins.describeAccounts(plugin.name)])) : [];
+        for (const [plugin, accounts2] of described) {
+          for (const account of accounts2 ?? []) {
+            const entry = connection(pluginSourceId(plugin.name), account.account, null, plugin.types);
+            entry.label = account.label;
+            if (account.server !== void 0) entry.server = account.server;
+            if (account.covers) entry.covers.push(...account.covers);
+            if (account.signIn) entry.signIn = account.signIn;
+            if (entry.auth.state !== "signin_required" && entry.auth.state !== "denied") entry.auth = { ...entry.auth, state: account.state, message: account.message ?? null };
           }
         }
         const budgetRows = this.store.all(
@@ -24465,7 +25053,7 @@ var init_sources2 = __esm({
         const calls = this.budgets.snapshot(now);
         const githubDisabled = this.githubDisabled();
         const tokens = probe && githubDisabled === void 0 ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server, login: entry.account }))) : /* @__PURE__ */ new Map();
-        return [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
+        const list = [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
           if (entry.source === GITHUB) {
             const token = tokens.get(`${entry.server}/${entry.account}`);
             if (githubDisabled !== void 0) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
@@ -24490,10 +25078,10 @@ var init_sources2 = __esm({
               };
             }
           } else {
-            const plugin = plugins.find((candidate) => candidate.name === entry.source);
+            const plugin = plugins.find((candidate) => pluginSourceId(candidate.name) === entry.source);
             if (plugin && (!plugin.enabled || plugin.state === "disabled")) entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? "The plugin is disabled" };
             else if (entry.auth.state === "unknown" && entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
-            const windows = calls.filter((window) => budgetKeys.has(window.budgetKey));
+            const windows = calls.filter((window) => budgetKeys.has(window.budgetKey) && window.resetAt > now);
             const limit = entry.types.map((type) => this.registry.has(type) ? this.registry.get(type).budget?.callsPerHour : void 0).find((value) => value !== void 0);
             if (windows.length) {
               const used = windows.reduce((sum, window) => sum + window.used + window.reserved, 0);
@@ -24508,6 +25096,9 @@ var init_sources2 = __esm({
           entry.covers = [...new Set(entry.covers)].sort();
           return entry;
         }).sort((a, b) => a.id.localeCompare(b.id));
+        if (!this.alerts) return list;
+        this.alerts.update(list);
+        return this.alerts.decorate(list);
       }
     };
   }
@@ -24517,6 +25108,7 @@ var init_sources2 = __esm({
 var daemon_exports = {};
 __export(daemon_exports, {
   AlreadyRunning: () => AlreadyRunning,
+  CONNECTION_CHECK_MS: () => CONNECTION_CHECK_MS,
   Daemon: () => Daemon,
   FIRST_READ_WAIT_MS: () => FIRST_READ_WAIT_MS
 });
@@ -24540,7 +25132,7 @@ function socketInUse(path) {
     socket.once("error", () => resolve2(false));
   });
 }
-var FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
+var CONNECTION_CHECK_MS, FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
 var init_daemon = __esm({
   "src/daemon/daemon.ts"() {
     "use strict";
@@ -24550,6 +25142,7 @@ var init_daemon = __esm({
     init_store();
     init_app();
     init_collector();
+    init_connectionAlerts();
     init_delivery();
     init_hints();
     init_log();
@@ -24560,6 +25153,7 @@ var init_daemon = __esm({
     init_manager();
     init_sync();
     init_sources2();
+    CONNECTION_CHECK_MS = 3e4;
     FIRST_READ_WAIT_MS = 8e3;
     AlreadyRunning = class extends Error {
     };
@@ -24597,13 +25191,24 @@ var init_daemon = __esm({
         this.collector = new Collector(this.app, this.store, this.clock, this.log);
         this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
         this.hints = new Hints(this.app, this.store, this.clock, this.log);
+        this.plugins.onSourcesChanged = (type, keys, account) => this.hints.changed(type, keys, account);
         this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
         this.server.plugins = this.plugins;
         this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
         this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
         this.server.sources = this.sources;
+        this.alerts = new ConnectionAlerts(this.app, this.store, this.clock, this.log, (connection) => this.sources.fixOf(connection));
+        this.sources.alerts = this.alerts;
+        this.server.observeConnections(this.alerts);
+        this.plugins.onAccountState = () => {
+          if (!this.options.manual) setImmediate(() => void this.sources.connections(false).catch((error40) => this.log.warn(`connections: ${String(error40)}`)));
+        };
         this.server.settings = { ...settings };
-        this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
+        this.server.extras = () => ({
+          plugins: this.plugins.status(),
+          callBudgets: this.collector.budgets.snapshot(this.clock.now()),
+          connectionProblems: this.alerts.list()
+        });
         this.idleSince = this.clock.now();
         this.server.onActivity = () => this.idleSince = this.clock.now();
         this.app.onChange((kind, bindingId) => {
@@ -24620,6 +25225,7 @@ var init_daemon = __esm({
       server;
       plugins;
       sources;
+      alerts;
       clock;
       log;
       timers = [];
@@ -24678,6 +25284,7 @@ var init_daemon = __esm({
         this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
         this.every(36e5, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));
         this.every(6e4, () => this.checkIdle());
+        this.every(CONNECTION_CHECK_MS, () => this.sources.check());
         if (this.settings.pluginList && this.options.plugins !== false) {
           setImmediate(() => void this.syncPlugins());
           this.every(this.settings.pluginSyncHours * 36e5, () => this.syncPlugins());
@@ -24977,7 +25584,7 @@ var RawPlugin = class _RawPlugin {
   /** Send a request; a read's `requestId` is its JSON-RPC id, which `cancel` names. */
   send(method2, params) {
     const id4 = `c-${this.next++}`;
-    if (method2 === "read") params = { ...params, requestId: id4 };
+    if (method2 === "read" || method2 === "authorize") params = { ...params, requestId: id4 };
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: id4, method: method2, params })}
 `);
     return id4;
@@ -25074,7 +25681,11 @@ async function runConformance(dir, options = {}) {
     started.push(plugin);
     return plugin;
   };
-  const initialize = async (plugin) => plugin.request("initialize", { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS }, 1e4);
+  const initialize = async (plugin) => plugin.request(
+    "initialize",
+    { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS, capabilities: DAEMON_CAPABILITIES },
+    1e4
+  );
   try {
     const plugin = start();
     const init = await initialize(plugin);
@@ -25087,6 +25698,10 @@ async function runConformance(dir, options = {}) {
       record2("initialize", "fail", "name, version and sources must match plugin.json");
     } else record2("initialize", "pass");
     if (results.at(-1)?.status === "fail") return results;
+    const capabilities = init.result.capabilities ?? {};
+    const declared = Object.entries(capabilities).filter(([, on]) => on).map(([name3]) => name3);
+    record2("capabilities", "pass", declared.length ? declared.join(", ") : "none (optional features)");
+    const types = new Set(loaded.manifest.sources.map((source) => source.type));
     const unknown2 = await plugin.request("ssw.conformance.unknown", {}, 5e3);
     record2(
       "unknown methods",
@@ -25100,6 +25715,38 @@ async function runConformance(dir, options = {}) {
         rejected?.error?.code === PLUGIN_ERR.params ? "pass" : "fail",
         rejected?.error?.code === PLUGIN_ERR.params ? void 0 : `expected error ${PLUGIN_ERR.params}, got ${JSON.stringify(rejected ?? "no reply")}`
       );
+    }
+    let described = [];
+    if (capabilities.accountsDescribe) {
+      const reply = await plugin.request("accounts.describe", { deadline: Date.now() + timeout }, timeout);
+      const parsed = reply?.result !== void 0 ? check2(method("accounts.describe").result, reply.result, "accounts.describe.result") : void 0;
+      if (parsed?.ok) described = parsed.value.accounts;
+      record2(
+        "accounts.describe",
+        parsed?.ok ? "pass" : "fail",
+        parsed ? parsed.ok ? `${described.length} account(s)` : parsed.error : reply?.error ? `error ${reply.error.code}: ${reply.error.message}` : "no reply"
+      );
+    }
+    if (capabilities.authorize) {
+      const reply = await plugin.request("authorize", { requestId: "set-by-send", account: "ssw-conformance-unknown", deadline: Date.now() + 1e4 }, 1e4);
+      record2(
+        "authorize: refuses an unknown account",
+        reply?.error?.code === PLUGIN_ERR.params ? "pass" : "fail",
+        reply?.error?.code === PLUGIN_ERR.params ? void 0 : `expected error ${PLUGIN_ERR.params}, got ${JSON.stringify(reply ?? "no reply")}`
+      );
+    }
+    if (capabilities.hints) {
+      for (const source of loaded.manifest.sources) {
+        const now = Date.now();
+        const reply = await plugin.request("hints", { type: source.type, groups: [], now, deadline: now + 15e3 }, 15e3);
+        const parsed = reply?.result !== void 0 ? check2(method("hints").result, reply.result, "hints.result") : void 0;
+        const empty2 = parsed?.ok && parsed.value.due.length === 0;
+        record2(
+          `${source.type}: hints without groups`,
+          empty2 ? "pass" : "fail",
+          empty2 ? void 0 : parsed && !parsed.ok ? parsed.error : reply?.error ? `error ${reply.error.code}: ${reply.error.message}` : parsed ? "due must only name requested groups" : "no reply"
+        );
+      }
     }
     if (!options.urls?.length) record2("reads", "skip", "pass --url <source URL> to canonicalize and read a test resource");
     for (const url2 of options.urls ?? []) {
@@ -25131,6 +25778,22 @@ async function runConformance(dir, options = {}) {
       }
       record2(`${label}: resolveAccount`, "pass");
       const { account: name3 } = resolved.value;
+      if (capabilities.accountsDescribe) {
+        const listed = described.some((entry) => entry.account === name3);
+        record2(`${label}: account is described`, listed ? "pass" : "fail", listed ? void 0 : `accounts.describe does not list ${name3}`);
+      }
+      if (capabilities.hints) {
+        const now = Date.now();
+        const reply = await plugin.request("hints", { type: source.type, groups: [{ key, locator, account: name3, lastReadAt: 0 }], now, deadline: now + 15e3 }, 15e3);
+        const parsed2 = reply?.result !== void 0 ? check2(method("hints").result, reply.result, "hints.result") : void 0;
+        const due = parsed2?.ok ? parsed2.value.due : void 0;
+        const ok = !!due && due.every((entry) => entry === key);
+        record2(
+          `${label}: hints`,
+          ok ? "pass" : "fail",
+          ok ? void 0 : parsed2 && !parsed2.ok ? parsed2.error : reply?.error ? `error ${reply.error.code}: ${reply.error.message}` : due ? "due names a key that was not asked about" : "no reply"
+        );
+      }
       const dueUnits = source.units.map((unit) => unit.name);
       const read = async (extra) => {
         const now = Date.now();
@@ -25224,6 +25887,14 @@ async function runConformance(dir, options = {}) {
       shutdown && !shutdown.error && exited ? "pass" : "fail",
       shutdown && !shutdown.error ? exited ? void 0 : "did not exit within 3 s after shutdown" : "shutdown was not answered"
     );
+    for (const notification of plugin.notifications) {
+      if (notification.method === "sources.changed") {
+        const changed = notification.params;
+        if (!capabilities.changeNotifications) plugin.violations.push("sources.changed sent without declaring the changeNotifications capability");
+        else if (!types.has(String(changed.type))) plugin.violations.push(`sources.changed names ${String(changed.type)}, which plugin.json does not declare`);
+      }
+      if (notification.method === "authorize.progress" && !capabilities.authorize) plugin.violations.push("authorize.progress sent without declaring the authorize capability");
+    }
     record2("stdout and notifications", plugin.violations.length ? "fail" : "pass", plugin.violations[0]);
     const fresh = start();
     await initialize(fresh);
@@ -25607,6 +26278,14 @@ async function doctor() {
       console.log(`warn  Overdue collectors: ${status.overdueCollectors} due for longer than their cadence with no read in progress`);
       for (const collector of status.collectors) if (collector.overdue) console.log(`warn  Overdue ${collector.source}`);
     }
+    for (const problem of status.connectionProblems ?? []) {
+      const what = problem.state === "denied" ? "access denied" : "needs sign-in";
+      healthy &&= check3(
+        `Connection ${problem.id}`,
+        false,
+        `${what} since ${problem.since}${problem.fix ? `; run "${problem.fix}"` : problem.message ? `: ${problem.message}` : ""}`
+      );
+    }
     for (const collector of status.collectors) {
       if (collector.state === "idle" || collector.state === "disabled") continue;
       healthy &&= check3(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
@@ -25775,9 +26454,10 @@ async function main(argv) {
           out(preview, printPrune);
           break;
         }
-        printPrune(preview);
+        printPrune(preview, false);
         await confirm(`Remove these ${total} watches?`);
-        out(await connection.request("watch.prune", { ...params, dryRun: false }), (result) => console.log(`Removed ${result.removed} watches; each can be restored for a minute.`));
+        const watches = Object.values(preview.candidates).flat().map((candidate) => candidate.watch);
+        out(await connection.request("watch.prune", { ...params, dryRun: false, watches }), (result) => console.log(`Removed ${result.removed} watches; each can be restored for a minute.`));
         break;
       }
       default:
@@ -25823,8 +26503,9 @@ function printConnections(connections) {
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));
   for (const row of [header, ...rows]) console.log(row.map((cell, i) => i === row.length - 1 ? cell : cell.padEnd(widths[i])).join("  "));
   for (const c of connections) if (c.auth.message && c.auth.state !== "ready") console.log(`${c.id}: ${c.auth.message}`);
+  for (const c of connections) if (c.problem?.fix) console.log(`${c.id}: ${c.problem.state === "denied" ? "access denied" : "needs sign-in"} since ${c.problem.since}; fix: ${c.problem.fix}`);
 }
-function printPrune(result) {
+function printPrune(result, hint = true) {
   const reasons = Object.entries(result.candidates);
   if (!reasons.length) {
     console.log("Nothing to prune.");
@@ -25834,5 +26515,5 @@ function printPrune(result) {
     console.log(`${reason2} (${list.length})`);
     for (const c of list) console.log(`  ${c.watch}  ${c.state}${c.endReason ? ` (${c.endReason})` : ""}  since ${c.since}  ${c.source}  session ${c.session}`);
   }
-  if (result.dryRun) console.log("Dry run; add --apply to remove them.");
+  if (result.dryRun && hint) console.log("Dry run; add --apply to remove them.");
 }

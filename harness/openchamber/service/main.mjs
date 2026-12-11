@@ -4363,7 +4363,9 @@ var pruneParams = sessionScope.extend({
   /** Source key or URL, or watch ID. */
   source: external_exports.string().min(1).max(2e3).optional(),
   /** Minimum age such as 7d or 12h, measured from the session's archive or disconnect, or the watch's end. */
-  olderThan: external_exports.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional()
+  olderThan: external_exports.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional(),
+  /** Remove only these previewed candidates (watch labels); a watch that became eligible since is left alone. */
+  watches: external_exports.array(external_exports.string().min(1).max(100)).max(1e4).optional()
 });
 var watchRef = sessionScope.extend({
   watch: id,
@@ -4392,7 +4394,7 @@ var progressParams = external_exports.object({
   reason: external_exports.string().max(500).optional()
 });
 var pluginRef = external_exports.object({ name: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
-var sourceRef = external_exports.object({ id: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
+var sourceRef = external_exports.object({ id: external_exports.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
 
 // src/adapters/openchamber/service.ts
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
