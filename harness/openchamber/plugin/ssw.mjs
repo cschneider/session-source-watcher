@@ -280,7 +280,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.23" : "dev";
+    RELEASE = true ? "0.6.24" : "dev";
   }
 });
 
@@ -366,6 +366,24 @@ function rateLimitError(headers, status) {
   const reset = Number(headers.get("x-ratelimit-reset"));
   const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : Number.isFinite(reset) && reset > 0 ? Math.max(1, reset - Date.now() / 1e3) : 60;
   return new GitHubError("rate-limit", `GitHub rate limit reached (${status})`, Math.ceil(wait));
+}
+async function forbiddenError(response, host2) {
+  let message = "";
+  try {
+    const body2 = JSON.parse(await response.text());
+    if (typeof body2.message === "string") message = body2.message.replace(/\s+/g, " ").trim().slice(0, 300);
+  } catch {
+  }
+  if (/secondary rate limit|abuse detection/i.test(message)) return new GitHubError("rate-limit", `GitHub secondary rate limit reached (403)`, 60);
+  const sso = response.headers.get("x-github-sso") ?? "";
+  const ssoUrl = /url=(\S+)/.exec(sso)?.[1];
+  if (/required/i.test(sso)) {
+    return new GitHubError("denied", ssoUrl ? `GitHub requires SAML single sign-on for this organization (403); authorize the token at ${ssoUrl}` : `GitHub requires SAML single sign-on for this organization (403); authorize the token for it with "gh auth refresh --hostname ${host2}"`);
+  }
+  if (/IP allow list|IP address is not permitted/i.test(message)) {
+    return new GitHubError("denied", `GitHub: the organization allows access only from permitted IP addresses (403); connect to a permitted network, such as the corporate VPN. ${message}`.trim());
+  }
+  return new GitHubError("denied", `GitHub denied access to this resource (403)${message ? `: ${message}` : ""}`);
 }
 function apiBaseFor(host2, overrides = {}) {
   const env = process.env["SSW_GITHUB_API_BASE"];
@@ -471,7 +489,7 @@ var init_api = __esm({
           throw rateLimitError(response.headers, response.status);
         }
         if (response.status === 401) throw new GitHubError("auth", "GitHub rejected the credentials (401)");
-        if (response.status === 403) throw new GitHubError("auth", "GitHub denied access (403)");
+        if (response.status === 403) throw await forbiddenError(response, host2);
         if (response.status === 404) throw new GitHubError("not-found", "GitHub resource not found (404)");
         throw new GitHubError("server", `GitHub returned ${response.status}`);
       }
@@ -12656,7 +12674,7 @@ var init_protocol = __esm({
       calls: external_exports.number().int().nonnegative().max(1e4).optional(),
       rateLimit: external_exports.object({ remaining: external_exports.number().int().nonnegative(), limit: external_exports.number().int().positive(), resetAt: epochMs2 }).strict().optional(),
       error: external_exports.object({
-        kind: external_exports.enum(["auth", "not-found", "rate-limit", "network", "server"]),
+        kind: external_exports.enum(["auth", "denied", "not-found", "rate-limit", "network", "server"]),
         message: text(500),
         retryAfterS: external_exports.number().int().positive().max(86400).optional()
       }).strict().optional()
@@ -18190,7 +18208,7 @@ var init_pullRequest = __esm({
               if (at !== void 0 && at > member.lastReadAt) due.push(member.key);
             }
           } catch (error40) {
-            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) this.hintsOff.set(id4, now + 36e5);
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) this.hintsOff.set(id4, now + 36e5);
             else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(id4, now + (error40.retryAfterS ?? 600) * 1e3);
             else throw error40;
           }
@@ -18303,6 +18321,7 @@ var init_pullRequest = __esm({
         const result = { units, cache, nextDueS };
         const signal = input.signal;
         let stop;
+        let denied;
         let pr;
         let updatedHint = false;
         let headChanged = false;
@@ -18365,6 +18384,7 @@ var init_pullRequest = __esm({
             const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
             units[unit] = { outcome: "failed", error: gh.message };
             if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
+            else if (gh.kind === "denied") denied ??= gh;
           }
           nextDueS[unit] = nextS;
         };
@@ -18405,6 +18425,7 @@ var init_pullRequest = __esm({
           }
         }
         if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
+        stop ??= denied;
         if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
         return result;
       }
@@ -19323,7 +19344,7 @@ var init_issue = __esm({
               next = response.next ? pagePath(response.next, "/notifications") : void 0;
             }
           } catch (error40) {
-            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) this.hintsOff.set(key, now + 36e5);
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) this.hintsOff.set(key, now + 36e5);
             else if (error40 instanceof GitHubError && error40.kind === "rate-limit") this.hintsOff.set(key, now + (error40.retryAfterS ?? 600) * 1e3);
             else throw error40;
           }
@@ -19859,7 +19880,7 @@ var init_workflowRun = __esm({
             summary: { what: "pending deployment", name: str2(entry.environment.name), detail: entry.current_user_can_approve ? "you can approve" : "awaiting approval" }
           })) };
         } catch (error40) {
-          if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "not-found")) {
+          if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "denied" || error40.kind === "not-found")) {
             cache["approvals.denied"] = "No access to pending deployments; environments unknown.";
             return { outcome: "partial", items: [unreadable(cache["approvals.denied"])] };
           }
@@ -20487,6 +20508,12 @@ ALTER TABLE bindings ADD COLUMN status_since INTEGER;
 UPDATE bindings SET status_since = last_seen_at;
 ALTER TABLE collection_groups ADD COLUMN completed_at INTEGER;
 UPDATE collection_groups SET completed_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE state = 'completed';
+`,
+      `
+-- A GitHub 403 refuses one resource and no longer counts as a sign-in failure with a day of backoff:
+-- collectors held by one are read again at once and classified anew.
+UPDATE collection_groups SET health = 'stale', failures = 0, last_error = NULL, next_run_at = 0
+ WHERE last_error = 'auth: GitHub denied access (403)' AND state <> 'completed';
 `
     ];
   }
@@ -21593,6 +21620,7 @@ var init_app = __esm({
           ...subscription.end_reason && ["expired", "completed", "removed"].includes(subscription.state) ? { endReason: subscription.end_reason } : {},
           state: subscription.state,
           health: group.health,
+          ...group.last_error?.startsWith("denied:") ? { problem: { kind: "denied", message: group.last_error.slice(7).trim() } } : {},
           revision: subscription.revision,
           expiresAt: iso(subscription.expires_at),
           until: policy.until ?? [],
@@ -22556,6 +22584,9 @@ var init_collector = __esm({
             if (result.error.kind === "auth") {
               health = "blocked";
               nextRun = now + AUTH_RETRY_MS;
+            } else if (result.error.kind === "denied") {
+              health = "blocked";
+              nextRun = now + Math.min(MAX_BACKOFF_MS, cadenceS * 1e3 * 2 ** failures);
             } else if (result.error.retryAfterS) {
               nextRun = now + result.error.retryAfterS * 1e3;
             } else {
@@ -24774,6 +24805,9 @@ function ghTokenPresent(host2, login3) {
     );
   });
 }
+function deniedEverywhere(denied, polled) {
+  return denied >= 2 && denied === polled;
+}
 var GITHUB, GITHUB_DISABLED, PROBE_TTL_MS, PROBE_TIMEOUT_MS, MAX_PROBES, PROBE_CONCURRENCY, Sources;
 var init_sources2 = __esm({
   "src/daemon/sources.ts"() {
@@ -24801,6 +24835,13 @@ var init_sources2 = __esm({
       /** The command that fixes a connection's sign-in problem, if known. */
       fixOf(connection) {
         if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
+        if (connection.source === GITHUB && connection.auth.state === "denied") {
+          const message = connection.auth.message ?? "";
+          const sso = /authorize the token at (\S+)/.exec(message)?.[1];
+          if (sso) return `Authorize the token for single sign-on at ${sso}`;
+          if (/permitted IP addresses/.test(message)) return "Connect to a network the organization permits, such as the corporate VPN";
+          return `Check that ${connection.account} has access, or map these owners to another account in github-accounts.json`;
+        }
         if (connection.source === GITHUB) return `gh auth login --hostname ${connection.server ?? "github.com"}`;
         return this.plugins.status().find((plugin) => pluginSourceId(plugin.name) === connection.source)?.signIn ?? null;
       }
@@ -24990,7 +25031,9 @@ var init_sources2 = __esm({
               counts: { byType: {} },
               watches: 0,
               budgetKeys: /* @__PURE__ */ new Set(),
-              errors: []
+              errors: [],
+              denied: [],
+              polled: 0
             };
             byId.set(lookup, entry);
           }
@@ -25025,6 +25068,10 @@ var init_sources2 = __esm({
           if (row.health === "degraded") counts.degraded++;
           if (row.active && row.next_run_at < now - Math.max(row.cadence_s * 1e3, 6e4) && !(row.lease_until !== null && row.lease_until >= now)) counts.overdue++;
           if (row.last_error?.startsWith("auth:")) entry.errors.push(row.last_error.slice(5).trim());
+          if (row.active) {
+            entry.polled++;
+            if (row.last_error?.startsWith("denied:")) entry.denied.push(row.last_error.slice(7).trim());
+          }
         }
         for (const mapped of this.mappedGitHub().values()) {
           connection(GITHUB, mapped.account, mapped.host, [...githubTypes]).covers.push(...mapped.covers);
@@ -25053,7 +25100,7 @@ var init_sources2 = __esm({
         const calls = this.budgets.snapshot(now);
         const githubDisabled = this.githubDisabled();
         const tokens = probe && githubDisabled === void 0 ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server, login: entry.account }))) : /* @__PURE__ */ new Map();
-        const list = [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
+        const list = [...byId.values()].map(({ budgetKeys, errors, denied, polled, ...entry }) => {
           if (entry.source === GITHUB) {
             const token = tokens.get(`${entry.server}/${entry.account}`);
             if (githubDisabled !== void 0) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
@@ -25064,8 +25111,10 @@ var init_sources2 = __esm({
                 tokenPresent: false,
                 message: `No GitHub CLI token for ${entry.account} on ${entry.server}; run "gh auth login --hostname ${entry.server}" as ${entry.account}.`
               };
-            } else if (errors.length) entry.auth = { ...entry.auth, state: /denied|forbidden|403/i.test(errors[0]) ? "denied" : "signin_required", message: errors[0] };
-            else if (entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
+            } else if (errors.length) entry.auth = { ...entry.auth, state: "signin_required", message: errors[0] };
+            else if (deniedEverywhere(denied.length, polled)) {
+              entry.auth = { ...entry.auth, state: "denied", message: `${denied[0]} (all ${polled} polled watches)` };
+            } else if (entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
             else if (token) entry.auth = { ...entry.auth, message: "GitHub CLI token present; not read yet" };
             if (token !== void 0) entry.auth.tokenPresent = token;
             const budget = budgetRows.find((row) => row.account.toLowerCase() === `${entry.server}/${entry.account}`.toLowerCase());
@@ -26145,7 +26194,7 @@ function printWatches(result) {
   if (!result.watches.length) console.log("No watches.");
   for (const watch of result.watches) {
     const pending = watch.pending ? ` \xB7 ${watch.pending} pending` : "";
-    console.log(`${watch.label}  ${sourceName(watch.source)}  [${watch.state}, ${watch.health}]${pending}`);
+    console.log(`${watch.label}  ${sourceName(watch.source)}  [${watch.state}, ${watch.health}]${pending}${watch.problem ? `  no access: ${watch.problem.message}` : ""}`);
     const origin = watch.origin === "agent" ? `added by agent${watch.reason ? `: "${watch.reason}"` : ""}` : "added by you";
     const until = watch.until.length ? ` \xB7 until ${watch.until.join(" or ")}` : "";
     const expires = watch.expiresAt ? ` \xB7 expires ${watch.expiresAt}` : "";
