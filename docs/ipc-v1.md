@@ -98,17 +98,32 @@ listed, and so are accounts without watches: GitHub accounts mapped in
 `github-accounts.json` (`ssw accounts`), whose mapped scopes appear in
 `covers`, and plugin accounts with a reported state, so a user can sign in
 ahead of time. `auth.state` is `ready`, `signin_required`, `denied`, `unknown`
-or `none` (source disabled); for GitHub it comes from auth errors of that
-account's collectors and is `ready` once a read completed, for plugins from
-the account state the plugin reports. `auth.lastOkAt` is the latest complete
-read. `budget` is GitHub's last rate-limit snapshot for the account, or the
-calls a plugin account used and reserved this hour against its budget keys,
-with the manifest's `callsPerHour` as `limit`; `null` before any read.
-`counts.byType` counts collectors with a live watch by source type: `active`,
-`sleeping` (active polling window over), `idle` (no active watch) and `done`
-partition them, and `blocked`, `degraded` and `overdue` (as in `status`)
-count unfinished collectors with that condition. `watches` counts live
-watches.
+or `none` (source disabled). For GitHub, `connections.list` first checks
+locally whether the GitHub CLI has a token for the login on that host
+(`gh auth token --hostname <host> --user <login>`, no network, 5 s timeout,
+cached for 60 s, at most 32 connections per call); the token is discarded and
+never logged or returned, and `auth.tokenPresent` carries the result. Without
+a token the state is `signin_required` with the `gh auth login` command; with
+one, auth errors of the account's collectors give `signin_required` or
+`denied`, a completed read gives `ready`, and otherwise the state stays
+`unknown` with the message "GitHub CLI token present; not read yet". For
+plugins it is the account state the plugin reports. `auth.lastOkAt` is the
+latest complete read. `budget` is GitHub's last rate-limit snapshot for the
+server and login, or the calls a plugin account used and reserved this hour
+against its budget keys, with the manifest's `callsPerHour` as `limit`;
+`null` before any read. GitHub rate limits and rate-limit backoff are kept
+per server and login (budget key `github:<host>/<login>`, shared by all
+GitHub source types). `counts.byType` counts collectors with a live watch by
+source type: `active`, `sleeping` (active polling window over), `idle` (no
+active watch), `done` and `disabled` (source disabled) partition them, and
+`blocked`, `degraded` and `overdue` (as in `status`) count polled collectors
+with that condition. `watches` counts live watches.
+
+While a source is disabled (GitHub, or a plugin disabled by the user or
+after repeated failures), its collectors are not read, `status` reports them
+with `state: "disabled"`, `nextRun: null` and never as overdue, `ssw doctor`
+does not warn about them, and their watch views have no `nextCheck` or
+`polling` and a `coverage` starting with `source disabled:`.
 
 Send `expectedRevision` from the last read on mutations. If supplied and
 stale, the daemon returns `-32002` with the current watch view in `error.data`.

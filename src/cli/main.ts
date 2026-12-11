@@ -212,7 +212,7 @@ async function doctor(): Promise<void> {
       for (const collector of status.collectors) if (collector.overdue) console.log(`warn  Overdue ${collector.source}`);
     }
     for (const collector of status.collectors) {
-      if (collector.state === "idle") continue;
+      if (collector.state === "idle" || collector.state === "disabled") continue;
       healthy &&= check(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
     }
   } else {
@@ -420,10 +420,10 @@ function printConnections(connections: ConnectionView[]): void {
     return;
   }
   const rows = connections.map((c) => {
-    const totals = { active: 0, sleeping: 0, idle: 0, done: 0, blocked: 0, degraded: 0, overdue: 0 };
+    const totals = { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
     for (const counts of Object.values(c.counts.byType)) for (const key of Object.keys(totals) as Array<keyof typeof totals>) totals[key] += counts[key];
     const state = [`${totals.active} active`, `${totals.sleeping} sleeping`, `${totals.idle} idle`, `${totals.done} done`,
-      ...(["blocked", "degraded", "overdue"] as const).filter((key) => totals[key]).map((key) => `${totals[key]} ${key}`)].join(", ");
+      ...(["disabled", "blocked", "degraded", "overdue"] as const).filter((key) => totals[key]).map((key) => `${totals[key]} ${key}`)].join(", ");
     const budget = c.budget ? `${c.budget.remaining ?? "?"}/${c.budget.limit ?? "?"}` : "-";
     return [c.id, c.auth.state, String(c.watches), budget, state];
   });

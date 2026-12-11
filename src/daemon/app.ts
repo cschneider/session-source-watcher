@@ -987,8 +987,10 @@ export class App {
       }
     }
     const signIn = this.accountGap(group.source_type, group.account);
+    const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : undefined;
     let coverage = coverageText(checkpoints);
-    if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
+    if (disabled) coverage = `source disabled: ${disabled}`;
+    else if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
     else if (!this.sources.has(group.source_type)) coverage = `unavailable: source type ${group.source_type} is not installed`;
     else if (firstReadPending) coverage = group.health === "degraded" ? `first read pending; ${coverage}` : "first read pending";
     return {
@@ -1035,12 +1037,12 @@ export class App {
         summary: updatePreview(latestSummary),
         url: updateUrl(latestSummary["url"], group.source_url),
       } } : {}),
-      ...(subscription.state === "active" && group.health !== "blocked" && this.usesActivePolling(group.source_type)
+      ...(!disabled && subscription.state === "active" && group.health !== "blocked" && this.usesActivePolling(group.source_type)
         ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now()
             ? { state: "active" as const, activeUntil: new Date(subscription.active_until).toISOString() }
             : { state: "sleeping" as const } }
         : {}),
-      ...(subscription.state === "active" && group.state !== "completed" &&
+      ...(!disabled && subscription.state === "active" && group.state !== "completed" &&
         (subscription.expires_at === null || subscription.expires_at > this.clock.now())
         ? { nextCheck: group.lease_until !== null && group.lease_until > this.clock.now()
             ? { state: "checking" as const }
@@ -1231,17 +1233,21 @@ export class App {
       `SELECT g.source_key, g.source_url, g.source_type, g.health, g.state, g.next_run_at, g.last_error, g.account, g.cadence_s, g.lease_until,
               EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polled
        FROM collection_groups g WHERE g.state <> 'completed' ORDER BY g.source_key`,
-    ).map((row) => ({
+    ).map((row) => {
+      // A disabled source's collectors are not polled on purpose: neither due nor overdue.
+      const polled = !!row.polled && !this.sourceDisabled(row.source_type);
+      return {
       source: sourceLabel(row.source_key, row.source_url, row.source_type),
       type: row.source_type,
       account: row.account,
-      state: row.polled ? row.state : "idle",
+      state: polled ? row.state : row.polled ? "disabled" : "idle",
       health: row.health,
-      nextRun: row.polled ? iso(row.next_run_at) : null,
+      nextRun: polled ? iso(row.next_run_at) : null,
       // Due for longer than a cadence (at least a minute) with no live lease: the scheduler is not picking it up.
-      overdue: !!row.polled && row.next_run_at < now - Math.max(row.cadence_s * 1000, 60_000) && !(row.lease_until !== null && row.lease_until >= now),
+      overdue: polled && row.next_run_at < now - Math.max(row.cadence_s * 1000, 60_000) && !(row.lease_until !== null && row.lease_until >= now),
       error: row.last_error,
-    }));
+    };
+    });
     return {
       sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
       watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),

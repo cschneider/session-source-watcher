@@ -347,14 +347,16 @@ export interface ConnectionView {
   /** github-accounts.json scopes mapped to this account; empty for plugins. */
   covers: string[];
   types: string[];
-  auth: { state: "ready" | "signin_required" | "denied" | "unknown" | "none"; message: string | null; lastOkAt: string | null };
+  /** `tokenPresent`: GitHub only, the cached local `gh auth token` check; absent when not checked. */
+  auth: { state: "ready" | "signin_required" | "denied" | "unknown" | "none"; message: string | null; lastOkAt: string | null; tokenPresent?: boolean };
   /** GitHub: the last rate-limit snapshot. Plugins: calls used and reserved this hour against their budget keys. */
   budget: { used: number; remaining: number | null; limit: number | null; resetAt: string | null } | null;
   /**
-   * Collectors with a live watch by source type. `active`, `sleeping`, `idle` and `done` partition
-   * them; `blocked`, `degraded` and `overdue` count unfinished collectors with that condition.
+   * Collectors with a live watch by source type. `active`, `sleeping`, `idle`, `done` and `disabled`
+   * (source disabled) partition them; `blocked`, `degraded` and `overdue` count polled collectors
+   * with that condition.
    */
-  counts: { byType: Record<string, { active: number; sleeping: number; idle: number; done: number; blocked: number; degraded: number; overdue: number }> };
+  counts: { byType: Record<string, { active: number; sleeping: number; idle: number; done: number; disabled: number; blocked: number; degraded: number; overdue: number }> };
   /** Active, paused and suspended watches. */
   watches: number;
 }

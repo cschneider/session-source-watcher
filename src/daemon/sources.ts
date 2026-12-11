@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Clock } from "../core/clock.js";
@@ -13,6 +14,22 @@ import type { SourceRegistry } from "./registry.js";
 
 export const GITHUB = "github";
 const GITHUB_DISABLED = "source.github.disabled";
+const PROBE_TTL_MS = 60_000;
+const PROBE_TIMEOUT_MS = 5_000;
+const MAX_PROBES = 32;
+const PROBE_CONCURRENCY = 8;
+
+/**
+ * Whether the GitHub CLI has a token for a login on a host. Local only (no network); the token
+ * itself is discarded, never logged or returned.
+ */
+export function ghTokenPresent(host: string, login: string): Promise<boolean> {
+  if (process.env["SSW_GITHUB_TOKEN"]) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    execFile("gh", ["auth", "token", "--hostname", host, "--user", login], { timeout: PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      (error, stdout) => resolve(!error && stdout.trim().length > 0));
+  });
+}
 
 type Counts = ConnectionView["counts"]["byType"][string];
 
@@ -48,6 +65,30 @@ export class Sources {
     private readonly clock: Clock,
   ) {}
 
+  /** Local token check for a GitHub connection; replaceable in tests. */
+  probe: (host: string, login: string) => Promise<boolean> = ghTokenPresent;
+  private readonly probes = new Map<string, { at: number; present: Promise<boolean> }>();
+
+  /** Probe results for GitHub connections, cached per host and login; at most MAX_PROBES, PROBE_CONCURRENCY at a time. */
+  private async probeAll(targets: Array<{ host: string; login: string }>): Promise<Map<string, boolean>> {
+    const now = this.clock.now();
+    const result = new Map<string, boolean>();
+    const queue = targets.slice(0, MAX_PROBES);
+    const worker = async () => {
+      for (let target = queue.shift(); target; target = queue.shift()) {
+        const key = `${target.host}/${target.login}`;
+        let cached = this.probes.get(key);
+        if (!cached || now - cached.at >= PROBE_TTL_MS) {
+          cached = { at: now, present: this.probe(target.host, target.login).catch(() => true) };
+          this.probes.set(key, cached);
+        }
+        result.set(key, await cached.present);
+      }
+    };
+    await Promise.all(Array.from({ length: PROBE_CONCURRENCY }, worker));
+    return result;
+  }
+
   /** Why GitHub is disabled, or undefined when it is enabled. */
   githubDisabled(): string | undefined {
     return this.store.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", GITHUB_DISABLED)?.value;
@@ -55,7 +96,11 @@ export class Sources {
 
   /** Why new watches and reads of a source type are refused, or undefined. */
   typeDisabled(type: string): string | undefined {
-    if (!this.registry.has(type) || this.registry.get(type).plugin) return undefined;
+    if (!this.registry.has(type)) return undefined;
+    if (this.registry.get(type).plugin) {
+      const plugin = this.plugins.typeDisabled(type);
+      return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${plugin.plugin}".` : undefined;
+    }
     const reason = this.githubDisabled();
     return reason === undefined ? undefined : `The GitHub source is disabled (${reason}); enable it with "ssw sources enable github".`;
   }
@@ -64,8 +109,8 @@ export class Sources {
     return this.registry.builtIn().map((adapter) => adapter.type);
   }
 
-  list(): SourceView[] {
-    const connections = this.connections();
+  async list(): Promise<SourceView[]> {
+    const connections = await this.connections(false);
     const count = (source: string) => connections.filter((connection) => connection.source === source).length;
     const disabled = this.githubDisabled();
     const github: SourceView = {
@@ -117,7 +162,7 @@ export class Sources {
       await this.plugins.reload();
     }
     this.app.emit("watches");
-    return this.list().find((source) => source.id === id)!;
+    return (await this.list()).find((source) => source.id === id)!;
   }
 
   private githubAccounts(): string[] {
@@ -165,7 +210,8 @@ export class Sources {
     return result;
   }
 
-  connections(): ConnectionView[] {
+  /** Connections; `probe` checks GitHub CLI tokens locally (cached). */
+  async connections(probe = true): Promise<ConnectionView[]> {
     const now = this.clock.now();
     const stats = this.store.all<GroupStat>(
       `SELECT g.source_type, g.account, json_extract(g.locator_json, '$.host') AS host, g.budget_key, g.state, g.health, g.last_error,
@@ -203,12 +249,17 @@ export class Sources {
       if (!source) continue;
       const entry = connection(source, row.account, github ? (row.host ?? "github.com").toLowerCase() : null,
         github ? [...githubTypes] : plugins.find((plugin) => plugin.name === source)?.types ?? []);
-      const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, blocked: 0, degraded: 0, overdue: 0 };
+      const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
       entry.watches += row.live;
       entry.budgetKeys.add(row.budget_key ?? `${row.source_type}:${row.account}`);
       if (row.last_ok !== null && (entry.auth.lastOkAt === null || row.last_ok > Date.parse(entry.auth.lastOkAt))) entry.auth.lastOkAt = new Date(row.last_ok).toISOString();
       if (row.state === "completed") {
         counts.done++;
+        continue;
+      }
+      if (this.typeDisabled(row.source_type)) {
+        // Not polled on purpose: neither active nor overdue.
+        counts.disabled++;
         continue;
       }
       if (!row.active) counts.idle++;
@@ -235,12 +286,22 @@ export class Sources {
       "SELECT account, remaining, rate_limit, reset_at FROM budgets WHERE provider = 'github'");
     const calls = this.budgets.snapshot(now);
     const githubDisabled = this.githubDisabled();
+    const tokens = probe && githubDisabled === undefined
+      ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server!, login: entry.account })))
+      : new Map<string, boolean>();
     return [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
       if (entry.source === GITHUB) {
+        const token = tokens.get(`${entry.server}/${entry.account}`);
         if (githubDisabled !== undefined) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
-        else if (errors.length) entry.auth = { ...entry.auth, state: /denied|forbidden|403/i.test(errors[0]!) ? "denied" : "signin_required", message: errors[0]! };
+        else if (token === false) {
+          entry.auth = { ...entry.auth, state: "signin_required", tokenPresent: false,
+            message: `No GitHub CLI token for ${entry.account} on ${entry.server}; run "gh auth login --hostname ${entry.server}" as ${entry.account}.` };
+        } else if (errors.length) entry.auth = { ...entry.auth, state: /denied|forbidden|403/i.test(errors[0]!) ? "denied" : "signin_required", message: errors[0]! };
         else if (entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
-        const budget = budgetRows.find((row) => row.account.toLowerCase() === entry.account.toLowerCase());
+        else if (token) entry.auth = { ...entry.auth, message: "GitHub CLI token present; not read yet" };
+        if (token !== undefined) entry.auth.tokenPresent = token;
+        // Rows without a host predate per-server budgets and are ignored.
+        const budget = budgetRows.find((row) => row.account.toLowerCase() === `${entry.server}/${entry.account}`.toLowerCase());
         if (budget && budget.rate_limit !== null && budget.remaining !== null) {
           entry.budget = {
             used: budget.rate_limit - budget.remaining, remaining: budget.remaining, limit: budget.rate_limit,
@@ -249,7 +310,7 @@ export class Sources {
         }
       } else {
         const plugin = plugins.find((candidate) => candidate.name === entry.source);
-        if (plugin && !plugin.enabled) entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? "The plugin is disabled" };
+        if (plugin && (!plugin.enabled || plugin.state === "disabled")) entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? "The plugin is disabled" };
         else if (entry.auth.state === "unknown" && entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
         const windows = calls.filter((window) => budgetKeys.has(window.budgetKey));
         const limit = entry.types.map((type) => this.registry.has(type) ? this.registry.get(type).budget?.callsPerHour : undefined).find((value) => value !== undefined);

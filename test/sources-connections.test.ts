@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { FakeClock } from "../src/core/clock.js";
-import type { AccountRef, Canonical } from "../src/core/source.js";
+import type { AccountRef, Canonical, ReadInput, ReadResult } from "../src/core/source.js";
+import { Collector } from "../src/daemon/collector.js";
+import type { GroupRow } from "../src/daemon/rows.js";
+import { githubBudgetKey } from "../src/sources/github/api.js";
 import { installPlugin, pluginStateDir } from "../src/plugin/install.js";
 import { RemoteError } from "../src/protocol/connection.js";
 import type { ConnectionView, SourceView, WatchView } from "../src/protocol/methods.js";
@@ -25,8 +28,18 @@ class FakeGitHub extends FakeSource {
 
   override async resolveAccount(locator?: { name: string }): Promise<string | AccountRef> {
     const { host, owner } = locator as unknown as { host: string; owner: string };
-    if (host === "git.corp.example.com") return "corp-user";
-    return owner === "work" ? "work-user" : "oss-user";
+    const account = host === "git.corp.example.com" ? "corp-user" : owner === "work" ? "work-user" : "oss-user";
+    return { account, budgetKey: githubBudgetKey(host, account) };
+  }
+
+  /** Remaining rate limit reported per host. */
+  remaining: Record<string, number> = {};
+
+  override async read(input: ReadInput<{ name: string }>): Promise<ReadResult> {
+    const result = await super.read(input);
+    const host = (input.locator as unknown as { host: string }).host;
+    const remaining = this.remaining[host];
+    return remaining === undefined || result.error ? result : { ...result, rateLimit: { remaining, limit: 5000, resetAt: input.now + 3_600_000 } };
   }
 }
 
@@ -43,6 +56,7 @@ describe("sources and connections", () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "ssw-sources-"));
     h = await startHarness({ dir, clock: new FakeClock(), source: new FakeGitHub() }, [], { plugins: { timings: { idleMs: 60_000 } } });
+    h.daemon.sources.probe = async (_host, login) => login !== "later-user";
   });
 
   afterEach(async () => {
@@ -70,13 +84,17 @@ describe("sources and connections", () => {
       const oss = find(connections, "github:github.com/oss-user");
       assert.equal(oss.server, "github.com");
       assert.equal(oss.watches, 2);
-      assert.deepEqual(oss.counts.byType["github.issue"], { active: 1, sleeping: 0, idle: 1, done: 0, blocked: 0, degraded: 0, overdue: 0 });
-      assert.equal(oss.auth.state, "unknown");
+      assert.deepEqual(oss.counts.byType["github.issue"], { active: 1, sleeping: 0, idle: 1, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 });
+      assert.deepEqual(oss.auth, { state: "unknown", message: "GitHub CLI token present; not read yet", lastOkAt: null, tokenPresent: true });
       assert.deepEqual(find(connections, "github:git.corp.example.com/corp-user").covers, ["git.corp.example.com"]);
       const later = find(connections, "github:github.com/later-user");
       assert.deepEqual(later.covers, ["github.com/later"]);
       assert.equal(later.watches, 0);
       assert.deepEqual(later.counts.byType, {});
+      assert.equal(later.auth.state, "signin_required");
+      assert.equal(later.auth.tokenPresent, false);
+      assert.match(later.auth.message ?? "", /No GitHub CLI token for later-user on github.com; run "gh auth login --hostname github.com"/);
+      assert.doesNotMatch(JSON.stringify(connections), /token-value/);
 
       // After a read: ready with the time of the last complete read.
       await h.daemon.collect();
@@ -88,7 +106,7 @@ describe("sources and connections", () => {
       h.clock.advance(4 * 3_600_000);
       connections = await cli.request<ConnectionView[]>("connections.list");
       assert.deepEqual(find(connections, "github:github.com/oss-user").counts.byType["github.issue"],
-        { active: 0, sleeping: 1, idle: 1, done: 0, blocked: 0, degraded: 0, overdue: 1 });
+        { active: 0, sleeping: 1, idle: 1, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 1 });
 
       // An auth failure needs sign-in on each account that read with it.
       h.source.fail = { kind: "auth", message: "Bad credentials" };
@@ -114,11 +132,52 @@ describe("sources and connections", () => {
     }
   });
 
+  it("keeps GitHub rate limits and backoff per server and login", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const cli = await user(h.paths);
+    try {
+      h.daemon.store.run("INSERT INTO budgets (provider, account, remaining, rate_limit, reset_at) VALUES ('github', 'oss-user', 1, 5000, ?)", h.clock.now() + 3_600_000);
+      await chat.request("watch.add", { source: "gh://git.corp.example.com/team/a" });
+      await chat.request("watch.add", { source: "gh://github.com/oss/b" });
+      await chat.request("watch.add", { source: "gh://github.com/oss/c" });
+      let connections = await cli.request<ConnectionView[]>("connections.list");
+      assert.equal(find(connections, "github:github.com/oss-user").budget, null, "a host-less row from before per-server budgets is ignored");
+
+      (h.source as FakeGitHub).remaining = { "git.corp.example.com": 100, "github.com": 4000 };
+      await h.daemon.collect();
+      const rows = h.daemon.store.all<{ account: string; remaining: number }>("SELECT account, remaining FROM budgets WHERE provider = 'github' ORDER BY account");
+      assert.deepEqual(rows.map((r) => [r.account, r.remaining]), [["git.corp.example.com/corp-user", 100], ["github.com/oss-user", 4000], ["oss-user", 1]]);
+      connections = await cli.request<ConnectionView[]>("connections.list");
+      assert.deepEqual(find(connections, "github:git.corp.example.com/corp-user").budget,
+        { used: 4900, remaining: 100, limit: 5000, resetAt: new Date(h.clock.now() + 3_600_000).toISOString() });
+      assert.equal(find(connections, "github:github.com/oss-user").budget?.remaining, 4000);
+
+      // Every collector of a server and login uses the same key the source resolved.
+      for (const group of h.daemon.store.all<GroupRow>("SELECT * FROM collection_groups")) {
+        const host = (JSON.parse(group.locator_json) as { host: string }).host;
+        assert.equal(Collector.budgetKey(group), githubBudgetKey(host, group.account));
+        assert.equal(group.budget_key, githubBudgetKey(host, group.account));
+      }
+
+      // A rate limit on one read defers the whole server and login, not other servers.
+      h.source.fail = { kind: "rate-limit", message: "limited", retryAfterS: 600 };
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      const now = h.clock.now();
+      assert.ok(h.daemon.collector.budgets.deferredUntil("github:github.com/oss-user", now) > now);
+      assert.ok(h.daemon.collector.budgets.deferredUntil("github:git.corp.example.com/corp-user", now) > now);
+      assert.equal(h.daemon.collector.budgets.deferredUntil("github:github.com/work-user", now), 0);
+    } finally {
+      chat.close();
+      cli.close();
+    }
+  });
+
   it("disables and enables GitHub persistently, with user authority only", async () => {
     const chat = await FakeAdapter.connect(h.paths, "chat");
     const cli = await user(h.paths);
     try {
-      await chat.request("watch.add", { source: "gh://github.com/oss/a" });
+      const watch = await chat.request<WatchView>("watch.add", { source: "gh://github.com/oss/a" });
       await h.daemon.collect();
       const reads = h.source.reads;
 
@@ -133,7 +192,16 @@ describe("sources and connections", () => {
       h.clock.advance(3_600_000);
       await h.daemon.collect();
       assert.equal(h.source.reads, reads, "no reads while disabled");
-      assert.equal(find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user").auth.state, "none");
+      const connection = find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user");
+      assert.equal(connection.auth.state, "none");
+      assert.deepEqual(connection.counts.byType["github.issue"], { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 1, blocked: 0, degraded: 0, overdue: 0 });
+      const view = (await chat.request<{ watches: WatchView[] }>("watch.list")).watches.find((w) => w.id === watch.id)!;
+      assert.match(view.coverage, /^source disabled: The GitHub source is disabled/);
+      assert.equal(view.nextCheck, undefined);
+      assert.equal(view.polling, undefined);
+      const status = await cli.request<{ overdueCollectors: number; collectors: Array<{ state: string; overdue: boolean; nextRun: string | null }> }>("status");
+      assert.equal(status.overdueCollectors, 0);
+      assert.deepEqual(status.collectors.map((c) => [c.state, c.overdue, c.nextRun]), [["disabled", false, null]]);
     } finally {
       chat.close();
       cli.close();
@@ -175,7 +243,7 @@ describe("sources and connections", () => {
       assert.equal(tester.server, null);
       assert.equal(tester.watches, 1);
       assert.equal(tester.auth.state, "ready");
-      assert.deepEqual(tester.counts.byType["sample-record"], { active: 1, sleeping: 0, idle: 0, done: 0, blocked: 0, degraded: 0, overdue: 0 });
+      assert.deepEqual(tester.counts.byType["sample-record"], { active: 1, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 });
       assert.equal(tester.budget?.limit, 600);
       assert.ok((tester.budget?.used ?? 0) > 0);
       const other = find(connections, "sample:someone-else");

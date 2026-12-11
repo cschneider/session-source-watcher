@@ -273,7 +273,7 @@ export class Collector {
     const budget = this.store.get<{ remaining: number | null; rate_limit: number | null; reset_at: number | null }>(
       "SELECT remaining, rate_limit, reset_at FROM budgets WHERE provider = ? AND account = ?",
       group.source_type.split(".")[0] ?? group.source_type,
-      group.account,
+      Collector.budgetAccount(group),
     );
     if (!budget || budget.remaining === null || !budget.rate_limit || (budget.reset_at !== null && budget.reset_at < this.clock.now())) return 1;
     const share = budget.remaining / budget.rate_limit;
@@ -283,8 +283,19 @@ export class Collector {
     return 1;
   }
 
+  /**
+   * Account of a group's rate-limit snapshot in the budgets table. GitHub limits apply per server
+   * and login, so GitHub rows use `<host>/<login>`; rows from before that are ignored.
+   */
+  static budgetAccount(group: Pick<GroupRow, "source_type" | "account" | "locator_json">): string {
+    if (!group.source_type.startsWith("github.")) return group.account;
+    return `${githubHostOf(group.locator_json)}/${group.account}`;
+  }
+
   /** Budget key of a group; rows from before budget keys use the type and account. */
   static budgetKey(group: GroupRow): string {
+    // GitHub groups stored before per-server keys carry a type-scoped key; use the current one.
+    if (group.source_type.startsWith("github.")) return `github:${Collector.budgetAccount(group)}`;
     return group.budget_key ?? `${group.source_type}:${group.account}`;
   }
 
@@ -717,7 +728,7 @@ export class Collector {
           `INSERT INTO budgets (provider, account, remaining, rate_limit, reset_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (provider, account) DO UPDATE SET remaining = excluded.remaining, rate_limit = excluded.rate_limit, reset_at = excluded.reset_at`,
           group.source_type.split(".")[0] ?? group.source_type,
-          group.account,
+          Collector.budgetAccount(group),
           result.rateLimit.remaining,
           result.rateLimit.limit,
           result.rateLimit.resetAt,
@@ -902,4 +913,14 @@ function itemPayload(observation: DiffObservation, projection: Record<string, un
     projection: truncated ? {} : content,
     ...(truncated ? { projectionTruncated: true as const } : {}),
   };
+}
+
+/** Host of a GitHub locator; github.com when the locator names none. */
+export function githubHostOf(locatorJson: string): string {
+  try {
+    const host = (JSON.parse(locatorJson) as { host?: unknown }).host;
+    return typeof host === "string" && host ? host.toLowerCase() : "github.com";
+  } catch {
+    return "github.com";
+  }
 }
