@@ -295,7 +295,6 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     const result: ReadResult = { units, cache, nextDueS };
     const signal = input.signal;
     let stop: GitHubError | undefined;
-    let denied: GitHubError | undefined;
 
     // 1. Pull request state, every tick, conditional.
     let pr: Json | undefined;
@@ -368,9 +367,9 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       } catch (error) {
         const gh = error instanceof GitHubError ? error : new GitHubError("server", String(error));
         units[unit] = { outcome: "failed", error: gh.message };
+        // One refused endpoint, such as checks, fails only its unit; the other units stay readable
+        // and the watch itself is not refused.
         if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
-        // One refused endpoint, such as checks, leaves the other units readable.
-        else if (gh.kind === "denied") denied ??= gh;
       }
       nextDueS[unit] = nextS;
     };
@@ -415,7 +414,6 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       }
     }
     if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-    stop ??= denied;
     if (stop) result.error = { kind: stop.kind, message: stop.message, ...(stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {}) };
     return result;
   }

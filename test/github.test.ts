@@ -462,7 +462,7 @@ describe("GitHub pull-request source", () => {
     assert.equal(login.kind, "auth");
   });
 
-  it("reports a refused check endpoint as a resource denial and still reads the other units", async () => {
+  it("fails only the refused check unit, not the watch, and still reads the other units", async () => {
     routes.set(`${repo}/pulls/7`, { body: pr({ head: { sha, ref: "fix-cache" } }) });
     routes.set(`${repo}/pulls/7/reviews`, { body: [] });
     routes.set(`${repo}/issues/7/comments`, { body: [] });
@@ -470,7 +470,7 @@ describe("GitHub pull-request source", () => {
     routes.set(`${repo}/commits/${sha}/check-runs`, { status: 403, body: { message: "Resource not accessible" } });
     routes.set(`${repo}/commits/${sha}/status`, { body: { statuses: [] } });
     const result = await source().read(input({ dueUnits: ["state", "reviews", "comments.issue", "comments.review", "checks", "statuses"] }));
-    assert.equal(result.error?.kind, "denied");
+    assert.equal(result.error, undefined, "one refused unit does not refuse the whole watch");
     assert.equal(result.units["checks"]?.outcome, "failed");
     assert.equal(result.units["statuses"]?.outcome, "full", "a denial does not stop the other units");
     routes.delete(`${repo}/commits/${sha}/check-runs`);

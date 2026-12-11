@@ -276,4 +276,10 @@ UPDATE collection_groups SET completed_at = CAST(strftime('%s', 'now') AS INTEGE
 UPDATE collection_groups SET health = 'stale', failures = 0, last_error = NULL, next_run_at = 0
  WHERE last_error = 'auth: GitHub denied access (403)' AND state <> 'completed';
 `,
+  `
+-- A sign-in alert raised by a legacy GitHub 403 is not a sign-in problem; drop it with the collector error.
+UPDATE meta SET value = (SELECT coalesce(json_group_object(key, json(value)), '{}') FROM json_each(meta.value)
+                          WHERE coalesce(json_extract(value, '$.message'), '') NOT LIKE 'GitHub denied access (403)%')
+ WHERE key = 'connection.alerts' AND json_valid(value);
+`,
 ];

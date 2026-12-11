@@ -691,7 +691,8 @@ export class App {
     if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
     const scheduled = this.store.run(
       `UPDATE collection_groups SET next_run_at = ?
-       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%' AND last_error LIKE 'auth:%'`,
+       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%'
+         AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`,
       now, groupId,
     );
     if (scheduled) {

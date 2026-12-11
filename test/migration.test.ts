@@ -166,3 +166,32 @@ it("reads collectors held by a legacy GitHub 403 sign-in failure again at once",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("drops a sign-in alert raised by a legacy GitHub 403, but keeps a real one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  try {
+    const old = new DatabaseSync(path);
+    try {
+      const last = MIGRATIONS.findIndex((migration) => migration.includes("connection.alerts"));
+      for (const migration of MIGRATIONS.slice(0, last)) old.exec(migration);
+      const alert = (message: string) => ({ state: "signin_required", message, fix: null, label: "x", since: 1, notifiedAt: 1 });
+      old.prepare("INSERT INTO meta (key, value) VALUES ('connection.alerts', ?)").run(JSON.stringify({
+        "github:github.com/denied": alert("GitHub denied access (403)"),
+        "github:github.com/login": alert("GitHub rejected the credentials (401)"),
+      }));
+      old.exec(`PRAGMA user_version = ${last};`);
+    } finally {
+      old.close();
+    }
+    const store = new Store(path);
+    try {
+      const value = JSON.parse(store.get<{ value: string }>("SELECT value FROM meta WHERE key = 'connection.alerts'")!.value) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(value), ["github:github.com/login"]);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
