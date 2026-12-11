@@ -8,7 +8,7 @@ import type {
   DeliverParams, DeliveryMode, ProgressReply, ProgressStatus, ReconcileParams, StructuredDelivery, StructuredDeliveryV2,
   StructuredItem, StructuredReconcile, StructuredSupport,
 } from "../protocol/methods.js";
-import { changeFromPullRequest, isKindSnapshot, type KindSnapshot } from "../core/evidenceKinds.js";
+import { changeFromPullRequest, isChangeV1, isKindSnapshot, pullRequestFromChange, type KindSnapshot } from "../core/evidenceKinds.js";
 import type { PullRequestEvidence } from "../core/evidence.js";
 import { json, type Store } from "../store/store.js";
 import { coverageText, sourceLabel, watchLabel, type App } from "./app.js";
@@ -63,13 +63,17 @@ export function deliverable(payload: StoredStructured, support: StructuredSuppor
   if (payload.events.some((event) => event["kind"] === "item")) return support.version === 2;
   return payload.evidence.every(({ snapshot }) => {
     if (!isKindSnapshot(snapshot)) return support.version === 1 || (support.accepts["change"] ?? []).includes(1);
-    return support.version === 2 && (support.accepts[snapshot.kind] ?? []).includes(snapshot.kindVersion);
+    if (support.version === 1) return isChangeV1(snapshot);
+    return (support.accepts[snapshot.kind] ?? []).includes(snapshot.kindVersion);
   });
 }
 
 /** The wire form of a stored structured payload for a receiver's negotiated version. */
 export function structuredParams(payload: StoredStructured, support: StructuredSupport, envelope: { packet: string; epoch: number }): StructuredDelivery | StructuredDeliveryV2 {
-  if (support.version === 1) return { ...(payload as unknown as Pick<StructuredDelivery, "events" | "evidence">), ...envelope, delivery: "structured", schemaVersion: 1 };
+  if (support.version === 1) {
+    const evidence = payload.evidence.map((entry) => ({ ...entry, snapshot: isChangeV1(entry.snapshot) ? pullRequestFromChange(entry.snapshot) : entry.snapshot }));
+    return { ...(payload as unknown as Pick<StructuredDelivery, "events" | "evidence">), evidence: evidence as StructuredDelivery["evidence"], ...envelope, delivery: "structured", schemaVersion: 1 };
+  }
   return {
     schemaVersion: 2,
     delivery: "structured",

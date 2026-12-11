@@ -324,14 +324,14 @@ export interface DaemonInfo {
 /** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name (`plugin:github` for a plugin named github). */
 export const sourceRef = z.object({ id: z.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
 
-/** One entry of `sources.list`: GitHub (built in) or an installed plugin. */
+/** One entry of `sources.list`: a plugin built into the daemon (GitHub) or an installed plugin. */
 export interface SourceView {
   id: string;
   kind: "builtin" | "plugin";
   label: string;
-  /** Plugin version; null for the built-in GitHub source. */
+  /** Plugin version; null for plugins built into the daemon. */
   version: string | null;
-  /** `running` or `disabled` for GitHub; the plugin process state for plugins. */
+  /** `running` or `disabled` for built-in plugins; the process state for installed plugins. */
   state: string;
   enabled: boolean;
   types: string[];
@@ -345,21 +345,21 @@ export interface SourceView {
 
 /** One entry of `connections.list`: one source read with one account. */
 export interface ConnectionView {
-  /** `github:<host>/<login>` or `<plugin>:<account>`. */
+  /** `<source>:<key>`: the source's own budget key without its prefix (GitHub: `<host>/<login>`), else the account. */
   id: string;
   source: string;
   label: string;
-  /** GitHub host; for plugins the server their `accounts.describe` names, otherwise null. */
+  /** The server `accounts.describe` names, or the one in the connection key; otherwise null. */
   server: string | null;
   account: string;
-  /** github-accounts.json scopes mapped to this account; for plugins the scopes `accounts.describe` names. */
+  /** The scopes `accounts.describe` names, such as GitHub's github-accounts.json scopes. */
   covers: string[];
   /** How the account signs in, from a plugin's `accounts.describe`. */
   signIn?: { authorize: boolean; command?: string[] | undefined; help?: string | undefined };
   types: string[];
-  /** `tokenPresent`: GitHub only, the cached local `gh auth token` check; absent when not checked. */
+  /** `tokenPresent` is no longer set; credential checks are the plugin's and appear as `state` and `message`. */
   auth: { state: "ready" | "signin_required" | "denied" | "unknown" | "none"; message: string | null; lastOkAt: string | null; tokenPresent?: boolean };
-  /** GitHub: the last rate-limit snapshot. Plugins: calls used and reserved this hour against their budget keys. */
+  /** The provider's last rate-limit snapshot for the budget key, else the calls used and reserved this hour against it. */
   budget: { used: number; remaining: number | null; limit: number | null; resetAt: string | null } | null;
   /**
    * Collectors with a live watch by source type. `active`, `sleeping`, `idle`, `done` and `disabled`

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { defaultGitHubSources, githubBuiltIn } from "../src/sources/github/plugin.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,6 +102,9 @@ export interface Harness {
   cleanup(): Promise<void>;
 }
 
+/** The GitHub CLI token check the built-in GitHub plugin sees in tests: a fingerprint, or undefined without a token. */
+export const githubTokens = { of: async (_host: string, _login: string): Promise<string | undefined> => "t" };
+
 export async function startHarness(existing?: { dir: string; clock: FakeClock; source: FakeSource }, additionalSources: SourceAdapter[] = [],
   options: Partial<DaemonOptions> = {}): Promise<Harness> {
   const dir = existing?.dir ?? mkdtempSync(join(tmpdir(), "ssw-"));
@@ -108,9 +112,13 @@ export async function startHarness(existing?: { dir: string; clock: FakeClock; s
   const clock = existing?.clock ?? new FakeClock();
   const source = existing?.source ?? new FakeSource();
   const registry = new SourceRegistry();
-  registry.register(source);
-  for (const adapter of additionalSources) registry.register(adapter);
-  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0, ...options });
+  // GitHub source types run as the built-in GitHub plugin, as in the daemon.
+  const github = [source, ...additionalSources].filter((adapter) => adapter.type.startsWith("github."));
+  for (const adapter of [source, ...additionalSources]) if (!github.includes(adapter)) registry.register(adapter);
+  const builtIns = github.length
+    ? [githubBuiltIn({ sources: github, accountsFile: join(dir, "github-accounts.json"), token: (host, login) => githubTokens.of(host, login), cliAccounts: () => [] })]
+    : [];
+  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0, builtIns, ...options });
   await daemon.start();
   return {
     daemon,
@@ -196,3 +204,10 @@ export async function user(paths: Paths): Promise<Connection> {
 }
 
 export const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+/** The GitHub source adapters on their own, for URL routing tests below the plugin protocol. */
+export function githubSources(): SourceRegistry {
+  const registry = new SourceRegistry();
+  for (const adapter of defaultGitHubSources()) registry.register(adapter);
+  return registry;
+}

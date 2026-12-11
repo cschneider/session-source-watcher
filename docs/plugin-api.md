@@ -395,6 +395,10 @@ Other result fields:
 - `terminalEvent` optionally supplies the chat transition to queue on a
   confirmed sweep: `{category, summary}`. The category must be declared in the
   manifest and `summary` has the same shape as an observed item's summary.
+- `finishedReport` optionally describes, with `terminal`, how to report the
+  finish to a watch added after the source had finished; see
+  [Terminal confirmation](#terminal-confirmation). Its category must be
+  declared; `urgency` defaults to the manifest's for that category.
 - `calls` is the number of provider calls the read made.
 - `rateLimit` reports provider quota when known.
 - `error` describes a failure with `kind` `auth`, `denied`, `not-found`,
@@ -434,10 +438,12 @@ can check `initialize.daemonVersion` and refuse older versions.
   needs its own covering sweep, even if another member has already completed.
 - A watch added to a source that has already finished (its first complete
   read nominates the terminal state) hears about the finish once: through
-  `terminalEvent` when the confirming sweep returns one, and otherwise as a
-  generic `finished` transition in its `state` category (or the first unit
-  category it subscribes to), with the source's last status label or the
-  terminal state as detail. A watch that saw the source open gets no generic
+  `terminalEvent` when the confirming sweep returns one; else through the
+  sweep's `finishedReport` `{category, summary, urgency?}`, which tells such a
+  watch how the source finished (a failed run naming its failing jobs, at
+  `immediate`); otherwise as a generic `finished` transition in its `state`
+  category (or the first unit category it subscribes to), with the source's
+  last status label or the terminal state as detail. A watch that saw the source open gets no generic
   transition; its item changes report the finish.
 - A committed completion stays queued if the adapter is disconnected. The
   daemon persists the nomination and the committed event across restart and
@@ -471,6 +477,7 @@ provider. Each [`DescribedAccount`](../schemas/plugin/v1/defs.schema.json) is
 | `account` | The name `resolveAccount` returns for it |
 | `label` | Display name, such as `Ada Lovelace (jira.example.com)` |
 | `server` | Provider server; shown as the connection's `server` |
+| `budgetKey` | Optional: the `budgetKey` `resolveAccount` returns for this account. When the plugin returns its own budget keys (`<plugin>:<key>`), the daemon keeps one connection per key, `<plugin>:<key>`, so one account name on two servers stays two connections; the described account is matched by it |
 | `covers` | Scopes the account is used for, such as projects or workspaces |
 | `state` | `ready`, `signin_required`, `denied` (credential valid but refused) or `unknown` |
 | `signIn` | `{authorize, command?, help?}`: whether the daemon can run [`authorize`](#authorize) for it, and the command a user runs instead |

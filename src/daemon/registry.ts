@@ -26,8 +26,9 @@ export class SourceRegistry {
     return [...this.adapters.values()];
   }
 
+  /** Sources not installed by the user: built-in adapters and plugins built into the daemon. */
   builtIn(): SourceAdapter[] {
-    return this.all().filter((adapter) => !adapter.plugin);
+    return this.all().filter((adapter) => !adapter.plugin || adapter.inProcess);
   }
 
   has(type: string): boolean {
@@ -50,7 +51,7 @@ export class SourceRegistry {
     const all = this.all();
     const candidates = type
       ? [this.get(type)]
-      : [...(slack ? [] : this.builtIn()), ...all.filter((adapter) => adapter.plugin && adapter.matches?.(input))];
+      : [...(slack ? [] : this.builtIn()), ...all.filter((adapter) => adapter.plugin && !adapter.inProcess && adapter.matches?.(input))];
     let failure: string | undefined;
     for (const adapter of candidates) {
       try {
@@ -58,7 +59,7 @@ export class SourceRegistry {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // A matching plugin owns the URL: its answer is final and more specific than a built-in's.
-        if (adapter.plugin) throw new Error(message);
+        if (adapter.plugin && !adapter.inProcess) throw new Error(message);
         failure ??= message;
       }
     }

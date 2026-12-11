@@ -252,18 +252,21 @@ when the registration explicitly asks for assessment.
 
 ## Source plugins
 
-Built-in sources run inside the daemon. Other source types come from
-**plugins**: separate processes the daemon starts and talks to over JSON-RPC
-on stdin/stdout, defined by the versioned [plugin protocol](plugin-api.md).
-A plugin only reads its provider; scheduling, comparison, coverage and
-delivery stay in the daemon and work the same for both kinds of sources.
+Every source type comes from a **plugin** that speaks the versioned
+[plugin protocol](plugin-api.md). Installed plugins are separate processes the
+daemon starts and talks to over JSON-RPC on stdin/stdout. Plugins built into
+the daemon, such as GitHub (`src/sources/github/plugin.ts`), run in its process
+behind an in-memory transport (`src/plugin/inProcess.ts`) that passes the same
+messages as JSON and validates them against the same schemas, so the daemon
+and every UI see one kind of source. A plugin only reads its provider;
+scheduling, comparison, coverage and delivery stay in the daemon.
 
 ```mermaid
 flowchart LR
     subgraph Daemon[Watcher daemon]
         Col[Collector and delivery]
         Reg[Source registry]
-        BI[Built-in sources]
+        BI[Built-in plugins<br/>in-memory transport]
         PS[Plugin source adapters]
         Host[Plugin host<br/>validation, deadlines,<br/>restarts]
     end
@@ -275,7 +278,7 @@ flowchart LR
     PState[(Plugin state directories)]
     Cred[(Plugin credentials)]
     Col --> Reg
-    Reg --> BI
+    Reg --> PS --> BI
     Reg --> PS --> Host
     Host <-->|JSON-RPC on stdio| P1
     Host <-->|JSON-RPC on stdio| P2
@@ -331,12 +334,12 @@ reads match. Evidence never crosses account boundaries because two URLs match.
 
 ### Scheduling and provider budgets
 
-- Each subscription states a desired sleeping cadence; GitHub subscriptions
-  check at an active cadence for a window after creation, observed activity or
+- Each subscription states a desired sleeping cadence; subscriptions of
+  sources with active polling (GitHub's) check at an active cadence for a window after creation, observed activity or
   a manual wake. A group shared by subscriptions uses the fastest cadence of
   its members, bounded by provider minimums.
-- Non-GitHub schedules are jittered; GitHub active and sleeping intervals are
-  fixed scheduling targets.
+- Schedules of sources without active polling are jittered; active polling
+  intervals are fixed scheduling targets.
 - Reads use conditional requests (`ETag`, `If-Modified-Since`) and cursors
   wherever providers support them; a "not modified" response is complete
   coverage at minimal cost.

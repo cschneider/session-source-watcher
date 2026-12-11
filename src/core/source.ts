@@ -103,6 +103,11 @@ export interface ReadResult {
   terminal?: string | undefined;
   /** Optional chat transition to queue atomically when this read confirms termination. */
   terminalEvent?: { category: string; summary: Record<string, string | number> };
+  /**
+   * How to report the terminal state to a watch added after the source had finished, such as a
+   * failed run with its failing jobs; a generic finish report without it.
+   */
+  finishedReport?: { category: string; summary: Record<string, string | number>; urgency?: Urgency };
   /** Seconds until each read unit is due again. */
   nextDueS?: Record<string, number>;
   rateLimit?: { remaining: number; limit: number; resetAt: number };
@@ -144,8 +149,10 @@ export interface SourceAdapter<L = unknown> {
   hosts?: readonly string[];
   /** The evidence kind and version the type produces for structured watches. */
   evidenceKind?: { kind: string; kindVersion: number };
-  /** Set for source types provided by an installed plugin; built-in matchers are tried first. */
+  /** Set for source types provided by a plugin; built-in matchers are tried first. */
   plugin?: string;
+  /** A plugin built into the daemon; tried for every URL like a built-in source. */
+  inProcess?: boolean;
   /** Cheap check whether a URL belongs to this type, before a possibly remote `canonicalize`. */
   matches?(url: string): boolean;
   canonicalize(input: unknown, signal?: AbortSignal): Canonical<L> | Promise<Canonical<L>>;

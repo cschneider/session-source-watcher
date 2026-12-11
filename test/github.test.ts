@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { runConformance } from "../src/plugin/conformance.js";
+import { GitHubPlugin } from "../src/sources/github/plugin.js";
 import type { Checkpoint, KnownItem, ReadInput, ReadResult } from "../src/core/source.js";
 import type { PullRequestEvidence } from "../src/core/evidence.js";
 import { diffRead, fingerprint } from "../src/core/diff.js";
@@ -120,6 +122,17 @@ beforeEach(() => {
 });
 
 describe("GitHub pull-request source", () => {
+  it("passes the plugin conformance check as the built-in GitHub plugin", async () => {
+    const github = source();
+    github.resolveAccount = async () => ({ account: "me", budgetKey: "github:github.com/me" });
+    const plugin = new GitHubPlugin({ sources: [github], token: async () => "t", accountsFile: "/nonexistent/github-accounts.json",
+      cliAccounts: () => [{ host: "github.com", login: "me" }] });
+    const results = await runConformance("", { inProcess: plugin, urls: ["https://github.com/octo/app/pull/7"], timeoutMs: 10_000 });
+    assert.deepEqual(results.filter((result) => result.status === "fail"), [], JSON.stringify(results, null, 2));
+    assert.ok(results.some((result) => result.name.endsWith("first read") && result.status === "pass"));
+  });
+
+
   for (const host of ["github.com", "git.enterprise.example"]) {
     it(`keeps typed provider values and reports head and review gaps on ${host}`, async () => {
       const scopes: Array<string | undefined> = [];
@@ -624,8 +637,8 @@ describe("GitHub pull-request source", () => {
       active.clock.advance(20_000);
       requests.length = 0;
       await active.daemon.collect();
-      assert.ok(requests.some((path) => path.startsWith(`${repo}/pulls/7/reviews`)), "confirmation collects nearly-due reviews");
-      assert.ok(requests.some((path) => path.startsWith(`${repo}/pulls/7/comments`)), "confirmation collects nearly-due comments");
+      // A plugin does not see when the daemon reads a unit next: nearly due units wait for their own read.
+      assert.ok(!requests.some((path) => path.startsWith(`${repo}/pulls/7/reviews`)));
       assert.equal(group().next_run_at, active.clock.now() + 30_000);
 
       routes.set(`${repo}/pulls/7/reviews`, { status: 403, headers: { "x-ratelimit-remaining": "0", "retry-after": "120" } });

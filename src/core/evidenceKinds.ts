@@ -152,3 +152,33 @@ export function changeFromPullRequest(pr: PullRequestEvidence): KindSnapshot {
     mergedAt,
   };
 }
+
+/**
+ * The version 1 packet form of `change` v1 evidence: the legacy pull request snapshot that
+ * structured packets version 1 carry. The inverse of changeFromPullRequest.
+ */
+export function pullRequestFromChange(change: KindSnapshot): PullRequestEvidence {
+  const field = (name: string) => (change as Record<string, unknown>)[name] as PullRequestEvidence["state"] | undefined
+    ?? { coverage: "unavailable" as const, reason: "missing" };
+  const review = field("reviewDecision") as unknown as PullRequestEvidence["reviewDecision"] | { coverage: "complete"; value: string | null };
+  const merged = field("mergedAt") as unknown as { coverage: "complete"; value: number | null } | { coverage: "unknown" | "unavailable"; reason: string };
+  return {
+    type: "github.pull_request",
+    observedAt: change.observedAt,
+    state: field("state"),
+    draft: field("draft") as unknown as PullRequestEvidence["draft"],
+    headSha: field("headSha") as unknown as PullRequestEvidence["headSha"],
+    reviewDecision: review.coverage === "complete"
+      ? { coverage: "complete", value: review.value === null ? null : review.value.toUpperCase() as "APPROVED" }
+      : review,
+    mergeability: field("mergeability") as unknown as PullRequestEvidence["mergeability"],
+    mergedAt: merged.coverage === "complete"
+      ? { coverage: "complete", value: merged.value === null ? null : new Date(merged.value).toISOString() }
+      : merged,
+  };
+}
+
+/** Whether evidence is `change` v1, which version 1 structured packets carry as a pull request snapshot. */
+export function isChangeV1(snapshot: unknown): snapshot is KindSnapshot {
+  return isKindSnapshot(snapshot) && snapshot.kind === "change" && snapshot.kindVersion === 1;
+}

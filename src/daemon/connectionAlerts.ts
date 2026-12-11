@@ -5,6 +5,7 @@ import type { ConnectionProblem, ConnectionView, ConnectionChange } from "../pro
 import type { Store } from "../store/store.js";
 import type { App } from "./app.js";
 import type { Logger } from "./log.js";
+import { connectionKey } from "./sources.js";
 
 const STATE_KEY = "connection.alerts";
 /** While a problem lasts, affected sessions are reminded at most this often. */
@@ -44,6 +45,8 @@ export class ConnectionAlerts {
     private readonly log: Logger,
     /** The command or step that fixes a connection's problem, if known. */
     private readonly fixOf: (connection: ConnectionView) => string | null,
+    /** How people name a source, such as GitHub. */
+    private readonly sourceLabel: (source: string) => string = (source) => source,
   ) {
     this.problems = this.load();
   }
@@ -135,14 +138,14 @@ export class ConnectionAlerts {
   private affected(connection: ConnectionView): Array<{ id: string; binding_id: string; group_id: string; generation: number; delivery: string; state: string }> {
     if (!connection.types.length) return [];
     const marks = connection.types.map(() => "?").join(", ");
-    const host = connection.source === "github" ? connection.server : null;
-    return this.store.all(
-      `SELECT s.id, s.binding_id, s.group_id, s.generation, s.delivery, s.state FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
-       WHERE g.source_type IN (${marks}) AND g.account = ? AND g.state <> 'completed' AND s.state IN ('active', 'paused', 'suspended')
-         ${host !== null ? "AND lower(coalesce(json_extract(g.locator_json, '$.host'), 'github.com')) = ?" : ""}
+    const key = connection.id.slice(connection.source.length + 1).toLowerCase();
+    return this.store.all<{ id: string; binding_id: string; group_id: string; generation: number; delivery: string; state: string; source_type: string; account: string; budget_key: string | null }>(
+      `SELECT s.id, s.binding_id, s.group_id, s.generation, s.delivery, s.state, g.source_type, g.account, g.budget_key
+       FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
+       WHERE g.source_type IN (${marks}) AND lower(g.account) = lower(?) AND g.state <> 'completed' AND s.state IN ('active', 'paused', 'suspended')
        ORDER BY s.created_at, s.id`,
-      ...connection.types, connection.account, ...(host !== null ? [host] : []),
-    );
+      ...connection.types, connection.account,
+    ).filter((row) => connectionKey(connection.source, row.source_type, row.account, row.budget_key).toLowerCase() === key);
   }
 
   /** One message per session with affected watches, carried by one of its active chat watches. */
@@ -151,7 +154,7 @@ export class ConnectionAlerts {
     const now = this.clock.now();
     const sessions = new Map<string, typeof affected>();
     for (const watch of affected) sessions.set(watch.binding_id, [...sessions.get(watch.binding_id) ?? [], watch]);
-    const label = connection.source === "github" ? `GitHub ${connection.label}` : `${connection.source} ${connection.label}`;
+    const label = `${this.sourceLabel(connection.source)} ${connection.label}`;
     for (const [bindingId, watches] of sessions) {
       const carrier = watches.find((watch) => watch.state === "active" && watch.delivery === "chat");
       if (!carrier) continue;

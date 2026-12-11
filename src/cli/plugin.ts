@@ -10,7 +10,7 @@ import { loadManifest } from "../plugin/manifest.js";
 import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
 import { readSettings } from "../daemon/settings.js";
 import type { PluginStatus } from "../plugin/manager.js";
-import { defaultSources } from "./sources.js";
+import { builtInClaims } from "./sources.js";
 
 export const PLUGIN_USAGE = `Usage: ssw plugin <command>
 
@@ -43,7 +43,7 @@ async function daemon<T>(method: string, params: Record<string, unknown> = {}): 
 }
 
 function builtIns(): Array<{ type: string; hosts?: readonly string[] }> {
-  return defaultSources().builtIn().map((adapter) => ({ type: adapter.type, ...(adapter.hosts ? { hosts: adapter.hosts } : {}) }));
+  return builtInClaims();
 }
 
 async function reload(): Promise<string> {

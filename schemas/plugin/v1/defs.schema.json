@@ -214,6 +214,12 @@
           "type": "string",
           "maxLength": 200
         },
+        "budgetKey": {
+          "description": "The budgetKey resolveAccount returns for this account; distinguishes the same account name on different servers",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
         "covers": {
           "description": "Scopes this account is used for, such as projects or workspaces",
           "maxItems": 100,
@@ -781,6 +787,48 @@
                   }
                 ]
               }
+            }
+          },
+          "required": [
+            "category",
+            "summary"
+          ],
+          "additionalProperties": false
+        },
+        "finishedReport": {
+          "description": "With terminal: how to report the finish to a watch added after the source had finished, such as a failed run with its failing jobs",
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+            },
+            "summary": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 50
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              }
+            },
+            "urgency": {
+              "type": "string",
+              "enum": [
+                "immediate",
+                "batched",
+                "low",
+                "passive"
+              ]
             }
           },
           "required": [

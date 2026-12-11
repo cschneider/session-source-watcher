@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { defaultSources } from "../src/cli/sources.js";
+import { githubSources as defaultSources } from "./helpers.js";
 import type { PendingView, WatchView } from "../src/protocol/methods.js";
 import { GitHubApi } from "../src/sources/github/api.js";
 import { GitHubWorkflowRunSource } from "../src/sources/github/workflowRun.js";
@@ -184,7 +184,8 @@ it("reports a run that had already failed when the watch is added once, and comp
     await h.daemon.collect();
     await poll();
     const events = await pending();
-    assert.deepEqual(events.map((e) => e.summary.what).sort(), ["job test", "run"]);
+    // Reported once, as the run with its failing jobs, at once.
+    assert.deepEqual(events.map((e) => [e.summary.what, e.summary.quote]), [["run", "failing: job test"]]);
     assert.ok(events.every((e) => e.urgency === "immediate"));
     assert.equal((await watch(added.id)).state, "completed");
   } finally {

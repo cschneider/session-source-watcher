@@ -5,9 +5,10 @@ import { z } from "zod";
 
 const settingsSchema = z.object({
   batchSeconds: z.number().int().min(5).max(30).default(30),
-  githubIssuePollSeconds: z.number().int().min(30).max(86400).default(300),
-  githubPullRequestPollSeconds: z.number().int().min(30).max(86400).default(300),
-  githubWorkflowRunPollSeconds: z.number().int().min(30).max(86400).default(60),
+  /** Aliases of `pollSeconds` for `github.issue`, `github.pull_request` and `github.workflow_run`. */
+  githubIssuePollSeconds: z.number().int().min(30).max(86400).optional(),
+  githubPullRequestPollSeconds: z.number().int().min(30).max(86400).optional(),
+  githubWorkflowRunPollSeconds: z.number().int().min(30).max(86400).optional(),
   /** Sleeping interval per source type, such as `{"github.issue": 600}`; wins over the github*PollSeconds aliases. */
   pollSeconds: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,63}(\.[a-z][a-z0-9_-]{0,63})?$/), z.number().int().min(30).max(86400)).default({}),
   activePollSeconds: z.number().int().min(30).max(86400).default(30),
@@ -21,7 +22,16 @@ const settingsSchema = z.object({
   disconnectedWatchExpiryDays: z.number().int().min(1).max(365).default(14),
   /** Days removed, expired and completed watches and completed collectors are kept before deletion. */
   finishedWatchRetentionDays: z.number().int().min(1).max(3650).default(30),
-}).strict();
+}).strict().transform((settings) => {
+  const aliases: Record<string, number | undefined> = {
+    "github.issue": settings.githubIssuePollSeconds,
+    "github.pull_request": settings.githubPullRequestPollSeconds,
+    "github.workflow_run": settings.githubWorkflowRunPollSeconds,
+  };
+  const pollSeconds = { ...settings.pollSeconds };
+  for (const [type, seconds] of Object.entries(aliases)) if (seconds !== undefined) pollSeconds[type] ??= seconds;
+  return { ...settings, pollSeconds };
+});
 
 export type Settings = z.infer<typeof settingsSchema>;
 

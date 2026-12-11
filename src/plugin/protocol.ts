@@ -218,6 +218,8 @@ export const readResult = def("ReadResult", z.object({
   evidence: evidence.optional(),
   terminal: z.string().min(1).max(50).optional(),
   terminalEvent: z.object({ category, summary }).strict().optional(),
+  finishedReport: z.object({ category, summary, urgency: urgency.optional() }).strict().optional()
+    .describe("With terminal: how to report the finish to a watch added after the source had finished, such as a failed run with its failing jobs"),
   calls: z.number().int().nonnegative().max(10_000).optional(),
   rateLimit: z.object({ remaining: z.number().int().nonnegative(), limit: z.number().int().positive(), resetAt: epochMs }).strict().optional(),
   error: z.object({
@@ -269,6 +271,7 @@ export const describedAccount = def("DescribedAccount", z.object({
   account: id().describe("The account name resolveAccount returns"),
   label: text(200).describe("Display name, such as the user's name and the server"),
   server: text(200).optional().describe("Provider server, such as jira.example.com"),
+  budgetKey: id().optional().describe("The budgetKey resolveAccount returns for this account; distinguishes the same account name on different servers"),
   covers: z.array(text(200)).max(100).optional().describe("Scopes this account is used for, such as projects or workspaces"),
   state: accountState,
   message: text(500).optional(),

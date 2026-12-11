@@ -319,9 +319,7 @@ export class IpcServer {
         if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
         try {
           const result = this.sources.accountsReload(id);
-          const plugin = this.sources.pluginName(id);
-          this.collector.clearEvidenceRoutes(plugin);
-          if (plugin === undefined) this.collector.clearAuthDeferrals();
+          this.collector.clearEvidenceRoutes(id);
           return result;
         } catch (error) {
           throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));
@@ -330,12 +328,12 @@ export class IpcServer {
       // Deprecated aliases of sources.list, sources.enable/disable plus plugins.reload, and sources.accountsReload.
       case "plugins.list":
         this.user(peer);
-        return this.plugins?.status() ?? [];
+        return this.plugins?.status().filter((plugin) => !plugin.builtIn) ?? [];
       case "plugins.reload":
         this.user(peer);
         await this.plugins?.reload();
         this.app.emit("watches");
-        return { plugins: this.plugins?.status() ?? [] };
+        return { plugins: this.plugins?.status().filter((plugin) => !plugin.builtIn) ?? [] };
       case "plugins.accountsReload": {
         this.user(peer);
         const { name } = parse(pluginRef, params);

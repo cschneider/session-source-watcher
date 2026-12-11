@@ -161,7 +161,7 @@ export function diffRead(
   return { observations, items: [...items.values()] };
 }
 
-function classify(prior: KnownItemState | undefined, item: ObservedItem): ObservationKind {
+export function classify(prior: Pick<KnownItemState, "projection" | "removed"> | undefined, item: ObservedItem): ObservationKind {
   if (!prior || prior.removed) return "created";
   for (const field of item.transitionFields ?? []) {
     if (stableStringify(prior.projection[field]) !== stableStringify(item.projection[field])) return "transition";
