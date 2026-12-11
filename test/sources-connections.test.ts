@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { FakeClock } from "../src/core/clock.js";
 import type { AccountRef, Canonical, ReadInput, ReadResult } from "../src/core/source.js";
 import { Collector } from "../src/daemon/collector.js";
+import { connectionKey } from "../src/daemon/sources.js";
 import type { GroupRow } from "../src/daemon/rows.js";
 import { githubBudgetKey } from "../src/sources/github/api.js";
 import { installPlugin, pluginStateDir } from "../src/plugin/install.js";
@@ -502,5 +503,15 @@ describe("sources and connections", () => {
     } finally {
       cli.close();
     }
+  });
+});
+
+describe("connection keys", () => {
+  it("use a source's own budget key only when it names more than the account", () => {
+    assert.equal(connectionKey("github", "github.issue", "me", "github:github.com/me"), "github.com/me");
+    assert.equal(connectionKey("adobe", "slack-thread", "adobe:abc", "adobe:abc"), "adobe:abc", "a budget key equal to the account");
+    assert.equal(connectionKey("adobe", "slack-thread", "adobe:abc:slack:T1", "adobe:abc"), "adobe:abc:slack:T1", "a key shared by an identity's accounts");
+    assert.equal(connectionKey("sample", "sample-record", "me", "sample-record:me"), "me", "the default key per type");
+    assert.equal(connectionKey("sample", "sample-record", "me", null), "me");
   });
 });

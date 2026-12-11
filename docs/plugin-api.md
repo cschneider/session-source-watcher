@@ -477,7 +477,7 @@ provider. Each [`DescribedAccount`](../schemas/plugin/v1/defs.schema.json) is
 | `account` | The name `resolveAccount` returns for it |
 | `label` | Display name, such as `Ada Lovelace (jira.example.com)` |
 | `server` | Provider server; shown as the connection's `server` |
-| `budgetKey` | Optional: the `budgetKey` `resolveAccount` returns for this account. When the plugin returns its own budget keys (`<plugin>:<key>`), the daemon keeps one connection per key, `<plugin>:<key>`, so one account name on two servers stays two connections; the described account is matched by it |
+| `budgetKey` | Optional: the `budgetKey` `resolveAccount` returns for this account. When it is `<plugin>:<server>/<account>`, the daemon keeps one connection per server and account, `<plugin>:<server>/<account>`, so one account name on two servers stays two connections; the described account is matched by it. Other budget keys, such as one shared by an identity's accounts, leave one connection per account |
 | `covers` | Scopes the account is used for, such as projects or workspaces |
 | `state` | `ready`, `signin_required`, `denied` (credential valid but refused) or `unknown` |
 | `signIn` | `{authorize, command?, help?}`: whether the daemon can run [`authorize`](#authorize) for it, and the command a user runs instead |
