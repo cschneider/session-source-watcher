@@ -40,6 +40,8 @@ export interface StructuredSupport {
 
 export const lifecycleParams = z.object({
   state: z.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"]),
+  /** When the adapter observed the transition, epoch ms; a `busy` sent after a reconnect keeps its turn's start. */
+  at: z.number().int().positive().optional(),
 });
 
 export const sessionScope = z.object({

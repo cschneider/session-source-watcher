@@ -324,8 +324,8 @@ export class IpcServer {
       }
       case "session.lifecycle": {
         const actor = this.currentAgent(peer);
-        const { state } = parse(lifecycleParams, params);
-        this.app.lifecycle(actor.bindingId, state);
+        const { state, at } = parse(lifecycleParams, params);
+        this.app.lifecycle(actor.bindingId, state, "adapter", at);
         return { ok: true };
       }
       case "sessions.list":

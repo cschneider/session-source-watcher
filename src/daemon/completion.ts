@@ -50,6 +50,7 @@ export class CompletionSignal {
   private warned = false;
   /** The completion store's data version and the bound sessions at the last complete pass. */
   private seen: string | undefined;
+  private running = false;
 
   constructor(
     private readonly app: App,
@@ -63,30 +64,45 @@ export class CompletionSignal {
    * records the current outcome, so a session that already had one when it started watching, or
    * when this release first ran, stays as it is until its outcome changes.
    */
-  tick(): void {
-    if (!this.open()) return;
-    const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status <> 'ended'");
+  async tick(): Promise<void> {
+    if (this.running || !this.open()) return;
+    this.running = true;
+    try {
+      await this.pass();
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async pass(): Promise<void> {
     let seen: string;
     try {
       const version = (this.db!.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+      const bound = this.store.get<{ n: number; last: string | null }>("SELECT count(*) AS n, max(id) AS last FROM bindings WHERE status <> 'ended'");
       // A pass only matters when the store changed or a session was bound since the last one.
-      seen = `${version}:${bindings.length}:${bindings.at(-1)?.id ?? ""}`;
+      seen = `${version}:${bound?.n ?? 0}:${bound?.last ?? ""}`;
     } catch (error) {
       this.fail(error);
       return;
     }
     if (seen === this.seen) return;
-    for (let i = 0; i < bindings.length; i += BATCH) {
-      const batch = bindings.slice(i, i + BATCH);
+    let after = "";
+    for (;;) {
+      const batch = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status <> 'ended' AND id > ? ORDER BY id LIMIT ?", after, BATCH);
+      if (!batch.length) break;
       let records: Map<string, string>;
       let harnesses: Map<string, string>;
       try {
+        if (!this.db) return;
         ({ records, harnesses } = this.read(batch.map((binding) => binding.native_session_id)));
       } catch (error) {
         this.fail(error);
         return;
       }
       for (const binding of batch) this.apply(binding, records, harnesses);
+      after = batch.at(-1)!.id;
+      // Let IPC, collection and delivery run between batches.
+      await new Promise((resolve) => setImmediate(resolve));
     }
     this.seen = seen;
   }

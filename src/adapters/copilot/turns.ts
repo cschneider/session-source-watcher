@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-type Send = (state: "busy" | "idle") => Promise<unknown>;
+type Send = (state: "busy" | "idle", at: number) => Promise<unknown>;
 
 /**
  * Turn transitions for the daemon. A transition observed while the adapter is disconnected, or
@@ -8,22 +8,22 @@ type Send = (state: "busy" | "idle") => Promise<unknown>;
  * disconnected still continues a done session, and a turn that ended does not stay busy.
  */
 export class TurnSync {
-  private busy = false;
-  private idle = false;
+  private busy: number | undefined;
+  private idle: number | undefined;
   private chain: Promise<void> = Promise.resolve();
 
-  constructor(private readonly connection: () => Send | undefined) {}
+  constructor(private readonly connection: () => Send | undefined, private readonly now: () => number = Date.now) {}
 
   /** A user message started a turn. */
   started(): Promise<void> {
-    this.busy = true;
-    this.idle = false;
+    this.busy = this.now();
+    this.idle = undefined;
     return this.flush();
   }
 
   /** The session became idle. */
   ended(): Promise<void> {
-    this.idle = true;
+    this.idle = this.now();
     return this.flush();
   }
 
@@ -37,13 +37,15 @@ export class TurnSync {
     const send = this.connection();
     if (!send) return;
     for (const state of ["busy", "idle"] as const) {
-      if (!this[state]) continue;
-      this[state] = false;
+      const at = this[state];
+      if (at === undefined) continue;
+      this[state] = undefined;
       try {
-        await send(state);
+        // The observed time keeps a late busy's turn start, so outcomes of that turn still apply.
+        await send(state, at);
       } catch {
         // Kept for the next bind; a later transition must not overtake it.
-        this[state] = true;
+        this[state] ??= at;
         return;
       }
     }
