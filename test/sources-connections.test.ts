@@ -265,6 +265,9 @@ describe("sources and connections", () => {
       assert.ok(watches.filter((watch) => watch.id !== locked.id).every((watch) => watch.health === "fresh" && !watch.problem));
       const retry = group("github.com/oss/locked").next_run_at - h.clock.now();
       assert.ok(retry > 0 && retry <= 30 * 60_000, "a denial backs off like a failing read, not a day like a sign-in");
+      // Retry with current credentials reads the refused watch again at once.
+      await cli.request("watch.wake", { session: chat.bindingId, watch: locked.id });
+      assert.equal(group("github.com/oss/locked").next_run_at, h.clock.now(), "a wake skips the denial's backoff");
 
       // Refused everywhere: the connection is denied, with a fix that is not a sign-in.
       const ip = { kind: "denied" as const, message: "GitHub: the organization allows access only from permitted IP addresses (403); connect to a permitted network, such as the corporate VPN." };
