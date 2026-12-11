@@ -25,7 +25,7 @@ export class Hints {
   async tick(): Promise<number> {
     let poked = 0;
     for (const adapter of this.app.sources.all()) {
-      if (!adapter.hints) continue;
+      if (!adapter.hints || this.app.sourceDisabled(adapter.type)) continue;
       const now = this.clock.now();
       if ((this.nextAt.get(adapter.type) ?? 0) > now) continue;
       const rows = this.store.all<{ source_key: string; locator_json: string; account: string; read_at: number | null }>(

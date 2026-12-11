@@ -27,11 +27,12 @@ import {
   type StructuredSupport,
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
-import { pluginRef, pruneParams, type DaemonInfo } from "../protocol/methods.js";
+import { pluginRef, pruneParams, sourceRef, type DaemonInfo } from "../protocol/methods.js";
 import { z } from "zod";
 
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
 import type { PluginManager } from "../plugin/manager.js";
+import type { Sources } from "./sources.js";
 import type { Actor, App } from "./app.js";
 import { evidenceView, type Collector } from "./collector.js";
 import type { AdapterLink, Delivery } from "./delivery.js";
@@ -62,6 +63,7 @@ export class IpcServer {
   readonly peers = new Set<Peer>();
   onActivity: () => void = () => {};
   plugins: PluginManager | undefined;
+  sources: Sources | undefined;
   extras: () => Record<string, unknown> = () => ({});
   /** Effective settings reported by daemon.info. */
   settings: Record<string, unknown> = {};
@@ -267,6 +269,37 @@ export class IpcServer {
         };
         return info;
       }
+      case "sources.list":
+        // Read-only: bound adapters may show it, as the CLI and UIs do.
+        this.actor(peer);
+        return this.sources?.list() ?? [];
+      case "connections.list":
+        this.actor(peer);
+        return this.sources?.connections() ?? [];
+      case "sources.enable":
+      case "sources.disable": {
+        this.user(peer);
+        const { id } = parse(sourceRef, params);
+        if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
+        try {
+          return await this.sources.setEnabled(id, method === "sources.enable");
+        } catch (error) {
+          throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));
+        }
+      }
+      case "sources.accountsReload": {
+        this.user(peer);
+        const { id } = parse(sourceRef, params);
+        if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
+        try {
+          const result = this.sources.accountsReload(id);
+          this.collector.clearEvidenceRoutes(id === "github" ? undefined : id);
+          return result;
+        } catch (error) {
+          throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));
+        }
+      }
+      // Deprecated aliases of sources.list, sources.enable/disable plus plugins.reload, and sources.accountsReload.
       case "plugins.list":
         this.user(peer);
         return this.plugins?.status() ?? [];

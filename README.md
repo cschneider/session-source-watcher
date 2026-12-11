@@ -300,7 +300,9 @@ the same baselines, coverage, delivery and controls.
 npx ssw plugin check ./my-plugin --url <test resource>  # manifest and conformance checks
 npx ssw plugin install ./my-plugin                      # an explicit trust decision
 npx ssw plugin run my-plugin connect                    # its interactive sign-in, if it has one
-npx ssw plugin list                                     # state, files and accounts
+npx ssw sources                                         # GitHub and plugins: state and connections
+npx ssw connections                                     # each source and account: auth, budget, watches
+npx ssw plugin list                                     # installed files and their state
 npx ssw plugin disable my-plugin | enable | remove
 ```
 
@@ -413,7 +415,8 @@ npx ssw pending --session <id>     # outstanding deliveries and delivery gaps
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
 npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
-npx ssw plugin list                # installed source plugins and their accounts
+npx ssw sources                    # GitHub and installed plugins; enable|disable <id>
+npx ssw connections                # one row per source and account: auth, budget, watches
 npx ssw disable                    # new sessions start without the watcher
 npx ssw enable                     # turn it back on
 ```

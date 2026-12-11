@@ -205,6 +205,16 @@ export class PluginManager implements AccountStates {
     }));
   }
 
+  /** Why the plugin providing a source type is disabled, or undefined when it is enabled or unknown. */
+  typeDisabled(type: string): { plugin: string; reason: string } | undefined {
+    for (const [name, entry] of this.entries) {
+      if (!entry.adapters.some((adapter) => adapter.type === type)) continue;
+      const reason = !entry.plugin.enabled ? entry.plugin.disabledReason ?? "disabled" : entry.host?.disabled;
+      return reason === undefined ? undefined : { plugin: name, reason };
+    }
+    return undefined;
+  }
+
   /** The sign-in gap of an account read by a plugin source type. */
   accountGap(type: string, account: string): { plugin: string; hint: string; message?: string } | undefined {
     for (const [name, entry] of this.entries) {

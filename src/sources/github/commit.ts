@@ -4,7 +4,8 @@ import type { Urgency } from "../../core/model.js";
 import type {
   Canonical, IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult,
 } from "../../core/source.js";
-import { GitHubApi, GitHubError, type GitHubResponse } from "./api.js";
+import type { AccountRef } from "../../core/source.js";
+import { GitHubApi, GitHubError, githubBudgetKey, type GitHubResponse } from "./api.js";
 
 export interface CommitLocator {
   host: string;
@@ -109,8 +110,9 @@ export class GitHubCommitSource implements SourceAdapter<CommitLocator> {
     };
   }
 
-  resolveAccount({ host, owner, repo }: CommitLocator): Promise<string> {
-    return this.api.login(host, `${owner}/${repo}`);
+  async resolveAccount({ host, owner, repo }: CommitLocator): Promise<AccountRef> {
+    const account = await this.api.login(host, `${owner}/${repo}`);
+    return { account, budgetKey: githubBudgetKey(host, account) };
   }
 
   status(items: ReadonlyMap<string, StatusItem>): SourceStatus | undefined {

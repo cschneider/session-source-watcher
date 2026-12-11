@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from "zod";
 import type { Canonical, IconPart, ReadInput, ReadResult, ReadUnit, SourceAdapter, StatusItem, SourceStatus } from "../../core/source.js";
-import { GitHubApi, GitHubError } from "./api.js";
+import type { AccountRef } from "../../core/source.js";
+import { GitHubApi, GitHubError, githubBudgetKey } from "./api.js";
 
 interface BranchLocator {
   host: string;
@@ -58,8 +59,9 @@ export class GitHubBranchSource implements SourceAdapter<BranchLocator> {
     return { key: `${host}/${owner.toLowerCase()}/${repo.toLowerCase()}/tree/${branch}`, locator, url: branchUrl(locator) };
   }
 
-  resolveAccount({ host, owner, repo }: BranchLocator): Promise<string> {
-    return this.api.login(host, `${owner}/${repo}`);
+  async resolveAccount({ host, owner, repo }: BranchLocator): Promise<AccountRef> {
+    const account = await this.api.login(host, `${owner}/${repo}`);
+    return { account, budgetKey: githubBudgetKey(host, account) };
   }
 
   status(items: ReadonlyMap<string, StatusItem>): SourceStatus | undefined {

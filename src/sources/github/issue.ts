@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { stableStringify } from "../../core/diff.js";
 import type { Urgency } from "../../core/model.js";
 import type { AccountRef, HintGroup, HintResult, IconPart, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
-import { GitHubApi, GitHubError, type GitHubResponse } from "./api.js";
+import { GitHubApi, GitHubError, githubBudgetKey, type GitHubResponse } from "./api.js";
 import { unavailableSnapshot, type FieldValue, type KindSnapshot } from "../../core/evidenceKinds.js";
 
 /** Issue evidence of a read that could not verify the issue; GitHub never has priority or due date. */
@@ -340,7 +340,7 @@ export class GitHubIssueSource implements SourceAdapter<IssueLocator> {
   }
   async resolveAccount(locator: IssueLocator): Promise<string | AccountRef> {
     const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-    return { ...identity, budgetKey: `${this.type}:${identity.account}` };
+    return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
   }
 
   status(items: ReadonlyMap<string, StatusItem>): SourceStatus | undefined {

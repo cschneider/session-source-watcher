@@ -312,3 +312,51 @@ export interface DaemonInfo {
   /** Effective settings after defaults (settings.json). */
   settings: Record<string, unknown>;
 }
+
+/** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name. */
+export const sourceRef = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
+
+/** One entry of `sources.list`: GitHub (built in) or an installed plugin. */
+export interface SourceView {
+  id: string;
+  kind: "builtin" | "plugin";
+  label: string;
+  /** Plugin version; null for the built-in GitHub source. */
+  version: string | null;
+  /** `running` or `disabled` for GitHub; the plugin process state for plugins. */
+  state: string;
+  enabled: boolean;
+  types: string[];
+  disabledReason?: string;
+  error?: string;
+  /** Command that signs in. */
+  signIn?: string;
+  /** Number of entries of `connections.list` for this source. */
+  connections: number;
+}
+
+/** One entry of `connections.list`: one source read with one account. */
+export interface ConnectionView {
+  /** `github:<host>/<login>` or `<plugin>:<account>`. */
+  id: string;
+  source: string;
+  label: string;
+  /** GitHub host; null for plugins. */
+  server: string | null;
+  account: string;
+  /** github-accounts.json scopes mapped to this account; empty for plugins. */
+  covers: string[];
+  types: string[];
+  /** `tokenPresent`: GitHub only, the cached local `gh auth token` check; absent when not checked. */
+  auth: { state: "ready" | "signin_required" | "denied" | "unknown" | "none"; message: string | null; lastOkAt: string | null; tokenPresent?: boolean };
+  /** GitHub: the last rate-limit snapshot. Plugins: calls used and reserved this hour against their budget keys. */
+  budget: { used: number; remaining: number | null; limit: number | null; resetAt: string | null } | null;
+  /**
+   * Collectors with a live watch by source type. `active`, `sleeping`, `idle`, `done` and `disabled`
+   * (source disabled) partition them; `blocked`, `degraded` and `overdue` count polled collectors
+   * with that condition.
+   */
+  counts: { byType: Record<string, { active: number; sleeping: number; idle: number; done: number; disabled: number; blocked: number; degraded: number; overdue: number }> };
+  /** Active, paused and suspended watches. */
+  watches: number;
+}

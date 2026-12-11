@@ -111,6 +111,14 @@ export function apiBaseFor(host: string, overrides: Record<string, string> = {})
   return host === "github.com" ? "https://api.github.com" : `https://${host}/api/v3`;
 }
 
+/**
+ * Budget key of a GitHub account. GitHub's rate limit applies per server and login across all
+ * resource types, so every GitHub source type shares this key for rate-limit backoff.
+ */
+export function githubBudgetKey(host: string, login: string): string {
+  return `github:${host.toLowerCase()}/${login}`;
+}
+
 export class GitHubApi {
   private readonly fetchImpl: typeof fetch;
   private readonly tokenFor: TokenProvider;
