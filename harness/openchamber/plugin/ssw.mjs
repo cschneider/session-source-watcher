@@ -11,6 +11,11 @@ var __export = (target, all) => {
 };
 
 // src/core/source.ts
+function qualifiedAccount(source, account, budgetKey) {
+  if (!budgetKey?.startsWith(`${source}:`)) return account;
+  const key = budgetKey.slice(source.length + 1);
+  return key !== account && key.endsWith(`/${account}`) ? key : account;
+}
 function safeIcon(parts) {
   if (!Array.isArray(parts)) return [];
   const safe = [];
@@ -280,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.26" : "dev";
+    RELEASE = true ? "0.6.27" : "dev";
   }
 });
 
@@ -20796,6 +20801,11 @@ var init_plugin = __esm({
         const after = new Map([...known].map(([key, item]) => [key, { projection: item.projection, summary: item.summary }]));
         const categoryOf = new Map([...known].map(([key, item]) => [key, String(item.summary["category"] ?? "")]));
         for (const [unit, outcome] of Object.entries(result.units)) {
+          if (!input.dueUnits.includes(unit)) continue;
+          if (outcome.outcome === "failed") {
+            units[unit] = { outcome: "failed", error: outcome.error.slice(0, 2e3) };
+            continue;
+          }
           if (!("items" in outcome)) {
             units[unit] = outcome;
             continue;
@@ -21462,7 +21472,7 @@ function parseDuration(text3) {
   const unit = { s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5 }[match[2]];
   return Number(match[1]) * unit;
 }
-var AGENT_QUOTA, AGENT_DEFAULT_EXPIRY_MS, AGENT_MAX_EXPIRY_MS, RESTORE_WINDOW_MS, REFRESH_INTERVAL_MS, UPDATE_FIELDS, MAX_UPDATE_URL_LENGTH, App;
+var AGENT_QUOTA, AGENT_DEFAULT_EXPIRY_MS, AGENT_MAX_EXPIRY_MS, RESTORE_WINDOW_MS, REFRESH_INTERVAL_MS, UPDATE_FIELDS, MAX_UPDATE_URL_LENGTH, ACCOUNT_MATCH, App;
 var init_app = __esm({
   "src/daemon/app.ts"() {
     "use strict";
@@ -21478,6 +21488,7 @@ var init_app = __esm({
     REFRESH_INTERVAL_MS = 1e4;
     UPDATE_FIELDS = { what: 80, detail: 160, quote: 240, actor: 80 };
     MAX_UPDATE_URL_LENGTH = 2e3;
+    ACCOUNT_MATCH = "(account = ? OR substr(budget_key, instr(budget_key, ':') + 1) = ?)";
     App = class {
       constructor(store, sources, clock, settings) {
         this.store = store;
@@ -22053,13 +22064,13 @@ var init_app = __esm({
       retryAuth(groupId, now) {
         if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
         const group = this.store.get(
-          `SELECT source_type, account FROM collection_groups WHERE id = ? AND state <> 'completed'
+          `SELECT source_type, account, budget_key FROM collection_groups WHERE id = ? AND state <> 'completed'
          AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`,
           groupId
         );
         const scheduled = group ? this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ?", now, groupId) : 0;
         if (scheduled && group) {
-          this.retryAccount(group.source_type, group.account);
+          this.retryAccount(group.source_type, group.account, group.budget_key);
           this.lastAuthRetry.set(groupId, now);
           this.store.run("UPDATE checkpoints SET next_due_at = ? WHERE group_id = ?", now, groupId);
         }
@@ -22299,15 +22310,17 @@ var init_app = __esm({
         this.store.tx(() => {
           this.store.run(
             `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = CASE WHEN health = 'blocked' THEN 'stale' ELSE health END
-         WHERE source_type IN (${marks}) AND account = ? AND state <> 'completed'`,
+         WHERE source_type IN (${marks}) AND ${ACCOUNT_MATCH} AND state <> 'completed'`,
             now,
             ...types,
+            account,
             account
           );
           this.store.run(
-            `UPDATE checkpoints SET next_due_at = ? WHERE group_id IN (SELECT id FROM collection_groups WHERE source_type IN (${marks}) AND account = ?)`,
+            `UPDATE checkpoints SET next_due_at = ? WHERE group_id IN (SELECT id FROM collection_groups WHERE source_type IN (${marks}) AND ${ACCOUNT_MATCH})`,
             now,
             ...types,
+            account,
             account
           );
         });
@@ -22359,7 +22372,7 @@ var init_app = __esm({
           icon = [];
         }
         const status = stored;
-        const signIn = this.accountGap(group.source_type, group.account);
+        const signIn = this.accountGap(group.source_type, group.account, group.budget_key);
         const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : void 0;
         let coverage = coverageText(checkpoints);
         if (disabled) coverage = `source disabled: ${disabled}`;
@@ -22787,7 +22800,7 @@ var init_collector = __esm({
           const directAuth = this.directAuthDeferrals.get(authKey);
           const authUntil = Math.max(directAuth?.credentialVersion === credentialVersion ? directAuth?.until ?? 0 : 0, watchAuthUntil);
           if (authUntil > now) {
-            const gap = this.app.accountGap(adapter.type, account);
+            const gap = this.app.accountGap(adapter.type, account, budgetKey);
             const message = gap ? `Source authentication is in backoff: ${gap.hint}` : "Source authentication is in backoff";
             return deferredEvidence(source, "auth", message, authUntil, now);
           }
@@ -22801,6 +22814,7 @@ var init_collector = __esm({
           const deadlineMs = readDeadlineMs(adapter);
           const read = this.readWithBudget(adapter, budgetKey, {
             key,
+            budgetKey,
             locator,
             account,
             now,
@@ -23049,6 +23063,7 @@ var init_collector = __esm({
         const deadlineMs = readDeadlineMs(adapter);
         const result = await this.readWithBudget(adapter, _Collector.budgetKey(group), {
           key: group.source_key,
+          budgetKey: _Collector.budgetKey(group),
           locator: json3(group.locator_json, {}),
           account: group.account,
           dueUnits,
@@ -23518,7 +23533,7 @@ var init_collector = __esm({
         if (readGroup.state !== "final-sweep") {
           if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
             this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
-            for (const subscription of matching) {
+            for (const subscription of subscriptions) {
               if (subscription.delivery !== "chat" || subscription.first_read_at !== null) continue;
               this.store.run(
                 `INSERT OR IGNORE INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, subscription_id)
@@ -23540,15 +23555,19 @@ var init_collector = __esm({
           this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
           return;
         }
-        for (const subscription of matching) {
+        for (const subscription of subscriptions) {
           if (subscription.delivery !== "chat") continue;
-          const changes = json3(subscription.changes_json, []);
-          const finished = !terminalEvent && this.store.get(
-            "SELECT 1 FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'",
+          const completes = matching.includes(subscription);
+          const marker = this.store.get(
+            "SELECT id FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'",
             current.id,
             `finished:${subscription.id}`
-          ) ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : void 0;
-          const event = terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
+          );
+          if (!completes && !marker) continue;
+          const changes = json3(subscription.changes_json, []);
+          const finished = (!terminalEvent || !completes) && marker ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : void 0;
+          if (marker && !completes) this.store.run("UPDATE observations SET kind = 'finished-on-add-reported' WHERE id = ?", marker.id);
+          const event = completes && terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
           if (event) {
             const { category: category2, summary: summary2 } = event;
             const policy = json3(subscription.policy_json, {});
@@ -23606,11 +23625,7 @@ var init_collector = __esm({
 
 // src/daemon/sources.ts
 function connectionKey(source, type, account, budgetKey) {
-  if (budgetKey && budgetKey !== `${type}:${account}` && budgetKey.startsWith(`${source}:`)) {
-    const key = budgetKey.slice(source.length + 1);
-    if (key !== account && key.endsWith(`/${account}`)) return key;
-  }
-  return account;
+  return budgetKey === `${type}:${account}` ? account : qualifiedAccount(source, account, budgetKey);
 }
 function deniedEverywhere(denied, polled) {
   return denied >= 2 && denied === polled;
@@ -23619,6 +23634,7 @@ var BUDGET_PROVIDER2, Sources;
 var init_sources2 = __esm({
   "src/daemon/sources.ts"() {
     "use strict";
+    init_source();
     init_install();
     BUDGET_PROVIDER2 = "budget-key";
     Sources = class {
@@ -23817,8 +23833,10 @@ var init_sources2 = __esm({
         for (const plugin of plugins) {
           for (const account of plugin.accounts) {
             const gap = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : void 0;
-            const matching = [...byId.values()].filter((entry) => entry.source === plugin.id && entry.account.toLowerCase() === account.account.toLowerCase());
-            const entries = matching.length ? matching : [connection(plugin, account.account, account.account)];
+            const name3 = account.account.toLowerCase();
+            const matching = [...byId.values()].filter((entry) => entry.source === plugin.id && (entry.id.slice(plugin.id.length + 1).toLowerCase() === name3 || entry.account.toLowerCase() === name3));
+            const plain = name3.includes("/") ? account.account.slice(account.account.lastIndexOf("/") + 1) : account.account;
+            const entries = matching.length ? matching : [connection(plugin, account.account, plain)];
             for (const entry of entries) {
               if (gap) entry.auth = { ...entry.auth, state: gap, message: account.message };
               else if (!reported.has(entry.id) && account.state === "ready") entry.auth = { ...entry.auth, state: "ready", message: account.message };
@@ -24655,7 +24673,7 @@ var init_hints = __esm({
           const now = this.clock.now();
           if ((this.nextAt.get(adapter.type) ?? 0) > now) continue;
           const rows = this.store.all(
-            `SELECT g.source_key, g.locator_json, g.account,
+            `SELECT g.source_key, g.locator_json, g.account, g.budget_key,
            (SELECT c.complete_through FROM checkpoints c WHERE c.group_id = g.id AND c.unit = 'state') AS read_at
          FROM collection_groups g
          WHERE g.source_type = ? AND g.state = 'active'
@@ -24670,6 +24688,7 @@ var init_hints = __esm({
             key: row.source_key,
             locator: JSON.parse(row.locator_json),
             account: row.account,
+            ...row.budget_key ? { budgetKey: row.budget_key } : {},
             lastReadAt: row.read_at ?? 0
           }));
           try {
@@ -25269,6 +25288,7 @@ var init_adapter = __esm({
     "use strict";
     init_evidenceKinds();
     init_jsonSchema();
+    init_source();
     init_connection();
     init_host();
     init_protocol();
@@ -25362,7 +25382,7 @@ var init_adapter = __esm({
         const capabilities = this.host.capabilities;
         if (this.host.disabled !== void 0 || !capabilities) return { due: [], nextAt: now + 6e4 };
         if (!capabilities.hints) return { due: [], nextAt: now + 36e5 };
-        const ready = groups.filter((group) => !this.accounts.get(this.plugin, group.account));
+        const ready = groups.filter((group) => !this.accounts.get(this.plugin, qualifiedAccount(this.plugin, group.account, group.budgetKey)));
         if (!ready.length) return { due: [], nextAt: now + 6e4 };
         const deadline = now + HINTS_MS;
         const reply = await this.call("hints", {
@@ -25409,7 +25429,8 @@ var init_adapter = __esm({
         return result;
       }
       async read(input) {
-        const gap = this.accounts.get(this.plugin, input.account);
+        const gapAccount = qualifiedAccount(this.plugin, input.account, input.budgetKey);
+        const gap = this.accounts.get(this.plugin, gapAccount);
         if (gap) {
           const what = gap.state === "denied" ? "access denied" : "sign-in required";
           return this.failed(input, { kind: "auth", message: `${what}: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required", 0);
@@ -25476,7 +25497,7 @@ var init_adapter = __esm({
         if (reply.rateLimit) result.rateLimit = reply.rateLimit;
         if (reply.error) {
           result.error = { kind: reply.error.kind, message: reply.error.message, ...reply.error.retryAfterS ? { retryAfterS: reply.error.retryAfterS } : {} };
-          if (reply.error.kind === "auth") this.accounts.set(this.plugin, input.account, "sign-in-required", reply.error.message);
+          if (reply.error.kind === "auth") this.accounts.set(this.plugin, gapAccount, "sign-in-required", reply.error.message);
         }
         if (reply.terminal !== void 0) {
           if (this.defaults.until.includes(reply.terminal)) result.terminal = reply.terminal;
@@ -25495,7 +25516,7 @@ var init_adapter = __esm({
         if (error40 instanceof RemoteError) {
           const message = error40.message.slice(0, 300);
           if (error40.code === PLUGIN_ERR.signIn) {
-            this.accounts.set(this.plugin, input.account, "sign-in-required", message);
+            this.accounts.set(this.plugin, qualifiedAccount(this.plugin, input.account, input.budgetKey), "sign-in-required", message);
             return this.failed(input, { kind: "auth", message: `sign-in required: ${this.signInHint()}` }, "sign-in-required");
           }
           if (error40.code === PLUGIN_ERR.notFound) return this.failed(input, { kind: "not-found", message }, "not-found");
@@ -25598,6 +25619,7 @@ var CAPABILITIES_KEY, DESCRIBE_MS, DESCRIBE_TTL_MS, AUTHORIZE_MS, builtInDisable
 var init_manager = __esm({
   "src/plugin/manager.ts"() {
     "use strict";
+    init_source();
     init_adapter();
     init_host();
     init_inProcess();
@@ -25757,10 +25779,10 @@ var init_manager = __esm({
         return holder?.builtIn ? `plugin:${name3}` : name3;
       }
       /** A user retries an account's reads: forget its sign-in gap once; a read hitting it again records it again. */
-      clearGap(type, account) {
+      clearGap(type, account, budgetKey) {
         for (const [id4, entry] of this.entries) {
           if (!entry.adapters.some((adapter) => adapter.type === type)) continue;
-          this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND account = ? AND state IN ('sign-in-required', 'denied')", id4, account);
+          this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND account = ? AND state IN ('sign-in-required', 'denied')", id4, qualifiedAccount(id4, account, budgetKey));
         }
       }
       /** Whether a source is a plugin built into the daemon. */
@@ -25893,12 +25915,13 @@ var init_manager = __esm({
        */
       applyDescribed(name3, accounts2) {
         for (const account of accounts2) {
-          const gap = this.get(name3, account.account);
+          const key = qualifiedAccount(name3, account.account, account.budgetKey);
+          const gap = this.get(name3, key);
           if (account.state === "signin_required" || account.state === "denied") {
             const state = account.state === "denied" ? "denied" : "sign-in-required";
-            if (gap?.state !== state) this.set(name3, account.account, state, account.message);
+            if (gap?.state !== state) this.set(name3, key, state, account.message);
           } else if (account.state === "ready" && gap) {
-            this.set(name3, account.account, "ready");
+            this.set(name3, key, "ready");
           }
         }
       }
@@ -25935,6 +25958,9 @@ var init_manager = __esm({
           if (result.state === "ready") {
             this.described.delete(name3);
             this.set(name3, result.account, "ready");
+            for (const row of this.store.all("SELECT account FROM plugin_accounts WHERE plugin = ? AND account LIKE ?", name3, `%/${result.account}`)) {
+              if (row.account.endsWith(`/${result.account}`)) this.set(name3, row.account, "ready");
+            }
           }
           return result;
         } finally {
@@ -25972,11 +25998,11 @@ var init_manager = __esm({
         return void 0;
       }
       /** The sign-in gap of an account read by a plugin source type. */
-      accountGap(type, account) {
+      accountGap(type, account, budgetKey) {
         for (const [name3, entry] of this.entries) {
           const adapter = entry.adapters.find((candidate) => candidate.type === type);
           if (!adapter) continue;
-          const gap = this.get(name3, account);
+          const gap = this.get(name3, qualifiedAccount(name3, account, budgetKey));
           return gap ? { plugin: name3, hint: adapter.signInHint(), ...gap.message ? { message: gap.message } : {} } : void 0;
         }
         return void 0;
@@ -26066,9 +26092,9 @@ var init_daemon = __esm({
           options.plugins ? options.plugins.timings : void 0,
           () => this.clock.now()
         );
-        this.app.accountGap = (type, account) => this.plugins.accountGap(type, account);
+        this.app.accountGap = (type, account, budgetKey) => this.plugins.accountGap(type, account, budgetKey);
         for (const builtIn of options.builtIns ?? []) this.plugins.addBuiltIn(builtIn);
-        this.app.retryAccount = (type, account) => this.plugins.clearGap(type, account);
+        this.app.retryAccount = (type, account, budgetKey) => this.plugins.clearGap(type, account, budgetKey);
         this.pluginsReady = options.plugins === false ? Promise.resolve() : this.plugins.reload();
         for (const adapter of options.sources.all()) {
           for (const group of this.store.all("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
