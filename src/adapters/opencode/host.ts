@@ -4,6 +4,8 @@
 export interface OpenCodeHost {
   session: {
     hook(name: "context", callback: (event: { system: { type: "text"; text: string }[] }) => void): Promise<unknown>;
+    /** Runs once when a user prompt is admitted; synthetic messages do not run it. */
+    hook(name: "prompt", callback: (event: { readonly sessionID: string }) => void): Promise<unknown>;
     get(input: { sessionID: string }, options?: { signal: AbortSignal }): Promise<{
       id: string;
       time: { archived?: number };

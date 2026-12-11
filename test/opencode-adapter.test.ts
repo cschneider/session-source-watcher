@@ -145,3 +145,64 @@ test("separate plugin module instances share one connection per session; archive
   // A watch tool call in the archived session still works.
   assert.equal((await run("watch_list", {}, "ses_old")).watches.length, 1);
 });
+
+test("a user prompt continues a done session, and a finished turn reports idle", async (t) => {
+  const { paths, daemon, cleanup } = await startHarness();
+  t.after(cleanup);
+  const oldState = process.env.SSW_STATE_DIR;
+  process.env.SSW_STATE_DIR = paths.stateDir;
+  t.after(() => {
+    if (oldState === undefined) delete process.env.SSW_STATE_DIR;
+    else process.env.SSW_STATE_DIR = oldState;
+  });
+  const sessionID = "ses_turn";
+  const storage = new Map<string, unknown>([["hostId", "4b1e3c1a-0f0e-4d55-9a47-3f0c1f6f2d11"]]);
+  const tools = new Map<string, (input: unknown, context: { sessionID: string }) => Promise<{ content: string }>>();
+  const hooks = new Map<string, (event: { sessionID: string }) => void>();
+  const events: Array<{ type: string; data: { sessionID?: string } }> = [];
+  let push: () => void = () => {};
+  const host: OpenCodeHost = {
+    session: {
+      async hook(name: string, callback: (event: { sessionID: string }) => void) { hooks.set(name, callback); },
+      async get() { return { id: sessionID, time: {} }; },
+      async context() { return []; },
+      async synthetic(input: { id: string }) { return { id: input.id, sessionID, type: "synthetic" }; },
+    } as unknown as OpenCodeHost["session"],
+    storage: {
+      async get(key) { return storage.get(key); },
+      async set(key, value) { storage.set(key, value); },
+      async remove(key) { storage.delete(key); },
+      async scan() { return { entries: [] }; },
+    },
+    event: {
+      async *subscribe({ signal }) {
+        while (!signal.aborted) {
+          const event = events.shift();
+          if (event) yield event;
+          else await new Promise<void>((resolve) => { push = resolve; signal.addEventListener("abort", () => resolve(), { once: true }); });
+        }
+      },
+    },
+    tool: { async transform(register) { register({ add(tool) { tools.set(tool.name, tool.execute); } }); } },
+  };
+  t.after(await plugin.setup(host));
+  await tools.get("watch_add")!({ source: "test://turn" }, { sessionID });
+  const binding = () => daemon.store.get<{ id: string; status: string; busy: number }>(
+    "SELECT id, status, busy FROM bindings WHERE native_session_id = ? AND status <> 'ended'", sessionID)!;
+  const settle = async (check: () => boolean) => {
+    for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  daemon.app.lifecycle(binding().id, "done", "completion");
+  assert.equal(binding().status, "done");
+
+  hooks.get("prompt")!({ sessionID: "ses_other" });
+  hooks.get("prompt")!({ sessionID });
+  await settle(() => binding().status !== "done");
+  assert.equal(binding().status, "connected");
+  assert.equal(binding().busy, 1);
+
+  events.push({ type: "session.execution.succeeded", data: { sessionID } });
+  push();
+  await settle(() => binding().busy === 0);
+  assert.equal(binding().busy, 0);
+});

@@ -26,6 +26,8 @@ const addInput = watchAddParams.pick({ source: true, reason: true, changes: true
 const updateInput = watchUpdateParams.pick({ watch: true, expectedRevision: true, reason: true, changes: true, policy: true })
   .required({ expectedRevision: true });
 const refInput = watchRef.pick({ watch: true, expectedRevision: true }).required();
+/** A session's turn finished without error. */
+const SUCCEEDED = "session.execution.succeeded";
 type Binding = { connection: Connection; epoch: number; archived: boolean };
 
 function properties(required: string[], fields: Record<string, unknown> = {}) {
@@ -247,6 +249,15 @@ class Adapter {
     }
   }
 
+  /** Reports a turn: a user prompt starts one, so a session marked done continues. */
+  turn(id: string, state: "busy" | "idle"): void {
+    if (!this.enrolled.has(id)) return;
+    void this.serial(id, async () => {
+      const binding = this.bindings.get(id);
+      if (binding && !binding.connection.isClosed) await binding.connection.request("session.lifecycle", { state });
+    }).catch(() => { /* A missed turn only delays continuing a done session. */ });
+  }
+
   async run(id: string, tool: typeof tools[number], input: unknown): Promise<unknown> {
     await this.ready;
     sessionId.parse(id);
@@ -267,7 +278,7 @@ class Adapter {
   async events(host: OpenCodeHost, signal: AbortSignal) {
     try {
       await this.ready;
-      const types = ["session.inbox.delivered", "session.inbox.cancelled", "session.archived", "session.unarchived", "session.deleted"];
+      const types = ["session.inbox.delivered", "session.inbox.cancelled", "session.archived", "session.unarchived", "session.deleted", SUCCEEDED];
       if (signal.aborted) return;
       for await (const event of host.event.subscribe({ types, signal })) {
         const id = event.data.sessionID;
@@ -282,6 +293,10 @@ class Adapter {
             this.enrolled.delete(id);
             await this.host.storage.remove(`${prefix}${id}`);
             await this.host.storage.remove(`receipt/${id}`);
+            return;
+          }
+          if (event.type === SUCCEEDED) {
+            if (binding && !binding.connection.isClosed) await binding.connection.request("session.lifecycle", { state: "idle" });
             return;
           }
           if (event.data.inboxID) {
@@ -332,6 +347,7 @@ export default {
       await host.session.hook("context", (event) => {
         if (current.enabled) event.system.push({ type: "text", text: guide });
       });
+      await host.session.hook("prompt", (event) => current.turn(event.sessionID, "busy"));
       await host.tool.transform((editor) => {
         for (const tool of tools) {
           const { name, description, input } = tool;

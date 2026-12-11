@@ -255,7 +255,7 @@ records are deleted:
   installed, the daemon reads its store (`completion.sqlite` in `COMPLETION_STATE_DIR` or the
   platform default) every few seconds. A bound session whose completion record gets an outcome
   (`completed`, `abandoned` or `not-ours`) is marked done; reopening the record (the outcome is
-  cleared) resumes it, as does a new user turn. An outcome the record already had when the watcher
+  cleared) resumes it, as does a new user prompt (watcher updates and other synthetic messages do not count). An outcome the record already had when the watcher
   first read it changes nothing. Without the store, or with `false`, sessions are marked done only
   by their harness.
 - `disconnectedWatchExpiryDays` (1–365, default 14): watches of a session that has
