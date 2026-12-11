@@ -149,6 +149,7 @@ write returns the current state instead of overwriting a concurrent change.
 | `watch_update` | Change categories, cadence, urgency or expiry |
 | `watch_pause` / `watch_resume` | Stop or restart collection and delivery without losing the watch |
 | `watch_remove` | Remove a watch; leaves a tombstone so it is not silently re-added |
+| `watch_prune` | List (default) or remove this session's agent-added watches that are finished or whose session is archived, done or gone; undoable for a minute |
 | `watch_pending` | Inspect changes awaiting delivery and delivery gaps |
 
 The owner of every call is derived from the authenticated session binding,

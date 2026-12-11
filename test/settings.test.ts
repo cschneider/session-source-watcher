@@ -16,6 +16,7 @@ it("loads defaults and validates per-user settings", () => {
     assert.deepEqual(readSettings(dir), {
       batchSeconds: 30, githubIssuePollSeconds: 300, githubPullRequestPollSeconds: 300, githubWorkflowRunPollSeconds: 60,
       activePollSeconds: 30, activeWindowSeconds: 600, pluginSyncHours: 6,
+      archivedWatchExpiryDays: 7, disconnectedWatchExpiryDays: 14, finishedWatchRetentionDays: 30,
     });
     writeFileSync(path, JSON.stringify({ batchSeconds: 10, githubIssuePollSeconds: 300 }));
     assert.equal(readSettings(dir).batchSeconds, 10);

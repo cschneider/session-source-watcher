@@ -38,7 +38,7 @@ export interface StructuredSupport {
 }
 
 export const lifecycleParams = z.object({
-  state: z.enum(["connected", "busy", "idle", "disconnected", "archived", "resumed"]),
+  state: z.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"]),
 });
 
 export const sessionScope = z.object({
@@ -76,6 +76,32 @@ export const watchAddParams = sessionScope.extend({
   baseline: z.enum(["current", "assess"]).optional(),
   delivery: z.enum(["chat", "structured"]).optional(),
 });
+
+export const pruneParams = sessionScope.extend({
+  /** Only list candidates (default); `false` removes them. Agents act on their own agent-added watches only. */
+  dryRun: z.boolean().optional(),
+  /** Source key or URL, or watch ID. */
+  source: z.string().min(1).max(2000).optional(),
+  /** Minimum age such as 7d or 12h, measured from the session's archive or disconnect, or the watch's end. */
+  olderThan: z.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional(),
+});
+export type PruneParams = z.infer<typeof pruneParams>;
+
+export interface PruneCandidate {
+  watch: string;
+  session: string;
+  source: string;
+  state: string;
+  endReason?: string;
+  since: string;
+}
+
+/** Result of `watch.prune`: candidates by reason (`session-archived`, `session-gone`, `finished`). */
+export interface PruneResult {
+  dryRun: boolean;
+  candidates: Record<string, PruneCandidate[]>;
+  removed: number;
+}
 
 export const watchRef = sessionScope.extend({
   watch: id,
@@ -219,6 +245,8 @@ export interface WatchView {
   structuredBaseline?: "unverified" | "verified";
   origin: "user" | "agent";
   reason: string | null;
+  /** Why the watch stopped: session-archived, session-gone, expires-at, source-finished, removed, pruned:<reason>, replaced. */
+  endReason?: string;
   state: string;
   health: string;
   revision: number;

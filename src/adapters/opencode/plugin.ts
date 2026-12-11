@@ -7,7 +7,7 @@ import { connectDaemon, stopOlderDaemon } from "../../protocol/client.js";
 import { RELEASE } from "../../core/version.js";
 import { ERR, RemoteError, type Connection } from "../../protocol/connection.js";
 import { resolvePaths } from "../../protocol/paths.js";
-import { watchAddParams, watchRef, watchUpdateParams } from "../../protocol/methods.js";
+import { pruneParams, watchAddParams, watchRef, watchUpdateParams } from "../../protocol/methods.js";
 import { ENROLLMENT, WATCH_SCOPE } from "../watch-guide.js";
 import { deliveryPacket, reconciliationPacket, SessionDelivery } from "./delivery.js";
 import type { OpenCodeHost } from "./host.js";
@@ -55,6 +55,10 @@ const tools = [
   { name: "watch_pause", method: "watch.pause", description: "Pause a watch in this session.", input: ref, schema: refInput },
   { name: "watch_resume", method: "watch.resume", description: "Resume a paused watch in this session.", input: ref, schema: refInput },
   { name: "watch_remove", method: "watch.remove", description: "Remove a watch from this session.", input: ref, schema: refInput },
+  { name: "watch_prune", method: "watch.prune",
+    description: "List watches this session added that are no longer needed; pass dryRun false to remove them (undoable for a minute). User-added watches are never pruned.",
+    input: properties([], { dryRun: { type: "boolean" }, olderThan: { type: "string", pattern: "^\\s*\\d+\\s*[smhdw]\\s*$" } }),
+    schema: pruneParams.pick({ dryRun: true, olderThan: true }).strict() },
 ] as const;
 
 class Adapter {

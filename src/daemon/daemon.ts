@@ -159,18 +159,18 @@ export class Daemon {
          )`,
     );
     this.store.run("UPDATE collection_groups SET lease_owner = NULL, lease_until = NULL");
-    this.store.run("UPDATE bindings SET status = 'disconnected', busy = 0 WHERE status = 'connected'");
+    this.store.run("UPDATE bindings SET status = 'disconnected', status_since = ?, busy = 0 WHERE status = 'connected'", this.clock.now());
     this.log.info(`daemon started pid ${process.pid}`);
     if (this.options.manual) return;
     this.every(1000, () => this.collect());
     this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
-    this.every(3_600_000, () => runRetention(this.store, this.clock.now()));
+    this.every(3_600_000, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));
     this.every(60_000, () => this.checkIdle());
     if (this.settings.pluginList && this.options.plugins !== false) {
       setImmediate(() => void this.syncPlugins());
       this.every(this.settings.pluginSyncHours * 3_600_000, () => this.syncPlugins());
     }
-    runRetention(this.store, this.clock.now());
+    runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays);
   }
 
   /** Install or upgrade the plugins in the configured list; failures are logged, never fatal. */
