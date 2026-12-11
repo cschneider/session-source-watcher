@@ -67,6 +67,8 @@ class Adapter {
   private readonly bindings = new Map<string, Binding>();
   private replacedDaemon = false;
   private readonly enrolled = new Set<string>();
+  /** Archived sessions whose archive the daemon has recorded; they hold no connection. */
+  private readonly archived = new Set<string>();
   private readonly work = new Map<string, Promise<unknown>>();
   private readonly controller = new AbortController();
   private readonly identity: Promise<string>;
@@ -144,7 +146,12 @@ class Adapter {
     }
   }
 
-  private async sync(id: string): Promise<Binding> {
+  /**
+   * Bind a session, or keep its binding current. An archived session holds no connection: the
+   * daemon keeps its archived state while it is disconnected, deliveries to it are not admitted
+   * anyway, and unarchiving (or a watch tool call, `keep`) binds it again.
+   */
+  private async sync(id: string, keep = false): Promise<Binding | undefined> {
     if (this.controller.signal.aborted || !activation(this.paths).active) throw new Error("The watcher is disabled or unloaded");
     const session = await this.host.session.get({ sessionID: id }, { signal: AbortSignal.timeout(5000) });
     if (session.id !== id) throw new Error("OpenCode returned a different session");
@@ -155,8 +162,17 @@ class Adapter {
         await existing.connection.request("session.lifecycle", { state: archived ? "archived" : "resumed" });
         existing.archived = archived;
       }
+      if (archived && !keep) {
+        existing.connection.close();
+        this.bindings.delete(id);
+        this.archived.add(id);
+        return undefined;
+      }
       return existing;
     }
+    // Bind an archived session once per load, to record the archive, then let it go.
+    if (archived && !keep && this.archived.has(id)) return undefined;
+    if (!archived) this.archived.delete(id);
     const hostId = await this.identity;
     const envCommand = process.env.SSW_DAEMON_COMMAND;
     const daemonCommand = envCommand ? z.array(z.string()).nonempty().parse(JSON.parse(envCommand)) :
@@ -192,6 +208,11 @@ class Adapter {
       binding = { connection, epoch: result.epoch, archived };
       await connection.request("session.lifecycle", { state: archived ? "archived" : "resumed" });
       if (this.controller.signal.aborted) throw new Error("OpenCode watcher plugin has unloaded");
+      if (archived && !keep) {
+        connection.close();
+        this.archived.add(id);
+        return undefined;
+      }
       this.bindings.set(id, binding);
       return binding;
     } catch (error) {
@@ -200,8 +221,14 @@ class Adapter {
     }
   }
 
+  private async bound(id: string): Promise<Binding> {
+    const binding = await this.sync(id, true);
+    if (!binding) throw new Error("The session could not be bound");
+    return binding;
+  }
+
   private async request(id: string, method: string, params: unknown) {
-    const { connection } = await this.sync(id);
+    const { connection } = await this.bound(id);
     if (!this.enrolled.has(id)) {
       await this.host.storage.set(`${prefix}${id}`, id);
       this.enrolled.add(id);
@@ -215,7 +242,7 @@ class Adapter {
       // The daemon rejected this call before running it. Discard the fenced
       // socket and retry once on a fresh binding to the same native session.
       connection.close();
-      const current = await this.sync(id);
+      const current = await this.bound(id);
       return current.connection.request(method, params);
     }
   }
@@ -280,14 +307,17 @@ class Adapter {
   }
 }
 
-// OpenCode loads the plugin in each location. A shared module instance owns
-// the socket for a session, independent of how many locations are loaded.
-let adapter: Adapter | undefined;
+// OpenCode loads the plugin in each location, each time as a separate module
+// instance. One adapter per process owns the socket for a session, however
+// many locations are loaded: separate adapters would each bind every enrolled
+// session, fence each other's bindings and leave the fenced sockets open.
+const shared = Symbol.for(`session-source-watcher.opencode.adapter@${RELEASE}`);
+const registry = globalThis as { [shared]?: Adapter };
 
 export default {
   id: "session-source-watcher",
   async setup(host: OpenCodeHost) {
-    const current = adapter ??= new Adapter(host);
+    const current = registry[shared] ??= new Adapter(host);
     current.hosts.add(host);
     const events = new AbortController();
     const dispose = () => {
@@ -295,7 +325,7 @@ export default {
       current.hosts.delete(host);
       if (!current.hosts.size) {
         current.close();
-        if (adapter === current) adapter = undefined;
+        if (registry[shared] === current) delete registry[shared];
       }
     };
     try {
