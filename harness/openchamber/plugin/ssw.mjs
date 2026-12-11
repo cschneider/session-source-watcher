@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.33" : "dev";
+    RELEASE = true ? "0.6.34" : "dev";
   }
 });
 
@@ -12561,7 +12561,7 @@ function check2(schema, value, label) {
   const path = issue2?.path.length ? `.${issue2.path.join(".")}` : "";
   return { ok: false, error: `${label}${path}: ${issue2?.message ?? "invalid"}` };
 }
-var PLUGIN_PROTOCOL, SUPPORTED_PLUGIN_PROTOCOLS, PLUGIN_ERR, text, id, epochMs2, name2, sourceType, category, unitName, urgency, semver, host, relativePath, registry2, readUnit, manifestSource, manifest, json2, summary, observedItem, items, cursor, unitResult, iconPart, sourceStatus, evidenceSchemas, evidence, checkpoint, knownItem, ITEM_CONTEXT_LIMITS, itemContext, readResult, runtimeReadResult, pluginCapabilities, daemonCapabilities, accountState, signInDescriptor, describedAccount, authorizeStep, hintGroup, empty, METHODS;
+var PLUGIN_PROTOCOL, SUPPORTED_PLUGIN_PROTOCOLS, PLUGIN_ERR, text, id, epochMs2, name2, sourceType, category, unitName, urgency, semver, host, relativePath, registry2, readUnit, manifestSource, manifest, json2, summary, observedItem, items, cursor, unitResult, iconPart, sourceStatus, evidenceSchemas, evidence, checkpoint, knownItem, ITEM_CONTEXT_LIMITS, itemContext, readResult, runtimeReadResult, LOCAL_METHODS, pluginCapabilities, daemonCapabilities, accountState, signInDescriptor, describedAccount, authorizeStep, hintGroup, empty, METHODS;
 var init_protocol = __esm({
   "src/plugin/protocol.ts"() {
     "use strict";
@@ -12730,13 +12730,15 @@ var init_protocol = __esm({
       }).strict().optional()
     }).strict(), "The result of a read");
     runtimeReadResult = readResult.extend({ evidence: external_exports.unknown().optional() });
+    LOCAL_METHODS = ["recognize", "canonicalize", "resolveAccount", "accounts.describe"];
     pluginCapabilities = def("PluginCapabilities", external_exports.object({
       accountsDescribe: external_exports.boolean().optional().describe("Answers accounts.describe"),
       authorize: external_exports.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
       hints: external_exports.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
       changeNotifications: external_exports.boolean().optional().describe("Sends sources.changed notifications"),
       itemContext: external_exports.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item"),
-      recognize: external_exports.boolean().optional().describe("Answers recognize: which of its types a URL its patterns match belongs to")
+      recognize: external_exports.boolean().optional().describe("Answers recognize: which of its types a URL its patterns match belongs to"),
+      localMethods: external_exports.array(external_exports.enum(LOCAL_METHODS)).max(LOCAL_METHODS.length).optional().describe("Methods the plugin answers from the request and local state, without provider calls; the daemon sends them outside the concurrency slots and the plugin does not count them against its concurrency")
     }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
     daemonCapabilities = def("DaemonCapabilities", external_exports.object({
       accountsDescribe: external_exports.boolean().optional(),
@@ -12747,7 +12749,8 @@ var init_protocol = __esm({
       itemUrgency: external_exports.boolean().optional().describe("Honors ObservedItem.urgency"),
       itemContext: external_exports.boolean().optional().describe("Sends read.params.itemContext to plugins that declare the capability"),
       removedUrgency: external_exports.boolean().optional().describe("Honors the manifest's removedUrgency"),
-      recognize: external_exports.boolean().optional().describe("Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host")
+      recognize: external_exports.boolean().optional().describe("Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host"),
+      localMethods: external_exports.boolean().optional().describe("Sends a plugin's declared localMethods outside its concurrency slots")
     }).strict(), "Optional protocol features the daemon supports");
     accountState = external_exports.enum(["ready", "signin_required", "denied", "unknown"]);
     signInDescriptor = def("SignInDescriptor", external_exports.object({
@@ -13208,7 +13211,7 @@ function resolveCommand(dir, command) {
   if (!path) throw new HostError("protocol", `Command ${program ?? ""} is outside the plugin directory`);
   return { program: path, args };
 }
-var MAX_LINE_BYTES, LIMITS, DAEMON_CAPABILITIES, WITH_REQUEST_ID, DEFAULT_TIMINGS, HostError, PluginHost;
+var MAX_LINE_BYTES, LIMITS, DAEMON_CAPABILITIES, WITH_REQUEST_ID, BACKGROUND, DEFAULT_TIMINGS, HostError, PluginHost;
 var init_host = __esm({
   "src/plugin/host.ts"() {
     "use strict";
@@ -13218,8 +13221,9 @@ var init_host = __esm({
     init_protocol();
     MAX_LINE_BYTES = 1024 * 1024;
     LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5e3, maxProjectionBytes: 64 * 1024 };
-    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true, recognize: true };
+    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true, recognize: true, localMethods: true };
     WITH_REQUEST_ID = /* @__PURE__ */ new Set(["read", "authorize"]);
+    BACKGROUND = /* @__PURE__ */ new Set(["read"]);
     DEFAULT_TIMINGS = {
       initializeMs: 1e4,
       cancelGraceMs: 5e3,
@@ -13408,7 +13412,7 @@ var init_host = __esm({
           if (!request2.fenced) request2.reject(failure);
         }
         running.outstanding.clear();
-        for (const wake of this.waiting.splice(0)) wake();
+        for (const entry of this.waiting.splice(0)) entry.wake();
         this.writeLog("info", `generation ${running.generation} exited (${signal ?? `code ${code}`})`);
         if (running.expectedExit || this.stopped) return;
         this.recordCrash(`exit ${signal ?? `code ${code}`}`);
@@ -13543,12 +13547,34 @@ var init_host = __esm({
         }, this.timings.cancelGraceMs);
         request2.timer.unref?.();
       }
+      /** Requests holding a concurrency slot: every outstanding request except declared local ones. */
       inFlight(running) {
-        return running.outstanding.size;
+        let count2 = 0;
+        for (const request2 of running.outstanding.values()) if (!this.isLocal(request2.method)) count2++;
+        return count2;
       }
+      /** A method the plugin declared it answers without provider calls; it needs no slot. */
+      isLocal(name3) {
+        return this.capabilitiesSeen?.localMethods?.includes(name3) ?? false;
+      }
+      /**
+       * Whether a request may take a slot now. Reads are background work: they leave one slot free for
+       * canonicalize, recognize and account requests when the plugin has more than one, and queue
+       * behind every waiting request. Other requests queue only behind each other.
+       */
+      mayStart(running, background) {
+        if (this.inFlight(running) >= running.concurrency) return false;
+        if (!background) return !this.waiting.some((entry) => !entry.background);
+        if (this.waiting.length) return false;
+        let reads = 0;
+        for (const request2 of running.outstanding.values()) if (BACKGROUND.has(request2.method)) reads++;
+        return reads < Math.max(1, running.concurrency - 1);
+      }
+      /** Wake the next waiter, foreground requests first. */
       release() {
-        const next = this.waiting.shift();
-        next?.();
+        const index = this.waiting.findIndex((entry) => !entry.background);
+        const [next] = this.waiting.splice(index < 0 ? 0 : index, 1);
+        next?.wake();
       }
       touch() {
         clearTimeout(this.idleTimer);
@@ -13567,9 +13593,10 @@ var init_host = __esm({
        * process ends, even after its deadline.
        */
       async request(name3, params, deadline, onId) {
+        const background = BACKGROUND.has(name3);
         for (; ; ) {
           const running = await this.ensure();
-          if (this.inFlight(running) < running.concurrency) {
+          if (this.isLocal(name3) || this.mayStart(running, background)) {
             const id4 = `${running.generation}-${this.nextId++}`;
             const body2 = WITH_REQUEST_ID.has(name3) ? { ...params, requestId: id4 } : params;
             onId?.(id4);
@@ -13578,15 +13605,18 @@ var init_host = __esm({
           if (deadline <= this.now()) throw new HostError("timeout", `${name3} timed out waiting for a free plugin slot`);
           await new Promise((resolve2) => {
             const timer = setTimeout(() => {
-              this.waiting = this.waiting.filter((entry) => entry !== wake);
+              this.waiting = this.waiting.filter((other) => other !== entry);
               resolve2();
             }, Math.max(0, deadline - this.now()));
             timer.unref?.();
-            const wake = () => {
-              clearTimeout(timer);
-              resolve2();
+            const entry = {
+              background,
+              wake: () => {
+                clearTimeout(timer);
+                resolve2();
+              }
             };
-            this.waiting.push(wake);
+            this.waiting.push(entry);
           });
         }
       }
@@ -13634,7 +13664,7 @@ var init_host = __esm({
       async stop() {
         const running = this.running;
         if (running) await this.terminate(running);
-        for (const wake of this.waiting.splice(0)) wake();
+        for (const entry of this.waiting.splice(0)) entry.wake();
       }
       /** Stop for good, as on daemon exit. */
       async close() {
