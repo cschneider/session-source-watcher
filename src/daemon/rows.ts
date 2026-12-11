@@ -14,6 +14,7 @@ export interface BindingRow {
   last_seen_at: number;
   status_since: number | null;
   revision: number;
+  completion_outcome?: string | null;
 }
 
 export interface GroupRow {

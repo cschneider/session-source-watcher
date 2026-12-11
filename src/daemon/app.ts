@@ -193,8 +193,19 @@ export class App {
     });
   }
 
-  lifecycle(bindingId: string, state: "connected" | "busy" | "idle" | "disconnected" | "archived" | "done" | "resumed"): void {
+  /**
+   * Applies a session state. A done session continues on a new turn (`busy`) or when the completion
+   * record reopens (`resumed` from the completion signal); an adapter's `resumed` only reconciles
+   * archiving and leaves a done session done, so reconnects and reopened windows keep it done.
+   */
+  lifecycle(bindingId: string, state: "connected" | "busy" | "idle" | "disconnected" | "archived" | "done" | "resumed", origin: "adapter" | "completion" = "adapter"): void {
     const now = this.clock.now();
+    if (state === "resumed" && origin === "adapter" &&
+      this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done") {
+      this.store.run("UPDATE bindings SET last_seen_at = ? WHERE id = ?", now, bindingId);
+      this.emit("binding", bindingId);
+      return;
+    }
     // Archived and done sessions keep their watches suspended; both share the archived expiry clock.
     const resume = () => {
       this.store.run("UPDATE bindings SET status = 'connected', status_since = CASE WHEN status = 'connected' THEN status_since ELSE ? END, last_seen_at = ? WHERE id = ?", now, now, bindingId);

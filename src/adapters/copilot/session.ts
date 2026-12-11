@@ -350,6 +350,8 @@ session = await joinSession({
 session.on((event) => {
   tracker.observe(event as never);
   if (event.type === "session.idle") void agent?.request("session.lifecycle", { state: "idle" }).catch(() => {});
+  // A user message starts a new turn, which continues a session that was done.
+  if (event.type === "user.message") void agent?.request("session.lifecycle", { state: "busy" }).catch(() => {});
   const traced = event as { type: string; agentId?: string; data?: Record<string, unknown> };
   if (/^(session\.idle|assistant\.idle|user\.message|abort|session\.mode_changed|session\.resume)$/.test(traced.type)) {
     debug("event", { type: traced.type, agentId: traced.agentId, source: traced.data?.["source"], clientTurnId: traced.data?.["clientTurnId"] });
