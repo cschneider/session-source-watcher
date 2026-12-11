@@ -12,15 +12,18 @@ const RESOLVE_MS = 25_000;
 /** How long a `hints` request may take; the daemon's hint loop aborts after 15 seconds. */
 const HINTS_MS = 14_000;
 
+/** `denied`: signed in, but the provider refuses access; reads wait like for a missing sign-in. */
+export type AccountGapState = "sign-in-required" | "denied";
+
 export interface AccountGap {
-  state: "sign-in-required";
+  state: AccountGapState;
   message?: string;
 }
 
 /** Account states reported by plugins, shared by their sources. */
 export interface AccountStates {
   get(plugin: string, account: string): AccountGap | undefined;
-  set(plugin: string, account: string, state: "ready" | "sign-in-required", message?: string): void;
+  set(plugin: string, account: string, state: "ready" | AccountGapState, message?: string): void;
 }
 
 interface Scan {
@@ -159,7 +162,8 @@ export class PluginSource implements SourceAdapter<unknown> {
     const gap = this.accounts.get(this.plugin, input.account);
     if (gap) {
       // Watches of an account that needs sign-in show the gap and record no observations.
-      return this.failed(input, { kind: "auth", message: `sign-in required: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required", 0);
+      const what = gap.state === "denied" ? "access denied" : "sign-in required";
+      return this.failed(input, { kind: "auth", message: `${what}: ${this.signInHint()}${gap.message ? ` (${gap.message})` : ""}` }, "sign-in-required", 0);
     }
     if (this.host.disabled !== undefined) {
       return this.failed(input, { kind: "server", message: `plugin ${this.plugin} is disabled: ${this.host.disabled}` }, "plugin-disabled", 0);

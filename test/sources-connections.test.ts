@@ -12,7 +12,8 @@ import { githubBudgetKey } from "../src/sources/github/api.js";
 import { installPlugin, pluginStateDir } from "../src/plugin/install.js";
 import { RemoteError } from "../src/protocol/connection.js";
 import type { ConnectionView, SourceView, WatchView } from "../src/protocol/methods.js";
-import { FakeAdapter, FakeSource, startHarness, user, type Harness } from "./helpers.js";
+import type { ConnectionChange } from "../src/protocol/methods.js";
+import { FakeAdapter, FakeSource, flush, startHarness, user, type Harness } from "./helpers.js";
 
 /** A built-in source shaped like GitHub's: the locator names a host, the owner selects the account. */
 class FakeGitHub extends FakeSource {
@@ -128,6 +129,106 @@ describe("sources and connections", () => {
       assert.ok(sources[0]!.types.includes("github.issue"));
     } finally {
       chat.close();
+      cli.close();
+    }
+  });
+
+  it("signals a sign-in problem once per transition to affected sessions and observers", async () => {
+    const one = await FakeAdapter.connect(h.paths, "one");
+    const two = await FakeAdapter.connect(h.paths, "two");
+    const other = await FakeAdapter.connect(h.paths, "other");
+    const cli = await user(h.paths);
+    const changes: ConnectionChange[] = [];
+    cli.onNotification = (method, params) => {
+      if (method === "connection.changed") changes.push(params as ConnectionChange);
+    };
+    const messages = (bindingId: string) => h.daemon.store.all<{ urgency: string; summary_json: string }>(
+      `SELECT e.urgency, o.summary_json FROM events e JOIN observations o ON o.id = e.observation_id JOIN subscriptions s ON s.id = e.subscription_id
+       WHERE o.category = 'connection' AND s.binding_id = ? ORDER BY e.created_at, o.revision`, bindingId)
+      .map((row): Record<string, string> => ({ urgency: row.urgency, ...JSON.parse(row.summary_json) as Record<string, string> }));
+    try {
+      await cli.request("connections.observe");
+      await one.request("watch.add", { source: "gh://github.com/oss/a" });
+      await one.request("watch.add", { source: "gh://github.com/oss/b" });
+      await two.request("watch.add", { source: "gh://github.com/oss/a" });
+      await other.request("watch.add", { source: "gh://github.com/work/c" });
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      assert.equal(changes.length, 0);
+
+      // Every collector of the account fails: one signal, not one per collector or read.
+      h.source.fail = { kind: "auth", message: "Bad credentials" };
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      await flush();
+      assert.deepEqual(changes.map((c) => [c.kind, c.id, c.watches]), [
+        ["problem", "github:github.com/oss-user", 3], ["problem", "github:github.com/work-user", 1]]);
+      assert.equal(changes[0]!.fix, "gh auth login --hostname github.com");
+      const first = messages(one.bindingId);
+      assert.equal(first.length, 1);
+      assert.equal(first[0]!.urgency, "batched");
+      assert.equal(first[0]!["what"], "GitHub github.com/oss-user needs sign-in");
+      assert.equal(first[0]!["detail"], "2 watches paused");
+      assert.equal(first[0]!["quote"], "Run: gh auth login --hostname github.com");
+      assert.equal(messages(two.bindingId).length, 1);
+      assert.equal(messages(two.bindingId)[0]!["detail"], "1 watch paused");
+      assert.equal(messages(other.bindingId).length, 1);
+      h.clock.advance(10 * 60_000);
+      for (let i = 0; i < 3; i++) {
+        await h.daemon.deliver();
+        await flush();
+      }
+      const text = one.delivered.map((packet) => packet.text).join("\n");
+      assert.match(text, /GitHub github\.com\/oss-user needs sign-in · 2 watches paused/);
+      assert.match(text, /Run: gh auth login --hostname github\.com/);
+      assert.equal(one.delivered.length, 1, "one message for the session, not one per watch");
+
+      const listed = find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user");
+      assert.deepEqual(listed.problem, { state: "signin_required", message: "Bad credentials", since: new Date(h.clock.now() - 10 * 60_000).toISOString(), fix: "gh auth login --hostname github.com" });
+      const status = await cli.request<{ connectionProblems: Array<{ id: string }> }>("status");
+      assert.deepEqual(status.connectionProblems.map((p) => p.id), ["github:github.com/oss-user", "github:github.com/work-user"]);
+
+      // A reminder at most once a day while unresolved.
+      h.clock.advance(23 * 3_600_000);
+      await h.daemon.sources.check();
+      assert.equal(messages(one.bindingId).length, 1);
+      h.clock.advance(3_600_000);
+      await h.daemon.sources.check();
+      await h.daemon.sources.check();
+      await flush();
+      assert.equal(messages(one.bindingId).length, 2);
+      assert.equal(messages(one.bindingId)[1]!["detail"], "2 watches paused (still)");
+      assert.deepEqual(changes.slice(2).map((c) => c.kind), ["reminder", "reminder"]);
+
+      // Fixed: one recovered message, low urgency; the problem is gone from the views.
+      h.source.fail = undefined;
+      await cli.request("sources.accountsReload", { id: "github" });
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      await h.daemon.sources.check();
+      await flush();
+      assert.deepEqual(changes.slice(4).map((c) => [c.kind, c.id, c.state]), [
+        ["recovered", "github:github.com/oss-user", "ready"], ["recovered", "github:github.com/work-user", "ready"]]);
+      const last = messages(one.bindingId).at(-1)!;
+      assert.equal(last.urgency, "low");
+      assert.equal(last["what"], "GitHub github.com/oss-user signed in again");
+      assert.equal(find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user").problem, undefined);
+
+      // Kept across restarts: a restarted daemon does not signal the same problem again.
+      h.source.fail = { kind: "auth", message: "Bad credentials" };
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      await h.daemon.sources.check();
+      const before = messages(one.bindingId).length;
+      const alerts = new (h.daemon.alerts.constructor as typeof import("../src/daemon/connectionAlerts.js").ConnectionAlerts)(
+        h.daemon.app, h.daemon.store, h.clock, { info() {}, warn() {}, error() {} } as never, () => null);
+      assert.equal(alerts.update(await h.daemon.sources.connections(false)).length, 0);
+      assert.equal(messages(one.bindingId).length, before);
+    } finally {
+      for (const adapter of [one, two, other]) adapter.close();
       cli.close();
     }
   });

@@ -760,6 +760,51 @@ describe("plugin sources in the daemon", () => {
     assert.equal(existsSync(join(stateDir, "account.json")), false);
   });
 
+  it("holds reads of an account accounts.describe reports denied until it is signed in, and caches capabilities per version", async () => {
+    const stateDir = installSample();
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const group = () => h.daemon.store.get<{ health: string; last_error: string | null; next_run_at: number }>("SELECT health, last_error, next_run_at FROM collection_groups")!;
+    try {
+      await chat.request<WatchView>("watch.add", { source: "sample://records/one" });
+      await cycle(chat);
+      assert.equal(group().health, "fresh");
+
+      writeFileSync(join(stateDir, "account.json"), JSON.stringify({ account: "tester", generation: 2, state: "denied" }));
+      h.clock.advance(61_000);
+      let row = (await h.daemon.sources.connections()).find((connection) => connection.id === "sample:tester")!;
+      assert.equal(row.auth.state, "denied");
+      assert.equal(row.problem?.state, "denied");
+      assert.equal(row.problem?.fix, "ssw plugin run sample connect");
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      assert.equal(group().health, "blocked");
+      assert.match(group().last_error ?? "", /access denied/);
+      assert.ok(group().next_run_at > h.clock.now(), "held with backoff");
+
+      // A successful sign-in retries the held read at once.
+      const result = await h.daemon.plugins.authorize("sample", "tester", () => {});
+      assert.equal(result.state, "ready");
+      assert.equal(group().next_run_at, h.clock.now());
+      await cycle(chat);
+      assert.equal(group().health, "fresh");
+      row = (await h.daemon.sources.connections(false)).find((connection) => connection.id === "sample:tester")!;
+      assert.equal(row.problem, undefined);
+
+      // Capabilities are cached per installed version: a new host knows them without starting.
+      const cached = JSON.parse(h.daemon.store.get<{ value: string }>("SELECT value FROM meta WHERE key = 'plugin.capabilities:sample'")!.value);
+      assert.equal(cached.version, h.daemon.plugins.status()[0]!.version);
+      assert.equal(cached.capabilities.authorize, true);
+      await h.daemon.sources.setEnabled("sample", false);
+      assert.equal(await h.daemon.plugins.describeAccounts("sample"), undefined, "a disabled plugin is not started");
+      await h.daemon.sources.setEnabled("sample", true);
+      assert.equal(h.daemon.plugins.canAuthorize("sample"), true);
+      assert.equal(h.daemon.plugins.status()[0]!.pid, undefined, "known without starting the plugin");
+    } finally {
+      chat.close();
+    }
+  });
+
   it("reads a plugin source early on hints and pushed changes, rate-limited", async () => {
     const stateDir = installSample();
     await h.daemon.plugins.reload();

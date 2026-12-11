@@ -457,11 +457,20 @@ provider. Each [`DescribedAccount`](../schemas/plugin/v1/defs.schema.json) is
 | `state` | `ready`, `signin_required`, `denied` (credential valid but refused) or `unknown` |
 | `signIn` | `{authorize, command?, help?}`: whether the daemon can run [`authorize`](#authorize) for it, and the command a user runs instead |
 
-`connections.list` calls it with a 5 second deadline and caches the answer for
-60 seconds (an `account.state` notification clears the cache). It may start
-the plugin once to learn its capabilities. An account the plugin reported as
-needing sign-in keeps that state, since its reads stay blocked until it is
-ready. A failed or missing answer falls back to the reported accounts.
+`connections.list` and the daemon's periodic connection check (every 5
+minutes) call it with a 5 second deadline and cache the answer for 60 seconds
+(an `account.state` notification clears the cache). The daemon may start an
+enabled plugin once to learn its capabilities; it keeps them per installed
+version, also across daemon restarts, until the plugin is upgraded or
+reinstalled, and never starts a disabled plugin for this.
+
+An account described as `signin_required` or `denied` blocks reads of its
+watches, as an auth error from `read` does: they record no observations and
+retry with the auth backoff. They run again at once when the account is
+described `ready`, reports `ready` through `account.state`, is signed in with
+`authorize` or after `ssw sources accounts-reload <plugin>`. An account the
+plugin reported as needing sign-in keeps that state until then. A failed or
+missing answer falls back to the reported accounts.
 
 ### `authorize`
 
@@ -545,7 +554,8 @@ stdin and kills the process group after a grace period.
   most 100 keys. The daemon reads each active, healthy group with that key
   (and account, if given) now. It is rate-limited: one early read per key in
   30 seconds and at most 120 keys per type and minute; more are dropped,
-  polling finds them. Unknown keys are ignored.
+  polling finds them. Unknown keys are ignored. Both limits are fixed defaults
+  of the daemon, not settings.
 - **`authorize.progress`** `{requestId, step}`. A step of a running
   [`authorize`](#authorize) request.
 - **`log`** `{level: "debug" | "info" | "warn" | "error", message}`. Written to

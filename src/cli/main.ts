@@ -181,7 +181,8 @@ async function doctor(): Promise<void> {
   } catch {
     // No mappings.
   }
-  let status: { watches: number; sessions: number; release?: string; overdueCollectors?: number; collectors: Array<{ source: string; type?: string; state?: string; health: string; overdue?: boolean; error: string | null }> } | undefined;
+  let status: { watches: number; sessions: number; release?: string; overdueCollectors?: number;
+    connectionProblems?: Array<{ id: string; label: string; state: string; message: string | null; since: string; fix: string | null }>; collectors: Array<{ source: string; type?: string; state?: string; health: string; overdue?: boolean; error: string | null }> } | undefined;
   try {
     const { connection } = await connectDaemon({ role: "cli", client: "ssw-doctor", startTimeoutMs: 1 });
     status = (await connection.request<Record<string, unknown>>("status")) as typeof status;
@@ -210,6 +211,11 @@ async function doctor(): Promise<void> {
     if (status.overdueCollectors) {
       console.log(`warn  Overdue collectors: ${status.overdueCollectors} due for longer than their cadence with no read in progress`);
       for (const collector of status.collectors) if (collector.overdue) console.log(`warn  Overdue ${collector.source}`);
+    }
+    for (const problem of status.connectionProblems ?? []) {
+      const what = problem.state === "denied" ? "access denied" : "needs sign-in";
+      healthy &&= check(`Connection ${problem.id}`, false,
+        `${what} since ${problem.since}${problem.fix ? `; run "${problem.fix}"` : problem.message ? `: ${problem.message}` : ""}`);
     }
     for (const collector of status.collectors) {
       if (collector.state === "idle" || collector.state === "disabled") continue;
@@ -431,6 +437,7 @@ function printConnections(connections: ConnectionView[]): void {
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i]!.length)));
   for (const row of [header, ...rows]) console.log(row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  "));
   for (const c of connections) if (c.auth.message && c.auth.state !== "ready") console.log(`${c.id}: ${c.auth.message}`);
+  for (const c of connections) if (c.problem?.fix) console.log(`${c.id}: ${c.problem.state === "denied" ? "access denied" : "needs sign-in"} since ${c.problem.since}; fix: ${c.problem.fix}`);
 }
 
 function printPrune(result: PruneResult): void {

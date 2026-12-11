@@ -3,11 +3,13 @@ import type { Logger } from "../daemon/log.js";
 import type { SourceRegistry } from "../daemon/registry.js";
 import type { Paths } from "../protocol/paths.js";
 import type { Store } from "../store/store.js";
-import { PluginSource, type AccountGap, type AccountStates } from "./adapter.js";
+import { PluginSource, type AccountGap, type AccountGapState, type AccountStates } from "./adapter.js";
 import { PluginHost, type HostState, type HostTimings } from "./host.js";
 import { pluginLog, pluginStateDir, readInstalled, setEnabled, verifyFiles, type InstalledPlugin } from "./install.js";
 import { loadManifest } from "./manifest.js";
-import type { AuthorizeStep, DescribedAccount } from "./protocol.js";
+import type { AuthorizeStep, DescribedAccount, PluginCapabilities } from "./protocol.js";
+
+const CAPABILITIES_KEY = "plugin.capabilities:";
 
 /** Deadline of `accounts.describe`; results are cached for DESCRIBE_TTL_MS. */
 const DESCRIBE_MS = 5_000;
@@ -53,6 +55,8 @@ export class PluginManager implements AccountStates {
   private readonly progress = new Map<string, (step: AuthorizeStep) => void>();
   /** A plugin pushed `sources.changed` for one of its own types; set by the daemon. */
   onSourcesChanged: ((type: string, keys: string[], account?: string) => void) | undefined;
+  /** An account's sign-in state changed; set by the daemon. */
+  onAccountState: (() => void) | undefined;
 
   constructor(
     private readonly paths: Paths,
@@ -69,10 +73,11 @@ export class PluginManager implements AccountStates {
 
   get(plugin: string, account: string): AccountGap | undefined {
     const row = this.store.get<{ state: string; message: string | null }>("SELECT state, message FROM plugin_accounts WHERE plugin = ? AND account = ?", plugin, account);
-    return row?.state === "sign-in-required" ? { state: "sign-in-required", ...(row.message ? { message: row.message } : {}) } : undefined;
+    return row?.state === "sign-in-required" || row?.state === "denied"
+      ? { state: row.state, ...(row.message ? { message: row.message } : {}) } : undefined;
   }
 
-  set(plugin: string, account: string, state: "ready" | "sign-in-required", message?: string): void {
+  set(plugin: string, account: string, state: "ready" | AccountGapState, message?: string): void {
     const before = this.get(plugin, account);
     this.store.run(
       `INSERT INTO plugin_accounts (plugin, account, state, message, updated_at) VALUES (?, ?, ?, ?, ?)
@@ -82,9 +87,10 @@ export class PluginManager implements AccountStates {
     if (before && state === "ready") {
       this.log.info(`plugin ${plugin}: account ${account} ready`);
       this.onAccountReady(this.types(plugin), account);
-    } else if (!before && state === "sign-in-required") {
-      this.log.warn(`plugin ${plugin}: account ${account} needs sign-in`);
+    } else if (state !== "ready" && before?.state !== state) {
+      this.log.warn(`plugin ${plugin}: account ${account} ${state === "denied" ? "is denied access" : "needs sign-in"}`);
     }
+    if (state !== "ready" || before) this.onAccountState?.();
   }
 
   private types(plugin: string): string[] {
@@ -129,9 +135,25 @@ export class PluginManager implements AccountStates {
         }
       },
       ...(!plugin.enabled ? { disabled: plugin.disabledReason ?? "disabled with ssw plugin disable" } : {}),
+      ...(this.cachedCapabilities(plugin) ? { capabilities: this.cachedCapabilities(plugin)! } : {}),
+      onCapabilities: (capabilities) => this.store.run(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        CAPABILITIES_KEY + plugin.name, JSON.stringify({ version: plugin.version, dir: plugin.dir, capabilities })),
       ...(this.timings ? { timings: this.timings } : {}),
       now: this.now,
     });
+  }
+
+  /** Capabilities of this exact installed version from an earlier start; an upgrade or reinstall forgets them. */
+  private cachedCapabilities(plugin: InstalledPlugin): PluginCapabilities | undefined {
+    const row = this.store.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", CAPABILITIES_KEY + plugin.name);
+    if (!row) return undefined;
+    try {
+      const cached = JSON.parse(row.value) as { version: string; dir: string; capabilities: PluginCapabilities };
+      return cached.version === plugin.version && cached.dir === plugin.dir ? cached.capabilities : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private create(plugin: InstalledPlugin, previous?: Entry): Entry {
@@ -171,6 +193,7 @@ export class PluginManager implements AccountStates {
       if (installed[name]) continue;
       for (const adapter of entry.adapters) if (this.sources.has(adapter.type) && this.sources.get(adapter.type) === adapter) this.sources.unregister(adapter.type);
       this.entries.delete(name);
+      this.store.run("DELETE FROM meta WHERE key = ?", CAPABILITIES_KEY + name);
       await entry.host?.close();
       this.log.info(`plugin ${name} removed`);
     }
@@ -211,9 +234,11 @@ export class PluginManager implements AccountStates {
     const entry = this.entries.get(name);
     if (!entry) throw new Error(`No plugin named ${name}`);
     entry.host?.notify("accounts.reload", {});
-    const blocked = this.store.all<{ account: string }>("SELECT account FROM plugin_accounts WHERE plugin = ? AND state = 'sign-in-required'", name);
-    this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND state = 'sign-in-required'", name);
+    const blocked = this.store.all<{ account: string }>("SELECT account FROM plugin_accounts WHERE plugin = ? AND state IN ('sign-in-required', 'denied')", name);
+    this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND state IN ('sign-in-required', 'denied')", name);
+    this.described.delete(name);
     for (const row of blocked) this.onAccountReady(this.types(name), row.account);
+    if (blocked.length) this.onAccountState?.();
     return { notified: entry.host?.state === "running", accounts: blocked.length };
   }
 
@@ -234,7 +259,9 @@ export class PluginManager implements AccountStates {
         if (!host.capabilities) await host.start();
         if (!host.capabilities?.accountsDescribe) return undefined;
         const deadline = this.now() + DESCRIBE_MS;
-        return (await host.request("accounts.describe", { deadline }, deadline) as { accounts: DescribedAccount[] }).accounts;
+        const described = (await host.request("accounts.describe", { deadline }, deadline) as { accounts: DescribedAccount[] }).accounts;
+        this.applyDescribed(name, described);
+        return described;
       } catch (error) {
         this.log.warn(`plugin ${name}: accounts.describe failed: ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
@@ -242,6 +269,22 @@ export class PluginManager implements AccountStates {
     })();
     this.described.set(name, { at: now, accounts });
     return accounts;
+  }
+
+  /**
+   * A described account that needs sign-in or is denied blocks its reads, as an auth error would;
+   * one described ready again lets its held reads run at once.
+   */
+  private applyDescribed(name: string, accounts: DescribedAccount[]): void {
+    for (const account of accounts) {
+      const gap = this.get(name, account.account);
+      if (account.state === "signin_required" || account.state === "denied") {
+        const state = account.state === "denied" ? "denied" : "sign-in-required";
+        if (gap?.state !== state) this.set(name, account.account, state, account.message);
+      } else if (account.state === "ready" && gap) {
+        this.set(name, account.account, "ready");
+      }
+    }
   }
 
   /** Whether a plugin implements `authorize`, as far as known without starting it. */

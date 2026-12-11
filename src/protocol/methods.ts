@@ -361,4 +361,33 @@ export interface ConnectionView {
   counts: { byType: Record<string, { active: number; sleeping: number; idle: number; done: number; disabled: number; blocked: number; degraded: number; overdue: number }> };
   /** Active, paused and suspended watches. */
   watches: number;
+  /** Present while the connection needs sign-in or is denied access. */
+  problem?: ConnectionProblem;
+}
+
+/** A sign-in problem of a connection; `since` is when it started, `fix` the command or step that fixes it. */
+export interface ConnectionProblem {
+  state: "signin_required" | "denied";
+  message: string | null;
+  since: string;
+  fix: string | null;
+}
+
+/**
+ * `connection.changed` notification to clients that called `connections.observe`: a problem started,
+ * is still there a day later (`reminder`), or was fixed (`recovered`). One per transition.
+ */
+export interface ConnectionChange {
+  kind: "problem" | "reminder" | "recovered";
+  id: string;
+  source: string;
+  label: string;
+  /** The connection's `auth.state` now. */
+  state: ConnectionView["auth"]["state"];
+  message: string | null;
+  fix: string | null;
+  /** When the problem started. */
+  since: string;
+  /** Live watches read through the connection. */
+  watches: number;
 }

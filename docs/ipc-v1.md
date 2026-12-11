@@ -46,7 +46,7 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived`, `done` or `resumed`. `archived` and `done` suspend the session's active watches and start one shared expiry clock (`archivedWatchExpiryDays`) after which its suspended and paused watches expire; `resumed` reactivates the suspended ones, and so does `busy` for a done session; paused watches stay paused. An adapter reports `done` only from a host signal and does not send `resumed` while the host still considers the session done | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
 | `daemon.info` | Authenticated | None | `DaemonInfo` in `methods.ts`: `{release, protocol, pid, node, startedAt, uptimeS, clients, settings}`; `settings` are the effective values of `settings.json` after defaults |
-| `status` | Authenticated | None | `{release, sessions, watches, expiredWatches, collectors, overdueCollectors, budgets, callBudgets, plugins, openPackets, clients}`; a polled collector has `overdue: true` when `nextRun` is older than max(cadence, 60 s) and no read lease is live; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled. `expiredWatches` counts expired watches by `endReason` |
+| `status` | Authenticated | None | `{release, sessions, watches, expiredWatches, collectors, overdueCollectors, budgets, callBudgets, plugins, connectionProblems, openPackets, clients}`; `connectionProblems` lists the current [sign-in problems](#sign-in-problems) as `{id, label, state, message, since, fix}`; a polled collector has `overdue: true` when `nextRun` is older than max(cadence, 60 s) and no read lease is live; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled. `expiredWatches` counts expired watches by `endReason` |
 | `source.read` | CLI/UI | `{source}` | `SourceEvidence` (see below) |
 | `source.observe` | CLI/UI | `{type, key}` | `{ok: true}` |
 | `source.unobserve` | CLI/UI | `{type, key}` | `{removed: boolean}` |
@@ -69,6 +69,9 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `sources.enable`, `sources.disable` | CLI/UI | `{id}`: `github` or a plugin name | The updated `SourceView`. Persists. Disabling GitHub stops polling and notification hints for its collectors, which keep their state, and refuses `watch.add` and `source.read` of GitHub sources with an error naming `ssw sources enable github`; enabling brings its reads forward. A plugin is disabled or enabled as with `ssw plugin disable`/`enable` |
 | `sources.accountsReload` | CLI/UI | `{id}`; after an interactive sign-in | `{notified, accounts}`. GitHub reads `gh auth token` on every read, so this brings forward reads of accounts whose last read failed with an auth error (`notified: false`); a plugin reloads its credentials and reads waiting for sign-in are retried |
 | `connections.list` | Bound adapter or CLI/UI | None | `ConnectionView[]` in `methods.ts`, one per source and account (see below) |
+| `connections.observe` | Bound adapter or CLI/UI | None | `{ok: true}`; the connection receives `connection.changed` notifications until `connections.unobserve` or disconnect |
+| `connections.unobserve` | Bound adapter or CLI/UI | None | `{removed}` |
+| `connection.changed` | Daemon to observing client | `ConnectionChange` in `methods.ts` | Notification; no reply (see [Sign-in problems](#sign-in-problems)) |
 | `plugins.list` | CLI/UI | None | Deprecated alias for this protocol version; use `sources.list`. Installed plugins: `{name, version, enabled, state, generation, pid?, types, disabledReason?, error?, signIn?, accounts}` |
 | `plugins.reload` | CLI/UI | None | Deprecated for this protocol version. Re-reads installed plugins (install, enable, disable, remove, upgrade); `{plugins}` |
 | `plugins.accountsReload` | CLI/UI | `{name}` | Deprecated alias of `sources.accountsReload` for this protocol version |
@@ -122,6 +125,37 @@ source type: `active`, `sleeping` (active polling window over), `idle` (no
 active watch), `done` and `disabled` (source disabled) partition them, and
 `blocked`, `degraded` and `overdue` (as in `status`) count polled collectors
 with that condition. `watches` counts live watches.
+
+### Sign-in problems
+
+A connection has a sign-in problem while its `auth.state` is
+`signin_required` or `denied`. Its view then carries `problem: {state,
+message, since, fix}`: when the problem started and the command that fixes it
+(GitHub: `gh auth login --hostname <host>`; plugins: the `signIn` command of
+`accounts.describe` or the manifest). The daemon re-evaluates connections
+every 30 seconds from its store, and every 5 minutes also with the local
+GitHub token check and plugins' `accounts.describe`; every `connections.list`
+call re-evaluates too.
+
+Each transition is signalled once per connection, never per collector or
+read, and the state survives restarts:
+
+- **problem**: the connection starts needing sign-in or is denied access.
+- **reminder**: the problem is still there 24 hours after the last signal.
+- **recovered**: the connection is `ready` again. A connection that
+  disappears or whose source is disabled ends its problem without a signal.
+
+Every session with live watches read through the connection gets one chat
+message per transition, carried by one of its active chat watches (category
+`connection`): "`<connection> needs sign-in · N watches paused`" with the fix
+(`batched` urgency), or "`<connection> signed in again`" (`low`). A message
+still undelivered when the next transition comes is superseded by it. Clients
+that called `connections.observe` receive the same transition as
+`connection.changed` `{kind, id, source, label, state, message, fix, since,
+watches}`, for a badge or toast; like `source.evidence` the stream is
+connection-local and live-only, so call `connections.list` after
+(re)connecting. `ssw doctor` reports each problem with its fix as a failed
+check, and `ssw connections` prints the fix.
 
 While a source is disabled (GitHub, or a plugin disabled by the user or
 after repeated failures), its collectors are not read, `status` reports them
