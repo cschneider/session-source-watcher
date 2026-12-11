@@ -319,7 +319,9 @@ export class IpcServer {
         if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
         try {
           const result = this.sources.accountsReload(id);
-          this.collector.clearEvidenceRoutes(id === "github" ? undefined : id);
+          const plugin = this.sources.pluginName(id);
+          this.collector.clearEvidenceRoutes(plugin);
+          if (plugin === undefined) this.collector.clearAuthDeferrals();
           return result;
         } catch (error) {
           throw new RemoteError(ERR.notFound, error instanceof Error ? error.message : String(error));

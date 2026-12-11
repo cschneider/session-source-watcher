@@ -93,6 +93,9 @@ function deleteFinished(store: Store, cutoff: number): void {
     store.run("DELETE FROM items WHERE group_id = ?", group.id);
     store.run("DELETE FROM checkpoints WHERE group_id = ?", group.id);
     store.run("DELETE FROM expected_writes WHERE group_id = ?", group.id);
-    if (!group.kept) store.run("DELETE FROM collection_groups WHERE id = ?", group.id);
+    // A kept group's conditional-request cache and status belonged to the deleted items; a new
+    // watch of it must read the source afresh rather than get "not modified".
+    if (group.kept) store.run("UPDATE collection_groups SET cache_json = '{}', status_json = NULL, status_candidate = NULL WHERE id = ?", group.id);
+    else store.run("DELETE FROM collection_groups WHERE id = ?", group.id);
   }
 }

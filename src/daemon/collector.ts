@@ -152,6 +152,11 @@ export class Collector {
     }
   }
 
+  /** After a sign-in, direct reads that failed authentication retry at once; rate-limit backoff stays. */
+  clearAuthDeferrals(): void {
+    this.directAuthDeferrals.clear();
+  }
+
   /** Sign-in can change the resource or account selected by a previously canonicalized URL. */
   /** Forget canonicalized routes of a plugin, or of the built-in sources without one. */
   clearEvidenceRoutes(plugin: string | undefined): void {

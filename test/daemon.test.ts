@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { connect } from "node:net";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Connection } from "../src/protocol/connection.js";
 import { accessError } from "../src/protocol/client.js";
@@ -1312,6 +1314,112 @@ describe("watch lifecycle cleanup", () => {
       assert.equal(store.get<{ n: number }>("SELECT count(*) AS n FROM tombstones")!.n, 1);
       assert.equal(store.get<{ n: number }>("SELECT count(*) AS n FROM observations")!.n, 0);
       await assert.rejects(addWatch("test://b"), /user removed/, "agents still cannot re-add a source the user removed");
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("clears the conditional-request cache of a group kept for a user tombstone, so a new watch reads it afresh", async () => {
+    const cli = await user(h.paths);
+    try {
+      const watch = await userWatch(cli, "test://b");
+      await cycle();
+      h.daemon.store.run(`UPDATE collection_groups SET cache_json = '{"etag":"W/1"}', status_json = '{"revision":1}'`);
+      await cli.request("watch.remove", { session: adapter.bindingId, watch: watch.label });
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      h.clock.advance(31 * DAY);
+      runRetention(h.daemon.store, h.clock.now());
+      const group = h.daemon.store.get<{ cache_json: string; status_json: string | null }>("SELECT cache_json, status_json FROM collection_groups")!;
+      assert.deepEqual({ ...group }, { cache_json: "{}", status_json: null });
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("renews an expired watch with watch.update: its completed group polls again and the old end reason is gone", async () => {
+    const watch = await addWatch("test://pr", { policy: { expiresAt: new Date(h.clock.now() + 60_000).toISOString() } });
+    await cycle();
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    assert.equal(groupState(), "completed");
+    const renewed = await adapter.request<WatchView>("watch.update", { watch: watch.label,
+      policy: { expiresAt: new Date(h.clock.now() + 3_600_000).toISOString() } });
+    assert.equal(renewed.state, "active");
+    assert.equal(renewed.endReason, undefined);
+    assert.equal(groupState(), "active");
+    const reads = h.source.reads;
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    assert.ok(h.source.reads > reads, "the renewed watch is read again");
+  });
+
+  it("keeps a watch resumed, added or renewed in an archived session suspended, so it expires on the archived clock", async () => {
+    const cli = await user(h.paths);
+    try {
+      const watch = await userWatch(cli);
+      await cli.request("watch.pause", { session: adapter.bindingId, watch: watch.label });
+      await adapter.request("session.lifecycle", { state: "archived" });
+      const resumed = await cli.request<WatchView>("watch.resume", { session: adapter.bindingId, watch: watch.label });
+      assert.equal(resumed.state, "suspended");
+      const added = await userWatch(cli, "test://other");
+      assert.equal(added.state, "suspended");
+      h.clock.advance(7 * DAY + 1000);
+      await h.daemon.collect();
+      assert.deepEqual((await listed(cli)).watches.map((w) => w.state), ["expired", "expired"]);
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("restores a pruned finished watch with its original end time", async () => {
+    const watch = await addWatch("test://a", { policy: { expiresAt: new Date(h.clock.now() + 60_000).toISOString() } });
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    const endedAt = h.daemon.store.get<{ ended_at: number }>("SELECT ended_at FROM subscriptions")!.ended_at;
+    h.clock.advance(10 * DAY);
+    assert.equal((await adapter.request<{ removed: number }>("watch.prune", { dryRun: false, olderThan: "7d" })).removed, 1);
+    await adapter.request("watch.restore", { watch: watch.label });
+    assert.equal(h.daemon.store.get<{ ended_at: number }>("SELECT ended_at FROM subscriptions")!.ended_at, endedAt);
+    const preview = await adapter.request<{ candidates: Record<string, unknown[]> }>("watch.prune", { olderThan: "7d" });
+    assert.equal(preview.candidates["finished"]?.length, 1, "still as old as before the prune");
+  });
+
+  it("does not call prune --apply a dry run when it asks to confirm the removal", async () => {
+    const cli = await user(h.paths);
+    try {
+      await userWatch(cli);
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(2 * DAY);
+    } finally {
+      cli.close();
+    }
+    const result = await new Promise<{ stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(process.cwd(), ".test-build/src/cli/main.js"), "prune", "--apply"], {
+        env: { ...process.env, SSW_STATE_DIR: h.paths.stateDir }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => (stdout += chunk));
+      child.stderr.on("data", (chunk) => (stderr += chunk));
+      child.on("exit", () => resolve({ stdout, stderr }));
+    });
+    assert.match(result.stdout, /session-archived \(1\)/, result.stderr);
+    assert.doesNotMatch(result.stdout, /Dry run/);
+  });
+
+  it("applies prune only to the confirmed watches, not to ones that became eligible since the preview", async () => {
+    const cli = await user(h.paths);
+    try {
+      const first = await userWatch(cli, "test://a");
+      await userWatch(cli, "test://b");
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(2 * DAY);
+      const applied = await cli.request<{ removed: number }>("watch.prune", { dryRun: false, watches: [first.label] });
+      assert.equal(applied.removed, 1);
+      assert.deepEqual((await listed(cli)).watches.map((w) => w.source.key), ["test/b"]);
     } finally {
       cli.close();
     }

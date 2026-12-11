@@ -14,6 +14,11 @@ import type { CallBudgets } from "./budget.js";
 import type { SourceRegistry } from "./registry.js";
 
 export const GITHUB = "github";
+
+/** A plugin's source ID; a plugin named like the built-in GitHub source is addressed as plugin:github. */
+export function pluginSourceId(name: string): string {
+  return name === GITHUB ? `plugin:${name}` : name;
+}
 const GITHUB_DISABLED = "source.github.disabled";
 const PROBE_TTL_MS = 60_000;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -74,7 +79,7 @@ export class Sources {
   fixOf(connection: ConnectionView): string | null {
     if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
     if (connection.source === GITHUB) return `gh auth login --hostname ${connection.server ?? "github.com"}`;
-    return this.plugins.status().find((plugin) => plugin.name === connection.source)?.signIn ?? null;
+    return this.plugins.status().find((plugin) => pluginSourceId(plugin.name) === connection.source)?.signIn ?? null;
   }
 
   /**
@@ -122,7 +127,7 @@ export class Sources {
     if (!this.registry.has(type)) return undefined;
     if (this.registry.get(type).plugin) {
       const plugin = this.plugins.typeDisabled(type);
-      return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${plugin.plugin}".` : undefined;
+      return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${pluginSourceId(plugin.plugin)}".` : undefined;
     }
     const reason = this.githubDisabled();
     return reason === undefined ? undefined : `The GitHub source is disabled (${reason}); enable it with "ssw sources enable github".`;
@@ -149,7 +154,7 @@ export class Sources {
       connections: count(GITHUB),
     };
     return [github, ...this.plugins.status().map((plugin): SourceView => ({
-      id: plugin.name,
+      id: pluginSourceId(plugin.name),
       kind: "plugin",
       label: plugin.name,
       version: plugin.version,
@@ -159,18 +164,25 @@ export class Sources {
       ...(plugin.disabledReason ? { disabledReason: plugin.disabledReason } : {}),
       ...(plugin.error ? { error: plugin.error } : {}),
       ...(plugin.signIn ? { signIn: plugin.signIn } : {}),
-      connections: count(plugin.name),
+      connections: count(pluginSourceId(plugin.name)),
     }))];
   }
 
+  /** The plugin a source ID names, or undefined for the built-in GitHub source. */
+  pluginName(id: string): string | undefined {
+    if (id === GITHUB) return undefined;
+    return this.plugin(id).name;
+  }
+
   private plugin(id: string) {
-    const plugin = this.plugins.status().find((candidate) => candidate.name === id);
+    const plugin = this.plugins.status().find((candidate) => pluginSourceId(candidate.name) === id);
     if (!plugin) throw new Error(`No source named ${id}; see ssw sources.`);
     return plugin;
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<SourceView> {
-    if (id === GITHUB) {
+    const name = this.pluginName(id);
+    if (name === undefined) {
       if (enabled) {
         const was = this.githubDisabled() !== undefined;
         this.store.run("DELETE FROM meta WHERE key = ?", GITHUB_DISABLED);
@@ -180,8 +192,7 @@ export class Sources {
           GITHUB_DISABLED, "disabled with ssw sources disable");
       }
     } else {
-      this.plugin(id);
-      setEnabled(this.paths, id, enabled, enabled ? undefined : "disabled with ssw sources disable");
+      setEnabled(this.paths, name, enabled, enabled ? undefined : "disabled with ssw sources disable");
       await this.plugins.reload();
     }
     this.app.emit("watches");
@@ -200,10 +211,8 @@ export class Sources {
    * that failed with an auth error forward; a plugin reloads its credentials.
    */
   accountsReload(id: string): { notified: boolean; accounts: number } {
-    if (id !== GITHUB) {
-      this.plugin(id);
-      return this.plugins.accountsReload(id);
-    }
+    const name = this.pluginName(id);
+    if (name !== undefined) return this.plugins.accountsReload(name);
     const types = this.githubTypes();
     const marks = types.map(() => "?").join(", ");
     const blocked = marks ? this.store.all<{ account: string }>(
@@ -248,20 +257,22 @@ export class Sources {
     );
     const pluginOf = new Map<string, string>();
     const plugins = this.plugins.status();
-    for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, plugin.name);
+    for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, pluginSourceId(plugin.name));
     const githubTypes = new Set(this.githubTypes());
 
     const byId = new Map<string, ConnectionView & { budgetKeys: Set<string>; errors: string[] }>();
     const connection = (source: string, account: string, server: string | null, types: string[]) => {
       const id = server ? `${source}:${server}/${account}` : `${source}:${account}`;
-      let entry = byId.get(id);
+      // GitHub logins are case-insensitive: one connection per account whatever its spelling.
+      const lookup = source === GITHUB ? id.toLowerCase() : id;
+      let entry = byId.get(lookup);
       if (!entry) {
         entry = {
           id, source, label: server ? `${server}/${account}` : account, server, account, covers: [], types: [...types].sort(),
           auth: { state: "unknown", message: null, lastOkAt: null }, budget: null,
           counts: { byType: {} }, watches: 0, budgetKeys: new Set(), errors: [],
         };
-        byId.set(id, entry);
+        byId.set(lookup, entry);
       }
       return entry;
     };
@@ -271,7 +282,7 @@ export class Sources {
       const source = github ? GITHUB : pluginOf.get(row.source_type);
       if (!source) continue;
       const entry = connection(source, row.account, github ? (row.host ?? "github.com").toLowerCase() : null,
-        github ? [...githubTypes] : plugins.find((plugin) => plugin.name === source)?.types ?? []);
+        github ? [...githubTypes] : plugins.find((plugin) => pluginSourceId(plugin.name) === source)?.types ?? []);
       const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
       entry.watches += row.live;
       entry.budgetKeys.add(row.budget_key ?? `${row.source_type}:${row.account}`);
@@ -299,7 +310,7 @@ export class Sources {
     }
     for (const plugin of plugins) {
       for (const account of plugin.accounts) {
-        const entry = connection(plugin.name, account.account, null, plugin.types);
+        const entry = connection(pluginSourceId(plugin.name), account.account, null, plugin.types);
         entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : account.state === "ready" ? "ready" : "unknown";
         entry.auth.message = account.message;
       }
@@ -311,7 +322,7 @@ export class Sources {
       : [];
     for (const [plugin, accounts] of described) {
       for (const account of accounts ?? []) {
-        const entry = connection(plugin.name, account.account, null, plugin.types);
+        const entry = connection(pluginSourceId(plugin.name), account.account, null, plugin.types);
         entry.label = account.label;
         if (account.server !== undefined) entry.server = account.server;
         if (account.covers) entry.covers.push(...account.covers);
@@ -347,10 +358,11 @@ export class Sources {
           };
         }
       } else {
-        const plugin = plugins.find((candidate) => candidate.name === entry.source);
+        const plugin = plugins.find((candidate) => pluginSourceId(candidate.name) === entry.source);
         if (plugin && (!plugin.enabled || plugin.state === "disabled")) entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? "The plugin is disabled" };
         else if (entry.auth.state === "unknown" && entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
-        const windows = calls.filter((window) => budgetKeys.has(window.budgetKey));
+        // A window past its reset no longer limits reads: the next read starts a fresh one.
+        const windows = calls.filter((window) => budgetKeys.has(window.budgetKey) && window.resetAt > now);
         const limit = entry.types.map((type) => this.registry.has(type) ? this.registry.get(type).budget?.callsPerHour : undefined).find((value) => value !== undefined);
         if (windows.length) {
           const used = windows.reduce((sum, window) => sum + window.used + window.reserved, 0);

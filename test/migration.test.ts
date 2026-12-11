@@ -98,3 +98,40 @@ it("upgrades a database of the previous release without changing its watches, it
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("starts the retention of a legacy finished watch at the upgrade, but keeps a removal's audited time", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-migration-"));
+  const path = join(dir, "state.db");
+  const before = Date.now();
+  try {
+    const old = new DatabaseSync(path);
+    try {
+      const last = MIGRATIONS.length - 1;
+      for (const migration of MIGRATIONS.slice(0, last)) old.exec(migration);
+      old.exec(`
+        PRAGMA user_version = ${last};
+        INSERT INTO bindings (id,harness,host_id,native_session_id,tier,status,last_seen_at,revision)
+          VALUES ('b','copilot','h','s','message','connected',1,1);
+        INSERT INTO collection_groups (id,source_type,source_key,source_url,locator_json,account,state,cadence_s,next_run_at,health)
+          VALUES ('g','github.pull_request','github.com/o/r#1','https://github.com/o/r/pull/1','{}','me','completed',30,1,'fresh');
+        INSERT INTO subscriptions (id,binding_id,group_id,changes_json,policy_json,origin,baseline,state,generation,revision,created_at,delivery)
+          VALUES ('done','b','g','[]','{}','user','current','completed',1,1,1000,'chat'),
+                 ('gone','b','g','[]','{}','user','current','removed',1,1,1000,'chat');
+        INSERT INTO audit (id,at,actor,action,subscription_id,detail_json) VALUES ('a1',2000,'user','watch.update','done','{}'),
+          ('a2',3000,'user','watch.remove','gone','{}');
+      `);
+    } finally {
+      old.close();
+    }
+    const store = new Store(path);
+    try {
+      const ended = new Map(store.all<{ id: string; ended_at: number }>("SELECT id, ended_at FROM subscriptions").map((row) => [row.id, row.ended_at]));
+      assert.ok(ended.get("done")! >= Math.floor(before / 1000) * 1000, "a finished watch's end is unknown, so retention starts now");
+      assert.equal(ended.get("gone"), 3000);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
