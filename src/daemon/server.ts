@@ -27,7 +27,9 @@ import {
   type StructuredSupport,
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
-import { pluginRef, pruneParams, sourceRef, type DaemonInfo } from "../protocol/methods.js";
+import { connectionRef, pluginRef, pruneParams, sourceRef, type AuthorizeProgressStep, type ConnectionAuthorizeProgress,
+  type ConnectionAuthorizeStarted, type DaemonInfo } from "../protocol/methods.js";
+import type { AuthorizeStep } from "../plugin/protocol.js";
 import { z } from "zod";
 
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
@@ -51,6 +53,14 @@ interface Peer {
   observesConnections?: boolean;
 }
 
+/** A running `connections.authorize`: its steps go to the peer that started it only. */
+interface Authorization {
+  id: string;
+  authorization: string;
+  peer: Peer;
+  controller: AbortController;
+}
+
 function parse<T>(schema: ZodType<T>, params: unknown): T {
   const result = schema.safeParse(params ?? {});
   if (!result.success) {
@@ -70,6 +80,8 @@ export class IpcServer {
   /** Effective settings reported by daemon.info. */
   settings: Record<string, unknown> = {};
   private readonly startedAt = Date.now();
+  /** Running sign-ins by lower-case connection ID: one per connection. */
+  private readonly authorizations = new Map<string, Authorization>();
 
   constructor(
     private readonly app: App,
@@ -118,6 +130,7 @@ export class IpcServer {
   }
 
   close(): Promise<void> {
+    for (const running of this.authorizations.values()) running.controller.abort();
     for (const peer of this.peers) peer.connection.close();
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
   }
@@ -153,6 +166,8 @@ export class IpcServer {
     peer.connection.onClose(() => {
       clearTimeout(helloTimer);
       this.peers.delete(peer);
+      // Nobody is left to show the steps to.
+      for (const running of this.authorizations.values()) if (running.peer === peer) running.controller.abort();
       if (peer.link && this.delivery.detach(peer.link) && peer.bindingId) {
         this.app.lifecycle(peer.bindingId, "disconnected");
       }
@@ -186,6 +201,66 @@ export class IpcServer {
   private user(peer: Peer): Actor {
     if (peer.role === "adapter") throw new RemoteError(ERR.unauthorized, "This needs user authority");
     return { role: "user" };
+  }
+
+  /**
+   * Start signing a connection in through its source's `authorize`. Steps go to this peer only, as
+   * `connection.authorize.progress`, and are never logged: a device code is the user's alone.
+   * Commands are shown, not run: they are interactive.
+   */
+  private async startAuthorize(peer: Peer, requested: string): Promise<ConnectionAuthorizeStarted> {
+    this.user(peer);
+    if (!this.sources || !this.plugins) throw new RemoteError(ERR.notFound, "Sources are not loaded");
+    const sources = this.sources;
+    const plugins = this.plugins;
+    const connection = (await sources.connections()).find((candidate) => candidate.id.toLowerCase() === requested.toLowerCase());
+    if (!connection) throw new RemoteError(ERR.notFound, `No connection ${requested}; see ssw connections.`);
+    const key = connection.id.toLowerCase();
+    if (this.authorizations.has(key)) throw new RemoteError(ERR.refused, `A sign-in of ${connection.id} is already running.`);
+    const name = sources.pluginName(connection.source);
+    if (connection.auth.state === "none") throw new RemoteError(ERR.refused, connection.auth.message ?? `The ${sources.label(connection.source)} source is disabled.`);
+    if (connection.signIn?.authorize === false || plugins.canAuthorize(name) === false) {
+      const fix = sources.fixOf(connection);
+      throw new RemoteError(ERR.refused, `${sources.label(connection.source)} cannot sign ${connection.id} in here${fix ? `; run: ${fix}` : ""}.`);
+    }
+    const running: Authorization = { id: connection.id, authorization: ulid(), peer, controller: new AbortController() };
+    this.authorizations.set(key, running);
+    const send = (step: AuthorizeProgressStep) => {
+      if (!this.peers.has(peer)) return;
+      const progress: ConnectionAuthorizeProgress = { id: running.id, authorization: running.authorization, step };
+      peer.connection.notify("connection.authorize.progress", progress);
+    };
+    this.log.info(`connections.authorize ${connection.id} started`);
+    // After the reply, so the client knows the authorization before its first step.
+    setImmediate(() => void (async () => {
+      let outcome = "failed";
+      try {
+        const result = await plugins.authorize(name, connection.account, (step) => {
+          const view = progressStep(step);
+          if (view) send(view);
+        }, { signal: running.controller.signal });
+        if (result.state !== "ready") {
+          send({ kind: "failed", message: result.message ?? "Sign-in did not complete" });
+          return;
+        }
+        outcome = "ready";
+        // Fresh credentials: held reads run now, and observers see the connection recover.
+        sources.accountsReload(connection.source);
+        this.collector.clearEvidenceRoutes(connection.source);
+        sources.forgetDescribed();
+        await sources.connections(true).catch((error: unknown) => this.log.warn(`connections after sign-in: ${String(error)}`));
+        this.app.emit("watches");
+        send({ kind: "done" });
+      } catch (error) {
+        const cancelled = running.controller.signal.aborted || (error instanceof RemoteError && error.code === -32800);
+        if (cancelled) outcome = "cancelled";
+        send({ kind: "failed", message: cancelled ? "Cancelled" : error instanceof Error ? error.message : String(error) });
+      } finally {
+        this.authorizations.delete(key);
+        this.log.info(`connections.authorize ${connection.id} ${outcome}`);
+      }
+    })());
+    return { id: connection.id, authorization: running.authorization };
   }
 
   private async route(peer: Peer, method: string, params: unknown): Promise<unknown> {
@@ -302,6 +377,14 @@ export class IpcServer {
         peer.observesConnections = false;
         return { removed };
       }
+      case "connections.authorize":
+        return this.startAuthorize(peer, parse(connectionRef, params).id);
+      case "connections.authorize.cancel": {
+        this.user(peer);
+        const running = this.authorizations.get(parse(connectionRef, params).id.toLowerCase());
+        running?.controller.abort();
+        return { cancelled: running !== undefined };
+      }
       case "sources.enable":
       case "sources.disable": {
         this.user(peer);
@@ -349,6 +432,19 @@ export class IpcServer {
       default:
         throw new RemoteError(ERR.method, `Unknown method ${method}`);
     }
+  }
+}
+
+/** A plugin step as clients see it; terminal steps come from the daemon once the result is applied. */
+function progressStep(step: AuthorizeStep): AuthorizeProgressStep | undefined {
+  switch (step.kind) {
+    case "command":
+      return { kind: "command", argv: step.argv, ...(step.message ? { label: step.message } : {}) };
+    case "done":
+    case "failed":
+      return undefined;
+    default:
+      return step;
   }
 }
 

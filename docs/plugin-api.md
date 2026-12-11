@@ -529,9 +529,10 @@ Secrets: a step never carries a token, password or refresh token. A user code
 is short-lived and shown only to the user: the daemon passes steps to its
 caller and never logs them. Do not log them in the plugin either.
 
-The daemon's internal API is `PluginManager.authorize(name, account, onStep,
-{signal?, timeoutMs?})`; its IPC method for user interfaces is not part of
-this protocol version yet.
+User interfaces start it with the daemon's IPC method
+[`connections.authorize`](ipc-v1.md#signing-a-connection-in), which passes
+the steps on to the requesting client only. The daemon shows `command` steps
+and never runs them.
 
 ### `hints`
 

@@ -388,7 +388,7 @@ export class PluginManager implements AccountStates {
   /**
    * Sign one account in through the plugin's `authorize`. Steps for the user (device code, URL,
    * command) go to `onStep` only; they are never logged. On success the account is ready and its
-   * blocked reads run again. Internal API for the daemon's future `connections.authorize`.
+   * blocked reads run again. The daemon's `connections.authorize` IPC method calls it.
    */
   async authorize(name: string, account: string, onStep: (step: AuthorizeStep) => void,
     options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<AuthorizeResult> {

@@ -71,6 +71,9 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `connections.list` | Bound adapter or CLI/UI | None | `ConnectionView[]` in `methods.ts`, one per source and account (see below) |
 | `connections.observe` | Bound adapter or CLI/UI | None | `{ok: true}`; the connection receives `connection.changed` notifications until `connections.unobserve` or disconnect |
 | `connections.unobserve` | Bound adapter or CLI/UI | None | `{removed}` |
+| `connections.authorize` | CLI/UI | `{id}`: a `connections.list` ID (case-insensitive) | `{id, authorization}`; starts the source's sign-in for that connection, whose steps follow as `connection.authorize.progress` (see [Signing a connection in](#signing-a-connection-in)). `-32003` for an unknown connection, `-32004` when the source is disabled, cannot sign in here (the error names the command to run) or a sign-in of the connection is already running |
+| `connections.authorize.cancel` | CLI/UI | `{id}` | `{cancelled}`; the running sign-in ends with a `failed` step `Cancelled` |
+| `connection.authorize.progress` | Daemon to the client that called `connections.authorize` | `ConnectionAuthorizeProgress` in `methods.ts`: `{id, authorization, step}` | Notification; no reply |
 | `connection.changed` | Daemon to observing client | `ConnectionChange` in `methods.ts` | Notification; no reply (see [Sign-in problems](#sign-in-problems)) |
 | `plugins.list` | CLI/UI | None | Deprecated alias for this protocol version; use `sources.list`. Installed plugins: `{name, version, enabled, state, generation, pid?, types, disabledReason?, error?, signIn?, accounts}` |
 | `plugins.reload` | CLI/UI | None | Deprecated for this protocol version. Re-reads installed plugins (install, enable, disable, remove, upgrade); `{plugins}` |
@@ -177,6 +180,38 @@ watches}`, for a badge or toast; like `source.evidence` the stream is
 connection-local and live-only, so call `connections.list` after
 (re)connecting. `ssw doctor` reports each problem with its fix as a failed
 check, and `ssw connections` prints the fix.
+
+### Signing a connection in
+
+`connections.authorize {id}` signs a connection in through its source's
+[`authorize`](plugin-api.md#authorize), for user interfaces that offer a
+sign-in button per connection. Only CLI and UI clients may call it; bound
+session adapters are refused, as agents never sign accounts in. One sign-in
+runs per connection at a time. The reply `{id, authorization}` comes first;
+then each step for the user arrives as `connection.authorize.progress`
+`{id, authorization, step}`, where `step` is one of:
+
+| `kind` | Fields | The client |
+| --- | --- | --- |
+| `device_code` | `verificationUri, userCode, expiresAt` | Shows the URI and code |
+| `browser` | `url` | Opens or shows the URL |
+| `command` | `argv, label?` | Shows the command for the user to run in a terminal |
+| `waiting` | `message` | Shows that the source waits for the user |
+| `done` | | Signed in; ends the sign-in |
+| `failed` | `message` | Ends the sign-in; `Cancelled` after `connections.authorize.cancel`, a disconnect of the requesting client or a daemon shutdown |
+
+Steps go only to the requesting client: no other client, log, store or
+chat message sees a device code or URL, and no step carries a token. The
+daemon never runs a `command` step: sign-in commands are interactive, and the
+plugin protocol has no marker for a command that is safe to run without a
+terminal. GitHub's sign-in is such a step (`gh auth login --hostname
+<host>`), followed by `waiting` until the GitHub CLI has a token. When the
+source reports the account ready, the daemon reloads the source's accounts
+(as `sources.accountsReload`), retries the connection's held reads at once
+and re-evaluates connections, so observers receive `connection.changed`
+`recovered`; only then is `done` sent. If the requesting client disconnects,
+the sign-in is cancelled. `ssw connections authorize <id>` prints the steps
+and waits for `done` or `failed`; Ctrl-C cancels.
 
 While a source is disabled (GitHub, or a plugin disabled by the user or
 after repeated failures), its collectors are not read, `status` reports them
