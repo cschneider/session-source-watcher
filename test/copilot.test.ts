@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { sessionContext } from "../src/adapters/copilot/guide.js";
 import { TOOLS } from "../src/adapters/copilot/tools.js";
 import { PacketTracker } from "../src/adapters/copilot/tracker.js";
+import { TurnSync } from "../src/adapters/copilot/turns.js";
 import { ulid } from "../src/core/ids.js";
 
 
@@ -103,5 +104,32 @@ describe("watch_pending result", () => {
     assert.match(text, /\[e1\] w-abc123 pending: comment/);
     assert.doesNotMatch(text, /check Linux/);
     assert.match(text, /2 informational changes/);
+  });
+});
+
+describe("Copilot turn transitions", () => {
+  it("keeps transitions observed while disconnected or failed, and sends them in order after a bind", async () => {
+    const sent: string[] = [];
+    let connected = false;
+    let failing = false;
+    const turns = new TurnSync(() => connected ? async (state) => {
+      if (failing) throw new Error("closed");
+      sent.push(state);
+    } : undefined);
+    await turns.started();
+    await turns.ended();
+    assert.deepEqual(sent, []);
+    connected = true;
+    await turns.flush();
+    assert.deepEqual(sent, ["busy", "idle"], "a turn during the outage still continues a done session and ends idle");
+    await turns.flush();
+    assert.deepEqual(sent, ["busy", "idle"], "nothing is replayed once delivered");
+    failing = true;
+    await turns.started();
+    failing = false;
+    await turns.flush();
+    assert.deepEqual(sent, ["busy", "idle", "busy"]);
+    await turns.started();
+    assert.deepEqual(sent, ["busy", "idle", "busy", "busy"]);
   });
 });

@@ -16,6 +16,7 @@ import { sessionContext } from "./guide.js";
 import { LocalReceiver } from "./receiver.js";
 import { TOOLS } from "./tools.js";
 import { PacketTracker } from "./tracker.js";
+import { TurnSync } from "./turns.js";
 
 const paths = resolvePaths();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +24,10 @@ const tracker = new PacketTracker();
 
 let session: JoinedSession | undefined;
 let agent: Connection | undefined;
+const turns = new TurnSync(() => {
+  const connection = agent;
+  return connection ? (state) => connection.request("session.lifecycle", { state }) : undefined;
+});
 let epoch = 0;
 let bindingId = "";
 let connecting: Promise<Connection> | undefined;
@@ -190,6 +195,7 @@ async function connect(): Promise<Connection> {
           structured = false;
           scheduleReconnect();
         });
+        void turns.flush();
         return connection;
       } catch (error) {
         connection.close();
@@ -349,9 +355,9 @@ session = await joinSession({
 
 session.on((event) => {
   tracker.observe(event as never);
-  if (event.type === "session.idle") void agent?.request("session.lifecycle", { state: "idle" }).catch(() => {});
+  if (event.type === "session.idle") void turns.ended();
   // A user message starts a new turn, which continues a session that was done.
-  if (event.type === "user.message") void agent?.request("session.lifecycle", { state: "busy" }).catch(() => {});
+  if (event.type === "user.message") void turns.started();
   const traced = event as { type: string; agentId?: string; data?: Record<string, unknown> };
   if (/^(session\.idle|assistant\.idle|user\.message|abort|session\.mode_changed|session\.resume)$/.test(traced.type)) {
     debug("event", { type: traced.type, agentId: traced.agentId, source: traced.data?.["source"], clientTurnId: traced.data?.["clientTurnId"] });

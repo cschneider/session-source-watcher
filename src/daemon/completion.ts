@@ -22,24 +22,34 @@ export function completionDatabase(env = process.env, platform = process.platfor
   return join(directory, "completion.sqlite");
 }
 
-/** What a binding's completion record says: an outcome key, '' without one, undefined when unreadable. */
-function outcomeKey(db: DatabaseSync, binding: BindingRow): string | undefined {
-  const session = db.prepare("SELECT harness FROM sessions WHERE session = ?").get(binding.native_session_id) as { harness?: string } | undefined;
-  // A record another harness reported under the same identifier is not this session's.
-  if (session?.harness && session.harness !== binding.harness) return undefined;
-  const row = db.prepare("SELECT body FROM records WHERE session = ?").get(binding.native_session_id) as { body?: string } | undefined;
-  if (!row?.body) return "";
+/** Bindings read from the completion store per query. */
+const BATCH = 500;
+
+interface Outcome {
+  /** An outcome key, '' without one, undefined when unreadable. */
+  key: string | undefined;
+  /** When the outcome was recorded, epoch ms, when the record says. */
+  at?: number;
+}
+
+/** What a session's completion record says. */
+function outcomeOf(body: string | undefined): Outcome {
+  if (!body) return { key: "" };
   try {
-    const outcome = (JSON.parse(row.body) as { outcome?: { kind?: unknown; at?: unknown } | null }).outcome;
-    return outcome ? `${String(outcome.kind)}@${String(outcome.at)}` : "";
+    const outcome = (JSON.parse(body) as { outcome?: { kind?: unknown; at?: unknown } | null }).outcome;
+    if (!outcome) return { key: "" };
+    const at = typeof outcome.at === "number" ? outcome.at : Date.parse(String(outcome.at));
+    return { key: `${String(outcome.kind)}@${String(outcome.at)}`, ...(Number.isFinite(at) ? { at } : {}) };
   } catch {
-    return undefined;
+    return { key: undefined };
   }
 }
 
 export class CompletionSignal {
   private db: DatabaseSync | undefined;
   private warned = false;
+  /** The completion store's data version and the bound sessions at the last complete pass. */
+  private seen: string | undefined;
 
   constructor(
     private readonly app: App,
@@ -56,31 +66,67 @@ export class CompletionSignal {
   tick(): void {
     if (!this.open()) return;
     const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status <> 'ended'");
-    for (const binding of bindings) {
-      let key: string | undefined;
+    let seen: string;
+    try {
+      const version = (this.db!.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+      // A pass only matters when the store changed or a session was bound since the last one.
+      seen = `${version}:${bindings.length}:${bindings.at(-1)?.id ?? ""}`;
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
+    if (seen === this.seen) return;
+    for (let i = 0; i < bindings.length; i += BATCH) {
+      const batch = bindings.slice(i, i + BATCH);
+      let records: Map<string, string>;
+      let harnesses: Map<string, string>;
       try {
-        key = outcomeKey(this.db!, binding);
+        ({ records, harnesses } = this.read(batch.map((binding) => binding.native_session_id)));
       } catch (error) {
         this.fail(error);
         return;
       }
-      const previous = binding.completion_outcome ?? null;
-      if (key === undefined || key === previous) continue;
-      this.store.run("UPDATE bindings SET completion_outcome = ? WHERE id = ?", key, binding.id);
-      if (previous === null) continue;
-      if (key && !["archived", "done"].includes(binding.status)) {
-        this.log.info(`session ${binding.id} is done: its completion record has an outcome`);
-        this.app.lifecycle(binding.id, "done", "completion");
-      } else if (!key && binding.status === "done") {
-        this.log.info(`session ${binding.id} resumed: its completion record was reopened`);
-        this.app.lifecycle(binding.id, "resumed", "completion");
+      for (const binding of batch) this.apply(binding, records, harnesses);
+    }
+    this.seen = seen;
+  }
+
+  private read(sessions: string[]): { records: Map<string, string>; harnesses: Map<string, string> } {
+    const marks = sessions.map(() => "?").join(", ");
+    const records = new Map((this.db!.prepare(`SELECT session, body FROM records WHERE session IN (${marks})`).all(...sessions) as Array<{ session: string; body: string }>)
+      .map((row) => [row.session, row.body]));
+    const harnesses = new Map((this.db!.prepare(`SELECT session, harness FROM sessions WHERE session IN (${marks})`).all(...sessions) as Array<{ session: string; harness: string }>)
+      .map((row) => [row.session, row.harness]));
+    return { records, harnesses };
+  }
+
+  private apply(binding: BindingRow, records: Map<string, string>, harnesses: Map<string, string>): void {
+    const harness = harnesses.get(binding.native_session_id);
+    // A record another harness reported under the same identifier is not this session's.
+    if (harness && harness !== binding.harness) return;
+    const { key, at } = outcomeOf(records.get(binding.native_session_id));
+    const previous = binding.completion_outcome ?? null;
+    if (key === undefined || key === previous) return;
+    this.store.run("UPDATE bindings SET completion_outcome = ? WHERE id = ?", key, binding.id);
+    if (previous === null) return;
+    if (key && !["archived", "done"].includes(binding.status)) {
+      // An outcome recorded before the current turn started was meant for an earlier turn.
+      if (at !== undefined && binding.turn_started_at && at < binding.turn_started_at) {
+        this.log.info(`session ${binding.id} continues: its completion outcome predates the current turn`);
+        return;
       }
+      this.log.info(`session ${binding.id} is done: its completion record has an outcome`);
+      this.app.lifecycle(binding.id, "done", "completion");
+    } else if (!key && binding.status === "done") {
+      this.log.info(`session ${binding.id} resumed: its completion record was reopened`);
+      this.app.lifecycle(binding.id, "resumed", "completion");
     }
   }
 
   close(): void {
     this.db?.close();
     this.db = undefined;
+    this.seen = undefined;
   }
 
   private open(): boolean {
