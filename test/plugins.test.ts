@@ -154,6 +154,49 @@ describe("plugin process host", () => {
     }
   });
 
+  it("keeps a slot free for canonicalize while slow reads are running and queued", async () => {
+    const { host } = scriptedHost({ cancelGraceMs: 5000 }, { read: "late", lateMs: 1500 });
+    try {
+      const reads = [readParams(3000), readParams(3000), readParams(3000)].map((params) => host.request("read", params, params["deadline"] as number));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const started = Date.now();
+      const canonical = await host.request("canonicalize", { type: "scripted-item", url: "scripted://items/a", deadline: Date.now() + 1000 }, Date.now() + 1000);
+      assert.deepEqual(canonical, { key: "scripted-item:a", locator: { id: "a" }, url: "scripted://items/a" });
+      assert.ok(Date.now() - started < 500, "canonicalize did not wait for a read");
+      const results = await Promise.allSettled(reads);
+      assert.deepEqual(results.map((r) => r.status), ["fulfilled", "rejected", "rejected"], "reads use one slot at a time, so the queued ones reach their deadline");
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("sends declared local methods outside the concurrency slots", async () => {
+    const dir = copyPlugin(scripted, (manifest) => { manifest.concurrency = 1; });
+    const run = async (capabilities: Record<string, unknown>) => {
+      const stateDir = tempDir();
+      writeFileSync(join(stateDir, "behavior.json"), JSON.stringify({ read: "hang", capabilities }));
+      const { manifest } = loadManifest(dir);
+      const host = new PluginHost({
+        name: manifest.name, dir, manifest, stateDir, logFile: join(stateDir, "plugin.log"), log: silentLogger,
+        verify: () => [], disable: () => {}, onNotification: () => {}, timings: { cancelGraceMs: 5000 },
+      });
+      try {
+        const read = readParams(2000);
+        const pending = host.request("read", read, read["deadline"] as number).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const deadline = Date.now() + 300;
+        const outcome = await host.request("canonicalize", { type: "scripted-item", url: "scripted://items/a", deadline }, deadline)
+          .then(() => "answered", (error: Error) => error.message);
+        await pending;
+        return outcome;
+      } finally {
+        await host.close();
+      }
+    };
+    assert.match(await run({}), /timed out waiting for a free plugin slot/);
+    assert.equal(await run({ localMethods: ["canonicalize"] }), "answered");
+  });
+
   it("restarts after a crash with backoff and disables the plugin after repeated crashes", async () => {
     const { host, disabled } = scriptedHost({ backoffMs: 50, maxCrashes: 3, crashWindowMs: 60_000 }, { read: "crash" });
     try {

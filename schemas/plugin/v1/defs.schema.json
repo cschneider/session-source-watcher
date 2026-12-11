@@ -195,6 +195,10 @@
         "recognize": {
           "description": "Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host",
           "type": "boolean"
+        },
+        "localMethods": {
+          "description": "Sends a plugin's declared localMethods outside its concurrency slots",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -710,6 +714,20 @@
         "recognize": {
           "description": "Answers recognize: which of its types a URL its patterns match belongs to",
           "type": "boolean"
+        },
+        "localMethods": {
+          "description": "Methods the plugin answers from the request and local state, without provider calls; the daemon sends them outside the concurrency slots and the plugin does not count them against its concurrency",
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "recognize",
+              "canonicalize",
+              "resolveAccount",
+              "accounts.describe"
+            ]
+          }
         }
       },
       "additionalProperties": false
