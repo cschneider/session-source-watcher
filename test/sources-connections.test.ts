@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -371,8 +371,50 @@ describe("sources and connections", () => {
       assert.equal(find(await cli.request<ConnectionView[]>("connections.list"), "sample:tester").auth.state, "none");
       assert.equal((await cli.request<SourceView>("sources.enable", { id: "sample" })).enabled, true);
       await assert.rejects(cli.request("sources.enable", { id: "nothing" }), (error: RemoteError) => /No source named nothing/.test(error.message));
+
+      // A call-budget window past its reset no longer counts.
+      h.clock.advance(3_600_001);
+      assert.equal(find(await cli.request<ConnectionView[]>("connections.list"), "sample:tester").budget, null);
     } finally {
       chat.close();
+      cli.close();
+    }
+  });
+
+  it("keeps one GitHub connection when the mapping spells the login with different capitalization", async () => {
+    writeFileSync(join(h.paths.stateDir, "github-accounts.json"), JSON.stringify({ accounts: { "github.com/oss": "OSS-User" } }));
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const cli = await user(h.paths);
+    try {
+      await chat.request("watch.add", { source: "gh://github.com/oss/c" });
+      const connections = (await cli.request<ConnectionView[]>("connections.list")).filter((c) => c.source === "github");
+      assert.equal(connections.length, 1, connections.map((c) => c.id).join(", "));
+      assert.equal(connections[0]!.watches, 1);
+      assert.deepEqual(connections[0]!.covers, ["github.com/oss"]);
+    } finally {
+      chat.close();
+      cli.close();
+    }
+  });
+
+  it("addresses a plugin named github as plugin:github, apart from the built-in GitHub source", async () => {
+    const copy = join(dir, "github-plugin");
+    cpSync(join(process.cwd(), "examples/plugin-sample"), copy, { recursive: true });
+    const manifest = JSON.parse(readFileSync(join(copy, "plugin.json"), "utf8")) as { name: string };
+    manifest.name = "github";
+    writeFileSync(join(copy, "plugin.json"), JSON.stringify(manifest));
+    installPlugin(h.paths, copy, []);
+    await h.daemon.plugins.reload();
+    const cli = await user(h.paths);
+    try {
+      const ids = (await cli.request<SourceView[]>("sources.list")).map((source) => [source.id, source.kind]);
+      assert.deepEqual(ids, [["github", "builtin"], ["plugin:github", "plugin"]]);
+      const plugin = await cli.request<SourceView>("sources.disable", { id: "plugin:github" });
+      assert.equal(plugin.kind, "plugin");
+      assert.equal(plugin.enabled, false);
+      const builtin = (await cli.request<SourceView[]>("sources.list")).find((source) => source.id === "github")!;
+      assert.equal(builtin.enabled, true, "disabling the plugin leaves the built-in source alone");
+    } finally {
       cli.close();
     }
   });

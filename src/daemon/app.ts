@@ -439,7 +439,7 @@ export class App {
       const hasRead = this.store.get<{ n: number }>("SELECT count(*) AS n FROM checkpoints WHERE group_id = ?", group.id)!.n > 0;
       this.store.run(
         `INSERT INTO subscriptions (id, binding_id, group_id, changes_json, policy_json, origin, reason, baseline, state, generation, revision, baselined_at, expires_at, created_at, active_until, delivery, structured_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 1, NULL, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, NULL, ?, ?, ?, ?, ?)`,
         id,
         binding.id,
         group.id,
@@ -448,6 +448,7 @@ export class App {
         actor.role,
         params.reason,
         params.baseline ?? "current",
+        this.liveState(binding.id),
         expiresAt,
         now,
         this.usesActivePolling(adapter.type) ? now + this.settings.activeWindowSeconds * 1000 : null,
@@ -554,6 +555,12 @@ export class App {
     this.store.run("UPDATE subscriptions SET baselined_at = ? WHERE id = ?", now, subscription.id);
   }
 
+  /** The state a watch takes when it becomes live: archived and done sessions keep theirs suspended. */
+  private liveState(bindingId: string): "active" | "suspended" {
+    const status = this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status;
+    return status === "archived" || status === "done" ? "suspended" : "active";
+  }
+
   /** A completed group polls again once one of its watches is live again. */
   reopenGroup(groupId: string, now: number): void {
     this.store.run(
@@ -571,8 +578,8 @@ export class App {
     const affected = new Set<string>();
     const rules: Array<[string, string, string, number]> = [
       // Paused watches stay paused when the session is archived or done, but expire on the same clock.
-      ["archived", "'suspended', 'paused'", "session-archived", this.settings.archivedWatchExpiryDays],
-      ["done", "'suspended', 'paused'", "session-done", this.settings.archivedWatchExpiryDays],
+      ["archived", "'active', 'suspended', 'paused'", "session-archived", this.settings.archivedWatchExpiryDays],
+      ["done", "'active', 'suspended', 'paused'", "session-done", this.settings.archivedWatchExpiryDays],
       ["disconnected", "'active', 'paused'", "session-gone", this.settings.disconnectedWatchExpiryDays],
     ];
     this.store.tx(() => {
@@ -635,6 +642,7 @@ export class App {
       else if (row.b_status === "done") reason = "session-done";
       else if (row.b_status === "disconnected") reason = "session-gone";
       if (!reason || since > before) continue;
+      if (!dryRun && params.watches && !params.watches.includes(watchLabel(row.id))) continue;
       (candidates[reason] ??= []).push({
         watch: watchLabel(row.id), session: row.binding_id, source: sourceLabel(row.source_key, row.source_url, row.source_type),
         state: row.state, ...(row.end_reason ? { endReason: row.end_reason } : {}), since: iso(since)!,
@@ -740,13 +748,18 @@ export class App {
       this.store.run(
         `UPDATE subscriptions SET changes_json = ?, policy_json = ?, reason = COALESCE(?, reason), expires_at = ?,
            evidence_fingerprint = CASE WHEN state = 'expired' AND delivery = 'structured' THEN NULL ELSE evidence_fingerprint END,
-           state = CASE WHEN state = 'expired' THEN 'active' ELSE state END, revision = revision + 1 WHERE id = ?`,
+           end_reason = CASE WHEN state = 'expired' THEN NULL ELSE end_reason END,
+           ended_at = CASE WHEN state = 'expired' THEN NULL ELSE ended_at END,
+           state = CASE WHEN state = 'expired' THEN ? ELSE state END, revision = revision + 1 WHERE id = ?`,
         JSON.stringify(changes),
         JSON.stringify(policy),
         params.reason,
         expiresAt,
+        this.liveState(subscription.binding_id),
         subscription.id,
       );
+      // Renewing an expired watch makes it live again, so its group, completed meanwhile, polls again.
+      if (subscription.state === "expired") this.reopenGroup(group.id, this.clock.now());
       this.refreshCadence(group.id);
       if (subscription.state === "expired" && subscription.delivery === "structured") this.scheduleWake(group.id, this.clock.now());
       this.audit(actor, "watch.update", subscription.id, { changes, policy });
@@ -772,7 +785,8 @@ export class App {
         this.store.run("UPDATE subscriptions SET state = 'paused', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
         this.invalidateUnsent(subscription.id);
       } else if (!paused && subscription.state === "paused") {
-        this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1, evidence_fingerprint = NULL WHERE id = ?", subscription.id);
+        this.store.run("UPDATE subscriptions SET state = ?, revision = revision + 1, evidence_fingerprint = NULL WHERE id = ?",
+          this.liveState(subscription.binding_id), subscription.id);
         if (subscription.delivery === "structured") this.scheduleWake(subscription.group_id, this.clock.now());
       } else {
         throw refuse(`Watch ${watchLabel(subscription.id)} is ${subscription.state}.`);
@@ -818,7 +832,7 @@ export class App {
         this.clock.now(),
       );
       this.refreshCadence(subscription.group_id);
-      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, previousReason: subscription.end_reason, reason });
+      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, previousReason: subscription.end_reason, previousEndedAt: subscription.ended_at, reason });
       return watchLabel(subscription.id);
     }
   }
@@ -847,12 +861,13 @@ export class App {
       if (!removal || removal.at < now - RESTORE_WINDOW_MS || removal.actor !== name) {
         throw refuse(`The removal of ${watchLabel(subscription.id)} can no longer be undone.`, ERR.refused);
       }
-      const detail = json<{ previous?: string; previousReason?: string | null }>(removal.detail_json, {});
-      const previous = ["active", "paused", "suspended", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
+      const detail = json<{ previous?: string; previousReason?: string | null; previousEndedAt?: number | null }>(removal.detail_json, {});
+      const recorded = ["active", "paused", "suspended", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
+      const previous = recorded === "active" ? this.liveState(binding.id) : recorded;
       const live = ["active", "paused", "suspended"].includes(previous);
       this.store.run(
         "UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1, end_reason = ?, ended_at = ? WHERE id = ?",
-        previous, live ? null : detail.previousReason ?? null, live ? null : subscription.ended_at, subscription.id,
+        previous, live ? null : detail.previousReason ?? null, live ? null : detail.previousEndedAt ?? subscription.ended_at, subscription.id,
       );
       if (live) this.reopenGroup(subscription.group_id, now);
       const generation = this.store.get<{ generation: number }>("SELECT generation FROM subscriptions WHERE id = ?", subscription.id)!.generation;
@@ -1019,7 +1034,7 @@ export class App {
       } : {}),
       origin: subscription.origin as "user" | "agent",
       reason: subscription.reason,
-      ...(subscription.end_reason ? { endReason: subscription.end_reason } : {}),
+      ...(subscription.end_reason && ["expired", "completed", "removed"].includes(subscription.state) ? { endReason: subscription.end_reason } : {}),
       state: subscription.state,
       health: group.health,
       revision: subscription.revision,

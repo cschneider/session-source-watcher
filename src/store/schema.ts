@@ -261,8 +261,10 @@ ALTER TABLE observations ADD COLUMN subscription_id TEXT REFERENCES subscription
 -- Why and when a watch stopped, when a session entered its current status, and when a group completed.
 ALTER TABLE subscriptions ADD COLUMN end_reason TEXT;
 ALTER TABLE subscriptions ADD COLUMN ended_at INTEGER;
-UPDATE subscriptions SET ended_at = COALESCE((SELECT max(at) FROM audit a WHERE a.subscription_id = subscriptions.id), created_at)
- WHERE state IN ('removed', 'expired', 'completed');
+-- A removal is audited; when an older watch expired or completed is unknown, so its retention starts now.
+UPDATE subscriptions SET ended_at = COALESCE((SELECT max(at) FROM audit a WHERE a.subscription_id = subscriptions.id AND a.action = 'watch.remove'), created_at)
+ WHERE state = 'removed';
+UPDATE subscriptions SET ended_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE state IN ('expired', 'completed');
 ALTER TABLE bindings ADD COLUMN status_since INTEGER;
 UPDATE bindings SET status_since = last_seen_at;
 ALTER TABLE collection_groups ADD COLUMN completed_at INTEGER;

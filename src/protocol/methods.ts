@@ -84,6 +84,8 @@ export const pruneParams = sessionScope.extend({
   source: z.string().min(1).max(2000).optional(),
   /** Minimum age such as 7d or 12h, measured from the session's archive or disconnect, or the watch's end. */
   olderThan: z.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional(),
+  /** Remove only these previewed candidates (watch labels); a watch that became eligible since is left alone. */
+  watches: z.array(z.string().min(1).max(100)).max(10_000).optional(),
 });
 export type PruneParams = z.infer<typeof pruneParams>;
 
@@ -313,8 +315,8 @@ export interface DaemonInfo {
   settings: Record<string, unknown>;
 }
 
-/** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name. */
-export const sourceRef = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
+/** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name (`plugin:github` for a plugin named github). */
+export const sourceRef = z.object({ id: z.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
 
 /** One entry of `sources.list`: GitHub (built in) or an installed plugin. */
 export interface SourceView {

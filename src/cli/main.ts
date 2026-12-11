@@ -392,9 +392,11 @@ async function main(argv: string[]): Promise<void> {
           out(preview, printPrune);
           break;
         }
-        printPrune(preview);
+        printPrune(preview, false);
         await confirm(`Remove these ${total} watches?`);
-        out(await connection.request<PruneResult>("watch.prune", { ...params, dryRun: false }), (result: PruneResult) =>
+        // Only the watches shown and confirmed; one that became eligible meanwhile stays.
+        const watches = Object.values(preview.candidates).flat().map((candidate) => candidate.watch);
+        out(await connection.request<PruneResult>("watch.prune", { ...params, dryRun: false, watches }), (result: PruneResult) =>
           console.log(`Removed ${result.removed} watches; each can be restored for a minute.`));
         break;
       }
@@ -440,7 +442,7 @@ function printConnections(connections: ConnectionView[]): void {
   for (const c of connections) if (c.problem?.fix) console.log(`${c.id}: ${c.problem.state === "denied" ? "access denied" : "needs sign-in"} since ${c.problem.since}; fix: ${c.problem.fix}`);
 }
 
-function printPrune(result: PruneResult): void {
+function printPrune(result: PruneResult, hint = true): void {
   const reasons = Object.entries(result.candidates);
   if (!reasons.length) {
     console.log("Nothing to prune.");
@@ -450,5 +452,5 @@ function printPrune(result: PruneResult): void {
     console.log(`${reason} (${list.length})`);
     for (const c of list) console.log(`  ${c.watch}  ${c.state}${c.endReason ? ` (${c.endReason})` : ""}  since ${c.since}  ${c.source}  session ${c.session}`);
   }
-  if (result.dryRun) console.log("Dry run; add --apply to remove them.");
+  if (result.dryRun && hint) console.log("Dry run; add --apply to remove them.");
 }
