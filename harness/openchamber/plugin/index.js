@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.29" : "dev";
+var RELEASE = true ? "0.6.30" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4550,6 +4550,7 @@ var reconcileInput = reconciliationPacket.extend({ sentAt: external_exports.numb
 var addInput = watchAddParams.pick({ source: true, reason: true, changes: true, policy: true });
 var updateInput = watchUpdateParams.pick({ watch: true, expectedRevision: true, reason: true, changes: true, policy: true }).required({ expectedRevision: true });
 var refInput = watchRef.pick({ watch: true, expectedRevision: true }).required();
+var SUCCEEDED = "session.execution.succeeded";
 function properties(required, fields = {}) {
   return { type: "object", required, properties: fields, additionalProperties: false };
 }
@@ -4604,6 +4605,8 @@ var Adapter = class {
   bindings = /* @__PURE__ */ new Map();
   replacedDaemon = false;
   enrolled = /* @__PURE__ */ new Set();
+  /** Archived sessions whose archive the daemon has recorded; they hold no connection. */
+  archived = /* @__PURE__ */ new Set();
   work = /* @__PURE__ */ new Map();
   controller = new AbortController();
   identity;
@@ -4676,7 +4679,12 @@ var Adapter = class {
       this.refreshing = false;
     }
   }
-  async sync(id2) {
+  /**
+   * Bind a session, or keep its binding current. An archived session holds no connection: the
+   * daemon keeps its archived state while it is disconnected, deliveries to it are not admitted
+   * anyway, and unarchiving (or a watch tool call, `keep`) binds it again.
+   */
+  async sync(id2, keep = false) {
     if (this.controller.signal.aborted || !activation(this.paths).active) throw new Error("The watcher is disabled or unloaded");
     const session = await this.host.session.get({ sessionID: id2 }, { signal: AbortSignal.timeout(5e3) });
     if (session.id !== id2) throw new Error("OpenCode returned a different session");
@@ -4687,8 +4695,16 @@ var Adapter = class {
         await existing.connection.request("session.lifecycle", { state: archived ? "archived" : "resumed" });
         existing.archived = archived;
       }
+      if (archived && !keep) {
+        existing.connection.close();
+        this.bindings.delete(id2);
+        this.archived.add(id2);
+        return void 0;
+      }
       return existing;
     }
+    if (archived && !keep && this.archived.has(id2)) return void 0;
+    if (!archived) this.archived.delete(id2);
     const hostId = await this.identity;
     const envCommand = process.env.SSW_DAEMON_COMMAND;
     const daemonCommand = envCommand ? external_exports.array(external_exports.string()).nonempty().parse(JSON.parse(envCommand)) : ["node", fileURLToPath(new URL("./ssw.mjs", import.meta.url)), "daemon"];
@@ -4725,6 +4741,11 @@ var Adapter = class {
       binding = { connection, epoch: result.epoch, archived };
       await connection.request("session.lifecycle", { state: archived ? "archived" : "resumed" });
       if (this.controller.signal.aborted) throw new Error("OpenCode watcher plugin has unloaded");
+      if (archived && !keep) {
+        connection.close();
+        this.archived.add(id2);
+        return void 0;
+      }
       this.bindings.set(id2, binding);
       return binding;
     } catch (error) {
@@ -4732,8 +4753,13 @@ var Adapter = class {
       throw error;
     }
   }
+  async bound(id2) {
+    const binding = await this.sync(id2, true);
+    if (!binding) throw new Error("The session could not be bound");
+    return binding;
+  }
   async request(id2, method, params) {
-    const { connection } = await this.sync(id2);
+    const { connection } = await this.bound(id2);
     if (!this.enrolled.has(id2)) {
       await this.host.storage.set(`${prefix}${id2}`, id2);
       this.enrolled.add(id2);
@@ -4745,9 +4771,18 @@ var Adapter = class {
         throw error;
       }
       connection.close();
-      const current = await this.sync(id2);
+      const current = await this.bound(id2);
       return current.connection.request(method, params);
     }
+  }
+  /** Reports a turn: a user prompt starts one, so a session marked done continues. */
+  turn(id2, state) {
+    if (!this.enrolled.has(id2)) return;
+    void this.serial(id2, async () => {
+      const binding = this.bindings.get(id2);
+      if (binding && !binding.connection.isClosed) await binding.connection.request("session.lifecycle", { state });
+    }).catch(() => {
+    });
   }
   async run(id2, tool, input) {
     await this.ready;
@@ -4768,7 +4803,7 @@ var Adapter = class {
   async events(host, signal) {
     try {
       await this.ready;
-      const types = ["session.inbox.delivered", "session.inbox.cancelled", "session.archived", "session.unarchived", "session.deleted"];
+      const types = ["session.inbox.delivered", "session.inbox.cancelled", "session.archived", "session.unarchived", "session.deleted", SUCCEEDED];
       if (signal.aborted) return;
       for await (const event of host.event.subscribe({ types, signal })) {
         const id2 = event.data.sessionID;
@@ -4783,6 +4818,10 @@ var Adapter = class {
             this.enrolled.delete(id2);
             await this.host.storage.remove(`${prefix}${id2}`);
             await this.host.storage.remove(`receipt/${id2}`);
+            return;
+          }
+          if (event.type === SUCCEEDED) {
+            if (binding && !binding.connection.isClosed) await binding.connection.request("session.lifecycle", { state: "idle" });
             return;
           }
           if (event.data.inboxID) {
@@ -4808,11 +4847,12 @@ var Adapter = class {
     this.bindings.clear();
   }
 };
-var adapter;
+var shared = Symbol.for(`session-source-watcher.opencode.adapter@${RELEASE}`);
+var registry = globalThis;
 var plugin_default = {
   id: "session-source-watcher",
   async setup(host) {
-    const current = adapter ??= new Adapter(host);
+    const current = registry[shared] ??= new Adapter(host);
     current.hosts.add(host);
     const events = new AbortController();
     const dispose = () => {
@@ -4820,13 +4860,14 @@ var plugin_default = {
       current.hosts.delete(host);
       if (!current.hosts.size) {
         current.close();
-        if (adapter === current) adapter = void 0;
+        if (registry[shared] === current) delete registry[shared];
       }
     };
     try {
       await host.session.hook("context", (event) => {
         if (current.enabled) event.system.push({ type: "text", text: guide });
       });
+      await host.session.hook("prompt", (event) => current.turn(event.sessionID, "busy"));
       await host.tool.transform((editor) => {
         for (const tool of tools) {
           const { name, description, input } = tool;

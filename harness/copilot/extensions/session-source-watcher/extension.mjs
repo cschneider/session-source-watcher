@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.29" : "dev";
+    RELEASE = true ? "0.6.30" : "dev";
   }
 });
 
@@ -5630,6 +5630,8 @@ ${PANEL_HINT}`;
     session.on((event) => {
       tracker.observe(event);
       if (event.type === "session.idle") void agent?.request("session.lifecycle", { state: "idle" }).catch(() => {
+      });
+      if (event.type === "user.message") void agent?.request("session.lifecycle", { state: "busy" }).catch(() => {
       });
       const traced = event;
       if (/^(session\.idle|assistant\.idle|user\.message|abort|session\.mode_changed|session\.resume)$/.test(traced.type)) {
