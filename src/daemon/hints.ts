@@ -34,8 +34,8 @@ export class Hints {
       if (!adapter.hints || this.app.sourceDisabled(adapter.type)) continue;
       const now = this.clock.now();
       if ((this.nextAt.get(adapter.type) ?? 0) > now) continue;
-      const rows = this.store.all<{ source_key: string; locator_json: string; account: string; read_at: number | null }>(
-        `SELECT g.source_key, g.locator_json, g.account,
+      const rows = this.store.all<{ source_key: string; locator_json: string; account: string; budget_key: string | null; read_at: number | null }>(
+        `SELECT g.source_key, g.locator_json, g.account, g.budget_key,
            (SELECT c.complete_through FROM checkpoints c WHERE c.group_id = g.id AND c.unit = 'state') AS read_at
          FROM collection_groups g
          WHERE g.source_type = ? AND g.state = 'active'
@@ -50,6 +50,7 @@ export class Hints {
         key: row.source_key,
         locator: JSON.parse(row.locator_json) as unknown,
         account: row.account,
+        ...(row.budget_key ? { budgetKey: row.budget_key } : {}),
         lastReadAt: row.read_at ?? 0,
       }));
       try {

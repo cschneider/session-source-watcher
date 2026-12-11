@@ -155,6 +155,20 @@ describe("source plugin terminal contract (protocol 1)", { timeout: 15_000 }, ()
     assert.equal(events[0]?.summary.what, "finished");
   });
 
+  it("reports an already-finished source once to a watch that keeps following it with until: []", async () => {
+    await add(client, { until: [] });
+    await read(false, verified);
+    await read(true, verified);
+    assert.equal((await list())[0]?.state, "active", "until: [] keeps the watch");
+    const first = await pending();
+    assert.equal(first.length, 1);
+    assert.equal(first[0]?.summary.what, "finished");
+    h.clock.advance(600_000);
+    await h.daemon.collect();
+    await h.daemon.collect();
+    assert.equal((await pending()).length, 1, "reported once");
+  });
+
   it("does not report a finish without a terminal event to a watch that saw the source open", async () => {
     await add();
     await read(false, {});
@@ -186,7 +200,10 @@ describe("source plugin terminal contract (protocol 1)", { timeout: 15_000 }, ()
     await add(client, { until: [] });
     await read(false);
     await read(true);
-    await quiet();
+    // Added after the source finished: told once, and the watch keeps following it.
+    const told = await pending();
+    assert.deepEqual(told.map((event) => event.summary.what), ["finished"]);
+    assert.equal((await list())[0]?.state, "active");
     const late = await FakeAdapter.connect(h.paths, "late");
     await add(late);
     // Let even a daemon that did not bring the new subscriber's read forward run its poll.
@@ -195,7 +212,7 @@ describe("source plugin terminal contract (protocol 1)", { timeout: 15_000 }, ()
     await quiet(late);
     await read(true, { ...verified, notify: true });
     await completed(late);
-    await quiet();
+    assert.deepEqual((await pending()).map((event) => event.id), told.map((event) => event.id), "no completion or second report for until: []");
   });
 
   for (const [scenario, rejected] of Object.entries({

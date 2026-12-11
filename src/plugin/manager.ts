@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { qualifiedAccount } from "../core/source.js";
 import type { Logger } from "../daemon/log.js";
 import type { SourceRegistry } from "../daemon/registry.js";
 import type { Paths } from "../protocol/paths.js";
@@ -220,10 +221,10 @@ export class PluginManager implements AccountStates {
   }
 
   /** A user retries an account's reads: forget its sign-in gap once; a read hitting it again records it again. */
-  clearGap(type: string, account: string): void {
+  clearGap(type: string, account: string, budgetKey?: string | null): void {
     for (const [id, entry] of this.entries) {
       if (!entry.adapters.some((adapter) => adapter.type === type)) continue;
-      this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND account = ? AND state IN ('sign-in-required', 'denied')", id, account);
+      this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND account = ? AND state IN ('sign-in-required', 'denied')", id, qualifiedAccount(id, account, budgetKey));
     }
   }
 
@@ -367,12 +368,13 @@ export class PluginManager implements AccountStates {
    */
   private applyDescribed(name: string, accounts: DescribedAccount[]): void {
     for (const account of accounts) {
-      const gap = this.get(name, account.account);
+      const key = qualifiedAccount(name, account.account, account.budgetKey);
+      const gap = this.get(name, key);
       if (account.state === "signin_required" || account.state === "denied") {
         const state = account.state === "denied" ? "denied" : "sign-in-required";
-        if (gap?.state !== state) this.set(name, account.account, state, account.message);
+        if (gap?.state !== state) this.set(name, key, state, account.message);
       } else if (account.state === "ready" && gap) {
-        this.set(name, account.account, "ready");
+        this.set(name, key, "ready");
       }
     }
   }
@@ -412,6 +414,10 @@ export class PluginManager implements AccountStates {
       if (result.state === "ready") {
         this.described.delete(name);
         this.set(name, result.account, "ready");
+        // The account's sign-in state on each of its servers.
+        for (const row of this.store.all<{ account: string }>("SELECT account FROM plugin_accounts WHERE plugin = ? AND account LIKE ?", name, `%/${result.account}`)) {
+          if (row.account.endsWith(`/${result.account}`)) this.set(name, row.account, "ready");
+        }
       }
       return result;
     } finally {
@@ -451,11 +457,11 @@ export class PluginManager implements AccountStates {
   }
 
   /** The sign-in gap of an account read by a plugin source type. */
-  accountGap(type: string, account: string): { plugin: string; hint: string; message?: string } | undefined {
+  accountGap(type: string, account: string, budgetKey?: string | null): { plugin: string; hint: string; message?: string } | undefined {
     for (const [name, entry] of this.entries) {
       const adapter = entry.adapters.find((candidate) => candidate.type === type);
       if (!adapter) continue;
-      const gap = this.get(name, account);
+      const gap = this.get(name, qualifiedAccount(name, account, budgetKey));
       return gap ? { plugin: name, hint: adapter.signInHint(), ...(gap.message ? { message: gap.message } : {}) } : undefined;
     }
     return undefined;

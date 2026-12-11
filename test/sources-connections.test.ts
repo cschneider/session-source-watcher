@@ -317,6 +317,80 @@ describe("sources and connections", () => {
     }
   });
 
+  it("drops units a GitHub read returns before they are due instead of rejecting the read", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      await chat.request("watch.add", { source: "gh://github.com/oss/a" });
+      await h.daemon.collect();
+      // Comments are not due; the source reads them anyway, as a notification-woken PR read does.
+      h.daemon.store.run("UPDATE checkpoints SET next_due_at = ? WHERE unit = 'comments'", h.clock.now() + 3_600_000);
+      h.source.items = [h.source.comment("1", "early")];
+      h.clock.advance(400_000);
+      await h.daemon.collect();
+      const group = h.daemon.store.get<{ health: string; last_error: string | null }>("SELECT health, last_error FROM collection_groups")!;
+      assert.equal(group.last_error, null);
+      assert.equal(group.health, "fresh");
+      assert.deepEqual(h.source.lastInput?.dueUnits, ["state"]);
+    } finally {
+      chat.close();
+    }
+  });
+
+  it("keeps a failed unit's error and rate limit when a GitHub source adds empty items to it", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      await chat.request("watch.add", { source: "gh://github.com/oss/a" });
+      const original = h.source.read.bind(h.source);
+      h.source.read = async (input) => ({
+        units: Object.fromEntries(input.dueUnits.map((unit) => [unit, { outcome: "failed", error: "rate limited", items: [] } as never])),
+        cache: input.cache, error: { kind: "rate-limit", message: "rate limited", retryAfterS: 600 },
+      });
+      await h.daemon.collect();
+      const group = h.daemon.store.get<{ last_error: string | null; next_run_at: number }>("SELECT last_error, next_run_at FROM collection_groups")!;
+      assert.match(group.last_error ?? "", /^rate-limit: rate limited/);
+      assert.ok(group.next_run_at >= h.clock.now() + 600_000);
+      h.source.read = original;
+    } finally {
+      chat.close();
+    }
+  });
+
+  it("keeps the sign-in state of one login per server", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const cli = await user(h.paths);
+    try {
+      // The same login on two servers.
+      (h.source as FakeGitHub).resolveAccount = async (locator?: { name: string }) => {
+        const { host } = locator as unknown as { host: string };
+        return { account: "same", budgetKey: githubBudgetKey(host, "same") };
+      };
+      await chat.request("watch.add", { source: "gh://git.corp.example.com/team/a" });
+      await chat.request("watch.add", { source: "gh://github.com/oss/b" });
+      await h.daemon.collect();
+      h.source.failFor.set("git.corp.example.com/team/a", { kind: "auth", message: "Bad credentials" });
+      h.clock.advance(400_000);
+      await h.daemon.collect();
+      h.source.items = [h.source.comment("2", "still read")];
+      h.clock.advance(400_000);
+      const reads = h.source.reads;
+      await h.daemon.collect();
+      assert.ok(h.source.reads > reads, "github.com is still read");
+      const health = h.daemon.store.all<{ source_key: string; health: string }>("SELECT source_key, health FROM collection_groups ORDER BY source_key");
+      assert.deepEqual(health.map((row) => [row.source_key, row.health]), [["git.corp.example.com/team/a", "blocked"], ["github.com/oss/b", "fresh"]]);
+      const connections = await cli.request<ConnectionView[]>("connections.list");
+      assert.equal(find(connections, "github:git.corp.example.com/same").auth.state, "signin_required");
+      assert.equal(find(connections, "github:github.com/same").auth.state, "ready");
+      // Signing in again on the failing server retries only there.
+      h.source.failFor.clear();
+      await cli.request("sources.accountsReload", { id: "github" });
+      await h.daemon.collect();
+      assert.equal(h.daemon.store.get<{ health: string }>("SELECT health FROM collection_groups WHERE source_key = 'git.corp.example.com/team/a'")!.health, "fresh");
+    } finally {
+      chat.close();
+      cli.close();
+    }
+  });
+
   it("keeps GitHub rate limits and backoff per server and login", async () => {
     const chat = await FakeAdapter.connect(h.paths, "chat");
     const cli = await user(h.paths);

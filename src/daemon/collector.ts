@@ -115,7 +115,7 @@ export class Collector {
       const directAuth = this.directAuthDeferrals.get(authKey);
       const authUntil = Math.max(directAuth?.credentialVersion === credentialVersion ? directAuth?.until ?? 0 : 0, watchAuthUntil);
       if (authUntil > now) {
-        const gap = this.app.accountGap(adapter.type, account);
+        const gap = this.app.accountGap(adapter.type, account, budgetKey);
         const message = gap ? `Source authentication is in backoff: ${gap.hint}` : "Source authentication is in backoff";
         return deferredEvidence(source, "auth", message, authUntil, now);
       }
@@ -129,7 +129,7 @@ export class Collector {
       const controller = new AbortController();
       const deadlineMs = readDeadlineMs(adapter);
       const read = this.readWithBudget(adapter, budgetKey, {
-        key, locator, account, now, signal: controller.signal, deadline: now + deadlineMs,
+        key, budgetKey, locator, account, now, signal: controller.signal, deadline: now + deadlineMs,
         dueUnits: adapter.units.map((unit) => unit.name), categories: adapter.categories,
         items: new Map(), checkpoints: new Map(), cache: {}, final: false,
         direct: true, structured: true, snapshotRequired: true, cadenceS: adapter.defaults.cadenceS, startedAt: now,
@@ -382,6 +382,7 @@ export class Collector {
     const deadlineMs = readDeadlineMs(adapter);
     const result = await this.readWithBudget(adapter, Collector.budgetKey(group), {
       key: group.source_key,
+      budgetKey: Collector.budgetKey(group),
       locator: json(group.locator_json, {}),
       account: group.account,
       dueUnits,
@@ -866,8 +867,9 @@ export class Collector {
     if (readGroup.state !== "final-sweep") {
       if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
         this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
-        // Watches whose first read finds the source already finished: the final read reports the finish once.
-        for (const subscription of matching) {
+        // Watches whose first read finds the source already finished: the final read reports the
+        // finish once, also to watches that keep following it with until: [].
+        for (const subscription of subscriptions) {
           if (subscription.delivery !== "chat" || subscription.first_read_at !== null) continue;
           this.store.run(
             `INSERT OR IGNORE INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, subscription_id)
@@ -888,16 +890,23 @@ export class Collector {
 
     // The confirmation belongs only to generations captured before the final read started.
     // Store their transitions with completion in the same transaction, before delivery runs.
-    for (const subscription of matching) {
+    // Watches that keep following the source (until: []) get only the report of a finish they
+    // were added after.
+    for (const subscription of subscriptions) {
       if (subscription.delivery !== "chat") continue;
+      const completes = matching.includes(subscription);
+      const marker = this.store.get<{ id: string }>(
+        "SELECT id FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'", current.id, `finished:${subscription.id}`);
+      if (!completes && !marker) continue;
       const changes = json<string[]>(subscription.changes_json, []);
       // A watch added to a source that had already finished hears about the finish once, even
       // when the source sends no terminal event.
-      const finished = !terminalEvent && this.store.get(
-        "SELECT 1 FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'", current.id, `finished:${subscription.id}`)
+      const finished = (!terminalEvent || !completes) && marker
         ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : undefined;
+      // Reported once: a watch that stays active must not hear about the same finish again.
+      if (marker && !completes) this.store.run("UPDATE observations SET kind = 'finished-on-add-reported' WHERE id = ?", marker.id);
       const event: { category: string; summary: Record<string, string | number>; urgency?: Urgency } | undefined =
-        terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
+        completes && terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
       if (event) {
         const { category, summary } = event;
         const policy = json<SubscriptionPolicy>(subscription.policy_json, {});

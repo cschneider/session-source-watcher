@@ -104,9 +104,9 @@ export class Daemon {
       (types, account) => this.app.wakeAccount(types, account),
       (types) => this.app.wakeInstalled(types),
       options.plugins ? options.plugins.timings : undefined, () => this.clock.now());
-    this.app.accountGap = (type, account) => this.plugins.accountGap(type, account);
+    this.app.accountGap = (type, account, budgetKey) => this.plugins.accountGap(type, account, budgetKey);
     for (const builtIn of options.builtIns ?? []) this.plugins.addBuiltIn(builtIn);
-    this.app.retryAccount = (type, account) => this.plugins.clearGap(type, account);
+    this.app.retryAccount = (type, account, budgetKey) => this.plugins.clearGap(type, account, budgetKey);
     this.pluginsReady = options.plugins === false ? Promise.resolve() : this.plugins.reload();
     for (const adapter of options.sources.all()) {
       for (const group of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {

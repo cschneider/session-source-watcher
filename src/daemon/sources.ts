@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Clock } from "../core/clock.js";
+import { qualifiedAccount } from "../core/source.js";
 import { setEnabled } from "../plugin/install.js";
 import type { PluginManager, PluginStatus } from "../plugin/manager.js";
 import type { ConnectionView, SourceView } from "../protocol/methods.js";
@@ -37,11 +38,7 @@ interface GroupStat {
 export function connectionKey(source: string, type: string, account: string, budgetKey: string | null): string {
   // Only a key that qualifies the account, such as `<server>/<account>`, splits it; a key shared by
   // several accounts (one identity with an account per service) or the default per type does not.
-  if (budgetKey && budgetKey !== `${type}:${account}` && budgetKey.startsWith(`${source}:`)) {
-    const key = budgetKey.slice(source.length + 1);
-    if (key !== account && key.endsWith(`/${account}`)) return key;
-  }
-  return account;
+  return budgetKey === `${type}:${account}` ? account : qualifiedAccount(source, account, budgetKey);
 }
 
 /**
@@ -256,8 +253,12 @@ export class Sources {
     for (const plugin of plugins) {
       for (const account of plugin.accounts) {
         const gap = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : undefined;
-        const matching = [...byId.values()].filter((entry) => entry.source === plugin.id && entry.account.toLowerCase() === account.account.toLowerCase());
-        const entries = matching.length ? matching : [connection(plugin, account.account, account.account)];
+        // A state per server (`<server>/<account>`) belongs to that connection; a plain account's to all of its connections.
+        const name = account.account.toLowerCase();
+        const matching = [...byId.values()].filter((entry) => entry.source === plugin.id &&
+          (entry.id.slice(plugin.id.length + 1).toLowerCase() === name || entry.account.toLowerCase() === name));
+        const plain = name.includes("/") ? account.account.slice(account.account.lastIndexOf("/") + 1) : account.account;
+        const entries = matching.length ? matching : [connection(plugin, account.account, plain)];
         for (const entry of entries) {
           if (gap) entry.auth = { ...entry.auth, state: gap, message: account.message };
           else if (!reported.has(entry.id) && account.state === "ready") entry.auth = { ...entry.auth, state: "ready", message: account.message };

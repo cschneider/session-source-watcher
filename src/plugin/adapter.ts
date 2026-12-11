@@ -2,7 +2,7 @@
 import { coreFields, unavailableSnapshot, validateSnapshot, type KindSnapshot } from "../core/evidenceKinds.js";
 import { validateJson } from "../core/jsonSchema.js";
 import type { Urgency } from "../core/model.js";
-import type { AccountRef, Canonical, HintGroup, HintResult, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../core/source.js";
+import { qualifiedAccount, type AccountRef, type Canonical, type HintGroup, type HintResult, type ObservedItem, type ReadInput, type ReadResult, type ReadUnit, type SourceAdapter, type UnitResult } from "../core/source.js";
 import { RemoteError } from "../protocol/connection.js";
 import { HostError, LIMITS, type SourceHost } from "./host.js";
 import { boundItemContext, PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
@@ -135,7 +135,7 @@ export class PluginSource implements SourceAdapter<unknown> {
     const capabilities = this.host.capabilities;
     if (this.host.disabled !== undefined || !capabilities) return { due: [], nextAt: now + 60_000 };
     if (!capabilities.hints) return { due: [], nextAt: now + 3_600_000 };
-    const ready = groups.filter((group) => !this.accounts.get(this.plugin, group.account));
+    const ready = groups.filter((group) => !this.accounts.get(this.plugin, qualifiedAccount(this.plugin, group.account, group.budgetKey)));
     if (!ready.length) return { due: [], nextAt: now + 60_000 };
     const deadline = now + HINTS_MS;
     const reply = await this.call("hints", {
@@ -187,7 +187,8 @@ export class PluginSource implements SourceAdapter<unknown> {
   }
 
   async read(input: ReadInput<unknown>): Promise<ReadResult> {
-    const gap = this.accounts.get(this.plugin, input.account);
+    const gapAccount = qualifiedAccount(this.plugin, input.account, input.budgetKey);
+    const gap = this.accounts.get(this.plugin, gapAccount);
     if (gap) {
       // Watches of an account that needs sign-in show the gap and record no observations.
       const what = gap.state === "denied" ? "access denied" : "sign-in required";
@@ -256,7 +257,7 @@ export class PluginSource implements SourceAdapter<unknown> {
     if (reply.rateLimit) result.rateLimit = reply.rateLimit;
     if (reply.error) {
       result.error = { kind: reply.error.kind, message: reply.error.message, ...(reply.error.retryAfterS ? { retryAfterS: reply.error.retryAfterS } : {}) };
-      if (reply.error.kind === "auth") this.accounts.set(this.plugin, input.account, "sign-in-required", reply.error.message);
+      if (reply.error.kind === "auth") this.accounts.set(this.plugin, gapAccount, "sign-in-required", reply.error.message);
     }
     if (reply.terminal !== undefined) {
       if (this.defaults.until.includes(reply.terminal)) result.terminal = reply.terminal;
@@ -276,7 +277,7 @@ export class PluginSource implements SourceAdapter<unknown> {
     if (error instanceof RemoteError) {
       const message = error.message.slice(0, 300);
       if (error.code === PLUGIN_ERR.signIn) {
-        this.accounts.set(this.plugin, input.account, "sign-in-required", message);
+        this.accounts.set(this.plugin, qualifiedAccount(this.plugin, input.account, input.budgetKey), "sign-in-required", message);
         return this.failed(input, { kind: "auth", message: `sign-in required: ${this.signInHint()}` }, "sign-in-required");
       }
       if (error.code === PLUGIN_ERR.notFound) return this.failed(input, { kind: "not-found", message }, "not-found");
