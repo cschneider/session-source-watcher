@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { connectDaemon } from "../protocol/client.js";
 import type { Connection } from "../protocol/connection.js";
-import type { ConnectionView, PendingView, PruneResult, SourceEvidence, SourceView, WatchView } from "../protocol/methods.js";
+import type { ConnectionAuthorizeProgress, ConnectionAuthorizeStarted, ConnectionView, PendingView, PruneResult, SourceEvidence, SourceView, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
@@ -38,7 +38,8 @@ Commands:
   sources [enable|disable|accounts-reload <id>]
                                        Sources (github and plugins); enable, disable or
                                        retry reads after a sign-in
-  connections                          One row per source and account: auth, budget, watches
+  connections [authorize <id>]         One row per source and account: auth, budget, watches;
+                                       authorize signs a connection in and waits until done
   plugin <install|enable|disable|remove|list|run|check> ...
                                        Source plugins; see "ssw plugin help"
   enable                               Let Copilot sessions use the watcher
@@ -355,6 +356,13 @@ async function main(argv: string[]): Promise<void> {
         break;
       }
       case "connections":
+        if (argument === "authorize") {
+          const id = positionals[2];
+          if (!id || positionals.length !== 3) throw new Error("Usage: ssw connections authorize <id>");
+          await authorizeConnection(connection, id, !!values.json);
+          break;
+        }
+        if (argument) throw new Error("Usage: ssw connections [authorize <id>]");
         out(await connection.request<ConnectionView[]>("connections.list"), printConnections);
         break;
       case "read": {
@@ -412,6 +420,43 @@ main(process.argv.slice(2)).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });
+
+/** Start a sign-in and print its steps until it is done or failed; Ctrl-C cancels it. */
+async function authorizeConnection(connection: Connection, id: string, json: boolean): Promise<void> {
+  let authorization: string | undefined;
+  const early: ConnectionAuthorizeProgress[] = [];
+  let finish: (step: ConnectionAuthorizeProgress["step"]) => void = () => {};
+  const finished = new Promise<ConnectionAuthorizeProgress["step"]>((resolve) => (finish = resolve));
+  const show = (progress: ConnectionAuthorizeProgress) => {
+    const { step } = progress;
+    if (json) console.log(JSON.stringify(progress));
+    else if (step.kind === "device_code") console.log(`Open ${step.verificationUri} and enter the code ${step.userCode} (expires ${new Date(step.expiresAt).toISOString()}).`);
+    else if (step.kind === "browser") console.log(`Open ${step.url}`);
+    else if (step.kind === "command") console.log(`${step.label ? `${step.label}\n` : ""}Run in a terminal: ${step.argv.join(" ")}`);
+    else if (step.kind === "waiting") console.log(step.message);
+    else if (step.kind === "done") console.log(`Signed in: ${progress.id}`);
+    else console.log(`Sign-in failed: ${step.message}`);
+    if (step.kind === "done" || step.kind === "failed") finish(step);
+  };
+  connection.onNotification = (method, params) => {
+    if (method !== "connection.authorize.progress") return;
+    const progress = params as ConnectionAuthorizeProgress;
+    if (authorization === undefined) early.push(progress);
+    else if (progress.authorization === authorization) show(progress);
+  };
+  const started = await connection.request<ConnectionAuthorizeStarted>("connections.authorize", { id });
+  authorization = started.authorization;
+  for (const progress of early.splice(0)) if (progress.authorization === authorization) show(progress);
+  const cancel = () => void connection.request("connections.authorize.cancel", { id: started.id }).catch(() => {});
+  process.once("SIGINT", cancel);
+  connection.onClose(() => finish({ kind: "failed", message: "The daemon closed the connection" }));
+  try {
+    const last = await finished;
+    if (last.kind === "failed") process.exitCode = 1;
+  } finally {
+    process.off("SIGINT", cancel);
+  }
+}
 
 function printSources(sources: SourceView[]): void {
   for (const source of sources) {

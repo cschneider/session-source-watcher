@@ -324,6 +324,35 @@ export interface DaemonInfo {
 /** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name (`plugin:github` for a plugin named github). */
 export const sourceRef = z.object({ id: z.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
 
+/** `connections.authorize` and `connections.authorize.cancel`: a `connections.list` ID. */
+export const connectionRef = z.object({ id: z.string().min(1).max(500) }).strict();
+
+/**
+ * A step of a running `connections.authorize`, for the user to act on. Sent only to the client
+ * that started it; never logged or persisted, and never carries a token.
+ */
+export type AuthorizeProgressStep =
+  | { kind: "device_code"; verificationUri: string; userCode: string; expiresAt: number }
+  | { kind: "browser"; url: string }
+  /** A command for the user to run in a terminal; the daemon does not run it. */
+  | { kind: "command"; argv: string[]; label?: string }
+  | { kind: "waiting"; message: string }
+  | { kind: "done" }
+  | { kind: "failed"; message: string };
+
+/** `connection.authorize.progress` notification: `id` is the connection, `authorization` what `connections.authorize` returned. */
+export interface ConnectionAuthorizeProgress {
+  id: string;
+  authorization: string;
+  step: AuthorizeProgressStep;
+}
+
+/** Result of `connections.authorize`; steps follow as `connection.authorize.progress`, ending with `done` or `failed`. */
+export interface ConnectionAuthorizeStarted {
+  id: string;
+  authorization: string;
+}
+
 /** One entry of `sources.list`: a plugin built into the daemon (GitHub) or an installed plugin. */
 export interface SourceView {
   id: string;

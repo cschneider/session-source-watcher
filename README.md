@@ -422,6 +422,7 @@ npx ssw service install            # run the daemon at login instead of on deman
 npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
 npx ssw sources                    # GitHub and installed plugins; enable|disable <id>
 npx ssw connections                # one row per source and account: auth, budget, watches
+npx ssw connections authorize <id> # sign a connection in; prints the steps and waits
 npx ssw disable                    # new sessions start without the watcher
 npx ssw enable                     # turn it back on
 ```
