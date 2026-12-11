@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { diffRead, type KnownItemState } from "../src/core/diff.js";
-import type { AccountRef, ReadInput, ReadResult, ReadUnit } from "../src/core/source.js";
+import type { AccountRef, ReadInput, ReadResult, ReadUnit, SourceAdapter } from "../src/core/source.js";
 import { CallBudgets } from "../src/daemon/budget.js";
 import { SourceRegistry } from "../src/daemon/registry.js";
 import type { WatchView } from "../src/protocol/methods.js";
@@ -51,6 +51,49 @@ describe("source registry", () => {
     assert.equal((await registry.resolve("remote://one")).key, "remote-record:one");
     await assert.rejects(registry.resolve("other://one"), /Not a test resource/);
     await assert.rejects(registry.resolve("remote://bad.url"), /Unsupported remote URL/);
+  });
+
+  it("lets a plugin choose among its matching types and warns when several claim a URL", async () => {
+    const url = "remote://shared";
+    const warnings = [] as string[];
+    const registry = new SourceRegistry();
+    registry.warn = (message) => warnings.push(message);
+    const typed = (type: string, plugin = "remote", recognize?: SourceAdapter["recognize"]) => {
+      const adapter: RemoteSource & Pick<SourceAdapter, "recognize"> = Object.assign(new RemoteSource(), { type, plugin });
+      adapter.matches = (candidate) => candidate === url;
+      if (recognize) adapter.recognize = recognize;
+      adapter.canonicalize = async () => ({ key: `${type}:shared`, locator: { name: "shared" }, url });
+      registry.register(adapter);
+      return adapter;
+    };
+    let answer: string | null = "remote-second";
+    const recognize = async (candidate: string) => {
+      assert.equal(candidate, url);
+      return answer;
+    };
+    typed("remote-first", "remote", recognize);
+    const second = typed("remote-second", "remote", recognize);
+    assert.equal((await registry.resolve(url)).adapter, second);
+    assert.deepEqual(warnings, []);
+
+    answer = "remote-unknown";
+    await assert.rejects(registry.resolve(url), /recognized the URL as remote-unknown, which is not one of its types/);
+    answer = null;
+    await assert.rejects(registry.resolve(url), /Unsupported source: remote:\/\/shared/);
+
+    answer = "remote-second";
+    typed("other-record", "other");
+    assert.equal((await registry.resolve(url)).adapter, second);
+    assert.deepEqual(warnings, ["Plugins remote, other all claim a URL; using remote"]);
+    assert.ok(warnings.every((message: string) => !message.includes(url)));
+
+    warnings.length = 0;
+    registry.unregister("remote-first");
+    registry.unregister("remote-second");
+    const firstOther = registry.get("other-record");
+    typed("other-second", "other");
+    assert.equal((await registry.resolve(url)).adapter, firstOther);
+    assert.deepEqual(warnings, ["Plugin other types other-record, other-second all match a URL; using other-record"]);
   });
 
   it("routes Slack URLs only to matching connectors and retains their failures", async () => {

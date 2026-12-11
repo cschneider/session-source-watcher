@@ -13,6 +13,8 @@ function isSlackUrl(input: string): boolean {
 
 export class SourceRegistry {
   private readonly adapters = new Map<string, SourceAdapter>();
+  /** Reports URLs that more than one plugin or type claims; receives identifiers only, never the URL. */
+  warn: (message: string) => void = () => {};
 
   register(adapter: SourceAdapter): void {
     this.adapters.set(adapter.type, adapter);
@@ -51,7 +53,7 @@ export class SourceRegistry {
     const all = this.all();
     const candidates = type
       ? [this.get(type)]
-      : [...(slack ? [] : this.builtIn()), ...all.filter((adapter) => adapter.plugin && !adapter.inProcess && adapter.matches?.(input))];
+      : [...(slack ? [] : this.builtIn()), ...await this.claim(all.filter((adapter) => adapter.plugin && !adapter.inProcess && adapter.matches?.(input)), input, signal)];
     let failure: string | undefined;
     for (const adapter of candidates) {
       try {
@@ -67,6 +69,32 @@ export class SourceRegistry {
       throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
     }
     throw new Error(failure ?? `Unsupported source: ${input}`);
+  }
+
+  /**
+   * Of the plugin types whose URL patterns match, the one to canonicalize with. Each plugin with
+   * matching types chooses among them through `recognize`; a plugin that does not answer it gets
+   * its first matching type. When several plugins, or several types without a choice, claim the
+   * URL, the first wins and a warning names them.
+   */
+  private async claim(matching: SourceAdapter[], url: string, signal?: AbortSignal): Promise<SourceAdapter[]> {
+    const byPlugin = new Map<string, SourceAdapter[]>();
+    for (const adapter of matching) byPlugin.set(adapter.plugin!, [...(byPlugin.get(adapter.plugin!) ?? []), adapter]);
+    const claimed: SourceAdapter[] = [];
+    for (const [plugin, types] of byPlugin) {
+      const answer = await types[0]!.recognize?.(url, signal);
+      if (answer === null) continue;
+      if (answer === undefined) {
+        if (types.length > 1) this.warn(`Plugin ${plugin} types ${types.map((adapter) => adapter.type).join(", ")} all match a URL; using ${types[0]!.type}`);
+        claimed.push(types[0]!);
+        continue;
+      }
+      const chosen = types.find((adapter) => adapter.type === answer);
+      if (!chosen) throw new Error(`${plugin}: recognized the URL as ${answer}, which is not one of its types matching it`);
+      claimed.push(chosen);
+    }
+    if (claimed.length > 1) this.warn(`Plugins ${claimed.map((adapter) => adapter.plugin).join(", ")} all claim a URL; using ${claimed[0]!.plugin}`);
+    return claimed.slice(0, 1);
   }
 }
 

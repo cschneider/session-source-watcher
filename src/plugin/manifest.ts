@@ -158,15 +158,10 @@ export function loadManifest(dir: string): LoadedManifest {
     if (!script || !existsSync(script) || lstatSync(script).isSymbolicLink()) problems.push("plugin.json.command: node needs a script in the plugin directory");
   }
   const types = new Set<string>();
-  const hosts = new Set<string>();
   const schemas = new Map<string, Record<string, unknown>>();
   for (const source of manifest.sources) {
     if (types.has(source.type)) problems.push(`sources: duplicate type ${source.type}`);
     types.add(source.type);
-    for (const host of source.hosts) {
-      if (hosts.has(host)) problems.push(`sources.${source.type}.hosts: ${host} is claimed by another type of this plugin`);
-      hosts.add(host);
-    }
     problems.push(...sourceRules(manifest.name, source, dir, schemas));
   }
   if (problems.length) throw new ManifestError(problems.join("; "));

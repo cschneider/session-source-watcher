@@ -9,6 +9,8 @@ import { boundItemContext, PLUGIN_ERR, type Manifest, type ManifestSource, type 
 
 /** How long canonicalization and account resolution may take inside the plugin. */
 const RESOLVE_MS = 25_000;
+/** `recognize` only parses the URL. */
+const RECOGNIZE_MS = 5_000;
 /** How long a `hints` request may take; the daemon's hint loop aborts after 15 seconds. */
 const HINTS_MS = 14_000;
 
@@ -146,6 +148,18 @@ export class PluginSource implements SourceAdapter<unknown> {
     }, deadline) as HintResult;
     const keys = new Set(ready.map((group) => group.key));
     return { due: [...new Set(reply.due)].filter((key) => keys.has(key)), nextAt: reply.nextAt };
+  }
+
+  async recognize(url: string): Promise<string | null | undefined> {
+    try {
+      if (!this.host.capabilities) await this.host.start();
+      if (!this.host.capabilities?.recognize) return undefined;
+      const deadline = this.now() + RECOGNIZE_MS;
+      return (await this.call("recognize", { url, deadline }, deadline) as { type: string }).type;
+    } catch (error) {
+      if (error instanceof RemoteError && error.code === PLUGIN_ERR.params) return null;
+      throw new PluginError(this.describe(error));
+    }
   }
 
   async canonicalize(input: unknown): Promise<Canonical> {

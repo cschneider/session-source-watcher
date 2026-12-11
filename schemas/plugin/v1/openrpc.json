@@ -664,6 +664,62 @@
       "x-notification": false
     },
     {
+      "name": "recognize",
+      "summary": "Which of the plugin's types a URL belongs to, by parsing alone, before canonicalize. Capability recognize.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "url",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/recognize.params.schema.json#/properties/url"
+          }
+        },
+        {
+          "name": "deadline",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/recognize.params.schema.json#/properties/deadline"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/recognize.result.schema.json"
+        }
+      },
+      "errors": [
+        {
+          "code": -32602,
+          "message": "The plugin does not recognize the URL"
+        }
+      ],
+      "examples": [
+        {
+          "name": "recognized",
+          "params": [
+            {
+              "name": "url",
+              "value": "https://records.example.com/r/one"
+            },
+            {
+              "name": "deadline",
+              "value": 1764496697000
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "type": "sample-record"
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
       "name": "hints",
       "summary": "Which watched sources changed since their last complete read, from a cheap provider feed. Capability hints.",
       "paramStructure": "by-name",
