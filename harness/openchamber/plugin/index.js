@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.21" : "dev";
+var RELEASE = true ? "0.6.22" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4447,6 +4447,7 @@ var progressParams = external_exports.object({
   reason: external_exports.string().max(500).optional()
 });
 var pluginRef = external_exports.object({ name: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
+var sourceRef = external_exports.object({ id: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
 
 // src/adapters/watch-guide.ts
 var ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add before opening, updating or asking about it. First apply any explicit watch policy in the user's request or locally installed session guidance; pass it on watch_add so it is in effect for the first read. Use source defaults otherwise. This includes built-in source types and source types provided by installed plugins. Give a short reason.

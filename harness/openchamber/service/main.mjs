@@ -4392,6 +4392,7 @@ var progressParams = external_exports.object({
   reason: external_exports.string().max(500).optional()
 });
 var pluginRef = external_exports.object({ name: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
+var sourceRef = external_exports.object({ id: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
 
 // src/adapters/openchamber/service.ts
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
