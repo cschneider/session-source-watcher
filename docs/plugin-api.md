@@ -284,10 +284,11 @@ declare it to choose a type, and lets types of one plugin share a host.
 
 ### Routing a URL
 
-For `watch.add` without a type, the daemon asks every plugin with a type whose
-`urlPatterns` match the URL. A plugin with the capability `recognize` names the
-type, or declines; a plugin without it gets its first matching type, in manifest
-order. When more than one plugin claims the URL, or one plugin without
+For `watch.add` without a type, every plugin with a type whose `urlPatterns`
+match the URL claims it. A plugin with one matching type claims it with that
+type. A plugin with several matching types and the capability `recognize` is
+asked to name the type, or declines; without the capability, or when it does not
+answer in time, it gets its first matching type, in manifest order. When more than one plugin claims the URL, or one plugin without
 `recognize` has several matching types, the first claim wins and the daemon
 logs a warning that names the plugins and types, never the URL. The chosen
 type's `canonicalize` then runs as usual.
@@ -298,7 +299,8 @@ Capability `recognize`. `{url, deadline}` → `{type}`. Decide by parsing alone,
 without provider calls: name one of your types whose `urlPatterns` match the
 URL, or throw `-32602` when you do not handle it. Use it when types share a
 host and their patterns overlap, or when the URL alone decides the type better
-than the order of your types. The daemon allows 5 seconds.
+than the order of your types. The daemon asks only when several of your types
+match, and allows 5 seconds, including the wait for a free request slot.
 
 ### `canonicalize`
 

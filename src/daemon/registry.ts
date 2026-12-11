@@ -72,9 +72,9 @@ export class SourceRegistry {
   }
 
   /**
-   * Of the plugin types whose URL patterns match, the one to canonicalize with. Each plugin with
-   * matching types chooses among them through `recognize`; a plugin that does not answer it gets
-   * its first matching type. When several plugins, or several types without a choice, claim the
+   * Of the plugin types whose URL patterns match, the one to canonicalize with. A plugin with
+   * several matching types chooses among them through `recognize`; a plugin that does not answer
+   * it, or does not answer in time, gets its first matching type. When several plugins, or several types without a choice, claim the
    * URL, the first wins and a warning names them.
    */
   private async claim(matching: SourceAdapter[], url: string, signal?: AbortSignal): Promise<SourceAdapter[]> {
@@ -82,7 +82,19 @@ export class SourceRegistry {
     for (const adapter of matching) byPlugin.set(adapter.plugin!, [...(byPlugin.get(adapter.plugin!) ?? []), adapter]);
     const claimed: SourceAdapter[] = [];
     for (const [plugin, types] of byPlugin) {
-      const answer = await types[0]!.recognize?.(url, signal);
+      // A single matching type needs no choice; asking would wait for a plugin slot behind slow reads.
+      if (types.length === 1) {
+        claimed.push(types[0]!);
+        continue;
+      }
+      let answer: string | null | undefined;
+      try {
+        answer = await types[0]!.recognize?.(url, signal);
+      } catch {
+        this.warn(`Plugin ${plugin} did not answer recognize; using ${types[0]!.type}`);
+        claimed.push(types[0]!);
+        continue;
+      }
       if (answer === null) continue;
       if (answer === undefined) {
         if (types.length > 1) this.warn(`Plugin ${plugin} types ${types.map((adapter) => adapter.type).join(", ")} all match a URL; using ${types[0]!.type}`);
