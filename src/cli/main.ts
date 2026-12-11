@@ -173,7 +173,7 @@ async function doctor(): Promise<void> {
   } catch {
     // No mappings.
   }
-  let status: { watches: number; sessions: number; collectors: Array<{ source: string; type?: string; health: string; error: string | null }> } | undefined;
+  let status: { watches: number; sessions: number; collectors: Array<{ source: string; type?: string; state?: string; health: string; error: string | null }> } | undefined;
   try {
     const { connection } = await connectDaemon({ role: "cli", client: "ssw-doctor", startTimeoutMs: 1 });
     status = (await connection.request<Record<string, unknown>>("status")) as typeof status;
@@ -200,6 +200,7 @@ async function doctor(): Promise<void> {
   if (status) {
     check("Daemon", true, `${status.watches} active watches, ${status.sessions} connected sessions`);
     for (const collector of status.collectors) {
+      if (collector.state === "idle") continue;
       healthy &&= check(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
     }
   } else {

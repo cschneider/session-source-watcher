@@ -1083,15 +1083,18 @@ export class App {
     return {
       sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
       watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
-      collectors: this.store.all<{ source_key: string; source_url: string; source_type: string; health: string; state: string; next_run_at: number; last_error: string | null; account: string }>(
-        "SELECT source_key, source_url, source_type, health, state, next_run_at, last_error, account FROM collection_groups WHERE state <> 'completed' ORDER BY source_key",
+      // The collector polls only groups with an active watch; any other group is idle until one resumes.
+      collectors: this.store.all<{ source_key: string; source_url: string; source_type: string; health: string; state: string; next_run_at: number; last_error: string | null; account: string; polled: number }>(
+        `SELECT g.source_key, g.source_url, g.source_type, g.health, g.state, g.next_run_at, g.last_error, g.account,
+                EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polled
+         FROM collection_groups g WHERE g.state <> 'completed' ORDER BY g.source_key`,
       ).map((row) => ({
         source: sourceLabel(row.source_key, row.source_url, row.source_type),
         type: row.source_type,
         account: row.account,
-        state: row.state,
+        state: row.polled ? row.state : "idle",
         health: row.health,
-        nextRun: iso(row.next_run_at),
+        nextRun: row.polled ? iso(row.next_run_at) : null,
         error: row.last_error,
       })),
       budgets: this.store.all("SELECT provider, account, remaining, rate_limit AS limit_, reset_at FROM budgets"),
