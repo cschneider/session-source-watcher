@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { defaultSources } from "../src/cli/sources.js";
+import { githubSources as defaultSources } from "./helpers.js";
 import type { PendingView, WatchView } from "../src/protocol/methods.js";
 import { GitHubApi } from "../src/sources/github/api.js";
 import { GitHubWorkflowRunSource } from "../src/sources/github/workflowRun.js";
@@ -184,8 +184,9 @@ it("reports a run that had already failed when the watch is added once, and comp
     await h.daemon.collect();
     await poll();
     const events = await pending();
-    assert.deepEqual(events.map((e) => e.summary.what).sort(), ["job test", "run"]);
-    assert.ok(events.every((e) => e.urgency === "immediate"));
+    // Reported once through the generic finish report, with the run's status as detail.
+    assert.deepEqual(events.map((e) => [e.summary.what, e.summary.detail]), [["finished", "Failed"]]);
+    assert.ok(events.every((e) => e.urgency === "batched"));
     assert.equal((await watch(added.id)).state, "completed");
   } finally {
     client.close();
@@ -348,7 +349,7 @@ it("reports a finished run once even when the first read failed", async () => {
     await h.daemon.collect();
     actions.runStatus = 200;
     await poll(400_000); await poll(400_000);
-    assert.ok((await pending()).some((e) => e.summary.what === "run" && e.urgency === "immediate"));
+    assert.ok((await pending()).some((e) => e.summary.what === "finished" && e.summary.detail === "Failed"));
   } finally {
     client.close();
     await h.cleanup();

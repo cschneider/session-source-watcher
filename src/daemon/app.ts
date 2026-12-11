@@ -89,16 +89,11 @@ export class App {
   ) {}
 
   private defaultCadence(type: string, fallback: number): number {
-    const configured = this.settings.pollSeconds[type];
-    if (configured !== undefined) return configured;
-    if (type === "github.issue") return this.settings.githubIssuePollSeconds;
-    if (type === "github.pull_request") return this.settings.githubPullRequestPollSeconds;
-    if (type === "github.workflow_run") return this.settings.githubWorkflowRunPollSeconds;
-    return fallback;
+    return this.settings.pollSeconds[type] ?? fallback;
   }
 
   usesActivePolling(type: string): boolean {
-    return this.sources.has(type) && (type.startsWith("github.") || this.sources.get(type).activePolling === true);
+    return this.sources.has(type) && this.sources.get(type).activePolling === true;
   }
 
   onChange(listener: ChangeListener): void {
@@ -687,15 +682,17 @@ export class App {
     this.store.run("UPDATE checkpoints SET next_due_at = MIN(next_due_at, ?) WHERE group_id = ?", now, groupId);
   }
 
-  private retryGitHubAuth(groupId: string, now: number): number {
+  /** A user retries a source that failed authentication: its account's sign-in gap is cleared once. */
+  retryAccount: (type: string, account: string) => void = () => {};
+
+  private retryAuth(groupId: string, now: number): number {
     if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
-    const scheduled = this.store.run(
-      `UPDATE collection_groups SET next_run_at = ?
-       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%'
-         AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`,
-      now, groupId,
-    );
-    if (scheduled) {
+    const group = this.store.get<{ source_type: string; account: string }>(
+      `SELECT source_type, account FROM collection_groups WHERE id = ? AND state <> 'completed'
+         AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`, groupId);
+    const scheduled = group ? this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ?", now, groupId) : 0;
+    if (scheduled && group) {
+      this.retryAccount(group.source_type, group.account);
       this.lastAuthRetry.set(groupId, now);
       this.store.run("UPDATE checkpoints SET next_due_at = ? WHERE group_id = ?", now, groupId);
     }
@@ -715,7 +712,7 @@ export class App {
       this.store.run("UPDATE subscriptions SET active_until = ?, revision = revision + 1 WHERE id = ?",
         now + this.settings.activeWindowSeconds * 1000, subscription.id);
       this.scheduleWake(group.id, now);
-      this.retryGitHubAuth(group.id, now);
+      this.retryAuth(group.id, now);
       this.audit(actor, "watch.wake", subscription.id, {});
       return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
     });
@@ -994,16 +991,7 @@ export class App {
     } catch {
       icon = [];
     }
-    let status = stored;
-    if (stored && group.source_type === "github.issue") {
-      const adapter = this.sources.get(group.source_type);
-      if (adapter.status) {
-        const items = new Map(this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'issue' AND removed = 0", group.id)
-          .map((item) => [item.item_key, { projection: json<Record<string, unknown>>(item.projection_json, {}), summary: json<Record<string, string | number>>(item.summary_json, {}) }]));
-        const refreshed = safeStatus(adapter.status(items));
-        if (refreshed?.state === stored.state) status = refreshed;
-      }
-    }
+    const status = stored;
     const signIn = this.accountGap(group.source_type, group.account);
     const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : undefined;
     let coverage = coverageText(checkpoints);
@@ -1206,7 +1194,7 @@ export class App {
 
   /**
    * Read every active watch of a session now, as the panel's refresh button asks. Sources backing
-   * off after a rate limit keep their retry time. Only a user can retry GitHub authentication
+   * off after a rate limit keep their retry time. Only a user can retry authentication
    * failures; a refresh within ten seconds of the previous one does nothing.
    */
   refresh(actor: Actor, session: string | undefined): { refreshed: number } {
@@ -1227,10 +1215,10 @@ export class App {
       const groups = this.store.all<{ id: string }>(
         `SELECT DISTINCT g.id FROM collection_groups g JOIN subscriptions s ON s.group_id = g.id
          WHERE s.binding_id = ? AND s.state = 'active' AND g.state <> 'completed'
-           AND g.source_type LIKE 'github.%' AND g.last_error LIKE 'auth:%'`,
+           AND g.last_error LIKE 'auth:%'`,
         binding.id,
       );
-      for (const group of groups) refreshed += this.retryGitHubAuth(group.id, now);
+      for (const group of groups) refreshed += this.retryAuth(group.id, now);
     }
     // Every unit, not only the state: checks and comments may not be due yet.
     this.store.run(
@@ -1285,7 +1273,9 @@ export class App {
 
 /** Why a structured receiver cannot take a source type's evidence, or undefined if it can. */
 export function structuredGap(type: string, kind: { kind: string; kindVersion: number } | undefined, support: StructuredSupport): string | undefined {
-  if (support.version === 1) return type === "github.pull_request" ? undefined : "Structured packets version 1 support GitHub pull request snapshots only.";
+  if (support.version === 1) {
+    return kind?.kind === "change" && kind.kindVersion === 1 ? undefined : "Structured packets version 1 support pull request snapshots only.";
+  }
   if (!kind) return `Source type ${type} produces no structured evidence.`;
   return (support.accepts[kind.kind] ?? []).includes(kind.kindVersion) ? undefined
     : `The structured receiver does not accept ${kind.kind} evidence version ${kind.kindVersion}.`;

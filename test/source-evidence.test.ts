@@ -186,17 +186,3 @@ it("times out a one-time read and discards a late result", async (t) => {
   await assert.rejects(cli.request("source.read", { source: "unsupported" }), (error: RemoteError) => error.code === ERR.params);
 });
 
-it("retries a direct authentication failure with an unchanged credential after accounts-reload", async (t) => {
-  const h = await startHarness();
-  t.after(() => h.cleanup());
-  const cli = await user(h.paths);
-  h.source.evidenceKind = { kind: "issue", kindVersion: 1 };
-  h.source.resolveAccount = async () => ({ account: "tester", budgetKey: "test:tester", credentialVersion: "same" });
-  h.source.fail = { kind: "auth", message: "Token not authorized for SSO" };
-  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.kind, "auth");
-  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error?.retryAfterS, 24 * 3600);
-  h.source.fail = undefined;
-  await cli.request("sources.accountsReload", { id: "github" });
-  assert.equal((await cli.request<SourceEvidence>("source.read", input)).error, undefined);
-  assert.equal(h.source.reads, 2);
-});

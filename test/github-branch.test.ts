@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { defaultSources } from "../src/cli/sources.js";
+import { githubSources as defaultSources } from "./helpers.js";
 import type { PendingView, WatchView } from "../src/protocol/methods.js";
 import { GitHubApi } from "../src/sources/github/api.js";
 import { GitHubBranchSource } from "../src/sources/github/branch.js";

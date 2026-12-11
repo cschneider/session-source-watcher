@@ -109,10 +109,10 @@ async function runDaemon(detach: boolean, idleExit: boolean): Promise<void> {
   }
   // Loaded lazily: only the daemon needs the store and the sources.
   const { AlreadyRunning, Daemon } = await import("../daemon/daemon.js");
-  const { defaultSources } = await import("./sources.js");
+  const { defaultBuiltIns, defaultSources } = await import("./sources.js");
   let daemon: InstanceType<typeof Daemon>;
   try {
-    daemon = new Daemon({ paths, sources: defaultSources(), idleExitMs: idleExit ? 10 * 60_000 : 0 });
+    daemon = new Daemon({ paths, sources: defaultSources(), builtIns: defaultBuiltIns(), idleExitMs: idleExit ? 10 * 60_000 : 0 });
     await daemon.start();
   } catch (error) {
     if (error instanceof AlreadyRunning) {

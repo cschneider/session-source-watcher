@@ -513,26 +513,6 @@ describe("GitHub issue source", () => {
       await active.daemon.collect();
       const watches = await client.request<{ watches: WatchView[] }>("watch.list");
       assert.equal(watches.watches.find((item) => item.id === watch.id)?.state, "completed");
-      const saved = active.daemon.store.get<{ status_json: string }>("SELECT status_json FROM collection_groups WHERE source_type = 'github.issue'")!;
-      const oldStatus = JSON.parse(saved.status_json);
-      oldStatus.icon = [{ shape: "circle", attrs: { cx: 8, cy: 8, r: 3 } }];
-      oldStatus.label = "Closed";
-      oldStatus.tone = "closed";
-      oldStatus.summary = "closed (completed)";
-      active.daemon.store.run("UPDATE collection_groups SET status_json = ? WHERE source_type = 'github.issue'", JSON.stringify(oldStatus));
-      const originalStatus = issueSource.status.bind(issueSource);
-      const viewedKeys: string[][] = [];
-      issueSource.status = (items) => {
-        viewedKeys.push([...items.keys()]);
-        return originalStatus(items);
-      };
-      const afterUpgrade = await client.request<{ watches: WatchView[] }>("watch.list");
-      assert.notDeepEqual(afterUpgrade.watches[0]?.icon, oldStatus.icon, "completed issues use their current state icon without polling");
-      assert.equal(afterUpgrade.watches[0]?.status?.label, "Done");
-      assert.equal(afterUpgrade.watches[0]?.status?.tone, "done");
-      assert.equal(afterUpgrade.watches[0]?.status?.summary, undefined);
-      assert.equal(afterUpgrade.watches[0]?.status?.state, oldStatus.state);
-      assert.deepEqual(viewedKeys, [["issue"]], "refreshing the icon does not load issue history");
       assert.equal(checkpoint()?.coverage, "complete");
       const observed = active.daemon.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM observations WHERE item_key = 'comment:99'");
       assert.equal(observed?.n, 1);

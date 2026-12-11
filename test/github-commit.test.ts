@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { defaultSources } from "../src/cli/sources.js";
+import { githubSources as defaultSources } from "./helpers.js";
 import type { PendingView, WatchView } from "../src/protocol/methods.js";
 import { GitHubApi } from "../src/sources/github/api.js";
 import { GitHubCommitSource } from "../src/sources/github/commit.js";
@@ -204,7 +204,7 @@ it("reports a commit whose checks had already completed when the watch is added 
     await h.daemon.collect();
     await poll();
     const events = await pending();
-    assert.deepEqual(events.map((e) => e.summary.what), ["commit checks"]);
+    assert.deepEqual(events.map((e) => [e.summary.what, e.summary.detail]), [["finished", "Succeeded"]]);
     assert.equal(events[0]?.urgency, "batched");
     assert.equal((await watch(added.id)).state, "completed");
   } finally {

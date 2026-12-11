@@ -4,7 +4,7 @@ import { validateJson } from "../core/jsonSchema.js";
 import type { Urgency } from "../core/model.js";
 import type { AccountRef, Canonical, HintGroup, HintResult, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../core/source.js";
 import { RemoteError } from "../protocol/connection.js";
-import { HostError, LIMITS, type PluginHost } from "./host.js";
+import { HostError, LIMITS, type SourceHost } from "./host.js";
 import { boundItemContext, PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
 
 /** How long canonicalization and account resolution may take inside the plugin. */
@@ -57,15 +57,19 @@ export class PluginSource implements SourceAdapter<unknown> {
   switching: Promise<void> | undefined;
 
   constructor(
-    public host: PluginHost,
+    public host: SourceHost,
     readonly manifest: Manifest,
     private readonly source: ManifestSource,
     private readonly extensionSchema: Record<string, unknown> | undefined,
     private readonly accounts: AccountStates,
     private readonly now: () => number = Date.now,
+    /** A plugin built into the daemon: trusted, and tried for every URL like a built-in source. */
+    readonly inProcess = false,
+    /** The source ID the plugin is known by; its name unless a built-in source has that name. */
+    id?: string,
   ) {
     this.type = source.type;
-    this.plugin = manifest.name;
+    this.plugin = id ?? manifest.name;
     this.categories = source.categories;
     this.units = source.units;
     this.defaults = source.defaults;
@@ -106,7 +110,14 @@ export class PluginSource implements SourceAdapter<unknown> {
     for (const item of items.values()) {
       const stored = item as typeof item & { summary?: Record<string, string | number>; removed?: boolean };
       if (stored.removed) continue;
-      entries.push({ key: item.key, unit: item.unit, projection: item.projection, summary: stored.summary ?? {} });
+      // Summaries stored by older daemons or built-in sources can exceed the protocol's bounds.
+      const summary: Record<string, string | number> = {};
+      for (const [field, value] of Object.entries(stored.summary ?? {}).slice(0, 50)) {
+        if (field.length > 50) continue;
+        if (typeof value === "string") summary[field] = value.slice(0, 2000);
+        else if (typeof value === "number" && Number.isFinite(value)) summary[field] = value;
+      }
+      entries.push({ key: item.key, unit: item.unit, projection: item.projection, summary });
     }
     return boundItemContext(entries);
   }
@@ -139,7 +150,7 @@ export class PluginSource implements SourceAdapter<unknown> {
 
   async canonicalize(input: unknown): Promise<Canonical> {
     const url = typeof input === "string" ? input : String((input as { url?: unknown } | null)?.url ?? "");
-    if (!this.matches(url)) throw new PluginError(`Not a ${this.type} URL: ${url}`);
+    if (!this.inProcess && !this.matches(url)) throw new PluginError(`Not a ${this.type} URL: ${url}`);
     try {
       const deadline = this.now() + RESOLVE_MS;
       return await this.call("canonicalize", { type: this.type, url, deadline }, deadline) as Canonical;

@@ -65,9 +65,9 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `packet.progress` | Bound adapter | `{packet, epoch, status, receipt?, reason?}` | `{ok: true}`; stale epochs and closed packets may be ignored |
 | `packet.deliver` | Daemon to adapter | `{packet, epoch, title, text, urgency}` | `{status, receipt?, reason?}` |
 | `packet.reconcile` | Daemon to adapter | `{packet, epoch, sentAt?}`; send time is epoch milliseconds | `{status, receipt?, reason?}` |
-| `sources.list` | Bound adapter or CLI/UI | None | `SourceView[]` in `methods.ts`: `{id, kind, label, version, state, enabled, types, disabledReason?, error?, signIn?, connections}`. GitHub is the built-in source `github` (`kind: "builtin"`, `version: null`, `state` `running` or `disabled`); each installed plugin follows with its process state. `connections` counts its `connections.list` entries |
+| `sources.list` | Bound adapter or CLI/UI | None | `SourceView[]` in `methods.ts`: `{id, kind, label, version, state, enabled, types, disabledReason?, error?, signIn?, connections}`. Plugins built into the daemon come first, such as GitHub (`github`, `kind: "builtin"`, `version: null`, `state` `running` or `disabled`); each installed plugin follows with its process state. `connections` counts its `connections.list` entries |
 | `sources.enable`, `sources.disable` | CLI/UI | `{id}`: `github` or a plugin name (`plugin:github` for a plugin named github) | The updated `SourceView`. Persists. Disabling GitHub stops polling and notification hints for its collectors, which keep their state, and refuses `watch.add` and `source.read` of GitHub sources with an error naming `ssw sources enable github`; enabling brings its reads forward. A plugin is disabled or enabled as with `ssw plugin disable`/`enable` |
-| `sources.accountsReload` | CLI/UI | `{id}`; after an interactive sign-in | `{notified, accounts}`. GitHub reads `gh auth token` on every read, so this brings forward reads of accounts whose last read failed with an auth error (`notified: false`); a plugin reloads its credentials and reads waiting for sign-in are retried |
+| `sources.accountsReload` | CLI/UI | `{id}`; after an interactive sign-in | `{notified, accounts}`. The plugin (GitHub included) reloads its credentials; reads waiting for sign-in, and reads whose last attempt failed with an auth error, are retried |
 | `connections.list` | Bound adapter or CLI/UI | None | `ConnectionView[]` in `methods.ts`, one per source and account (see below) |
 | `connections.observe` | Bound adapter or CLI/UI | None | `{ok: true}`; the connection receives `connection.changed` notifications until `connections.unobserve` or disconnect |
 | `connections.unobserve` | Bound adapter or CLI/UI | None | `{removed}` |
@@ -76,7 +76,8 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `plugins.reload` | CLI/UI | None | Deprecated for this protocol version. Re-reads installed plugins (install, enable, disable, remove, upgrade); `{plugins}` |
 | `plugins.accountsReload` | CLI/UI | `{name}` | Deprecated alias of `sources.accountsReload` for this protocol version |
 
-`source` is a URL string or `{type?, url}`. Built-in sources are tried first;
+`source` is a URL string or `{type?, url}`. Plugins built into the daemon
+(GitHub) are tried first, for any URL;
 a URL that matches an installed plugin's patterns is canonicalized by the
 plugin, which may take up to 30 seconds. `changes` is an array of
 source-specific categories. `policy` accepts `{cadenceS?, until?, urgency?,
@@ -93,35 +94,36 @@ lists `plugins` with each plugin's process state and account states, and
 `callBudgets` with the calls used and reserved per budget key in the current
 hour.
 
-A connection is one source read with one account. Its `id` is
-`github:<host>/<login>` for GitHub, which has one connection per server and
-account, and `<plugin>:<account>` for plugins, with the account the plugin
-reports. Every account with a live (active, paused or suspended) watch is
-listed, and so are accounts without watches: GitHub accounts mapped in
-`github-accounts.json` (`ssw accounts`), whose mapped scopes appear in
-`covers`, and plugin accounts with a reported state, so a user can sign in
-ahead of time. `auth.state` is `ready`, `signin_required`, `denied`, `unknown`
-or `none` (source disabled). For GitHub, `connections.list` first checks
-locally whether the GitHub CLI has a token for the login on that host
-(`gh auth token --hostname <host> --user <login>`, no network, 5 s timeout,
-cached for 60 s, at most 32 connections per call); the token is discarded and
-never logged or returned, and `auth.tokenPresent` carries the result. Without
-a token the state is `signin_required` with the `gh auth login` command; with
-one, auth errors of the account's collectors give `signin_required`, resource
-denials give `denied` only under the rule in
-[GitHub access errors](#github-access-errors), a completed read gives `ready`, and otherwise the state stays
-`unknown` with the message "GitHub CLI token present; not read yet". For
-plugins it is the account state the plugin reports. A plugin that implements
-`accounts.describe` (see the [plugin API](plugin-api.md#accountsdescribe))
-also lists its configured accounts without watches and sets `label`,
-`server`, `covers` and `signIn: {authorize, command?, help?}`; its `id` stays
-`<plugin>:<account>`. `auth.lastOkAt` is the
-latest complete read. `budget` is GitHub's last rate-limit snapshot for the
-server and login, or the calls a plugin account used and reserved this hour
-against its budget keys, with the manifest's `callsPerHour` as `limit`;
-`null` before any read. GitHub rate limits and rate-limit backoff are kept
-per server and login (budget key `github:<host>/<login>`, shared by all
-GitHub source types). `counts.byType` counts collectors with a live watch by
+A connection is one source read with one account. Every source, GitHub
+included, is a plugin, and its connections are built the same way. A
+connection's `id` is `<source>:<key>`: the key is the part after `<source>:` of
+the budget key the plugin returns from `resolveAccount` when the plugin
+chooses its own (GitHub returns `github:<host>/<login>`, so the same login on
+two servers stays two connections, `github:<host>/<login>`), and otherwise the
+account. Every account with a live (active, paused or suspended) watch is
+listed, and so are accounts without watches that the plugin reports through
+`account.state` or `accounts.describe`, so a user can sign in ahead of time.
+A described account is matched to its connection by its `budgetKey` (see the
+[plugin API](plugin-api.md#accountsdescribe)) and sets `label`, `server`,
+`covers`, `signIn: {authorize, command?, help?}` and the credential state.
+GitHub describes the accounts mapped in `github-accounts.json` (`ssw
+accounts`, mapped scopes in `covers`), the accounts the GitHub CLI is signed in
+with (its `hosts.yml`), and accounts it read with, each after a local token
+check (`gh auth token --hostname <host> --user <login>`, no network, 5 s
+timeout, cached for 60 s; the token is discarded and never logged or
+returned): without a token, or with the token GitHub last rejected, the state
+is `signin_required` with the `gh auth login` command; otherwise `ready`.
+`auth.state` is `ready`, `signin_required`, `denied`, `unknown` or `none`
+(source disabled). A sign-in gap the plugin reports, or an auth error of a read,
+gives `signin_required`; resource denials give `denied` only under the rule in
+[GitHub access errors](#github-access-errors), with the provider's explanation
+as the fix; otherwise a completed read gives `ready`. `auth.lastOkAt` is the
+latest complete read. `budget` is the provider's last rate-limit snapshot for
+the connection's budget key (as a read reports it), or else the calls the
+account used and reserved this hour against its budget keys, with the
+manifest's `callsPerHour` as `limit`; `null` before any read. Rate limits and
+rate-limit backoff are kept per budget key; GitHub's is per server and login,
+shared by all GitHub source types. `counts.byType` counts collectors with a live watch by
 source type: `active`, `sleeping` (active polling window over), `idle` (no
 active watch), `done` and `disabled` (source disabled) partition them, and
 `blocked`, `degraded` and `overdue` (as in `status`) count polled collectors
@@ -313,7 +315,9 @@ An adapter with a registered receiver advertises
 `capabilities: {structuredPackets: 1}` in `session.bind`. Check that the
 daemon echoed that capability before sending `delivery: "structured"` in
 `watch.add`: older daemons ignore the new fields. Only the owning adapter can
-enroll a structured GitHub PR snapshot watch. Omitted delivery selects chat.
+enroll a structured GitHub PR snapshot watch: sources whose evidence is
+`change` v1 (GitHub pull requests), which version 1 packets carry in the
+pull request snapshot form below. Omitted delivery selects chat.
 Mode is immutable, and an existing watch for the source cannot be enrolled in
 both modes. A reconnect without the capability leaves work pending and
 `watch.list` reports `deliveryGap`; evidence is never sent as chat.

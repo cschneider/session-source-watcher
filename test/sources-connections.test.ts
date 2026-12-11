@@ -13,7 +13,7 @@ import { installPlugin, pluginStateDir } from "../src/plugin/install.js";
 import { RemoteError } from "../src/protocol/connection.js";
 import type { ConnectionView, SourceView, WatchView } from "../src/protocol/methods.js";
 import type { ConnectionChange } from "../src/protocol/methods.js";
-import { FakeAdapter, FakeSource, flush, startHarness, user, type Harness } from "./helpers.js";
+import { FakeAdapter, FakeSource, flush, githubTokens, startHarness, user, type Harness } from "./helpers.js";
 
 /** A built-in source shaped like GitHub's: the locator names a host, the owner selects the account. */
 class FakeGitHub extends FakeSource {
@@ -56,13 +56,14 @@ describe("sources and connections", () => {
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "ssw-sources-"));
+    githubTokens.of = async (_host, login) => login === "later-user" ? undefined : "t";
     h = await startHarness({ dir, clock: new FakeClock(), source: new FakeGitHub() }, [], { plugins: { timings: { idleMs: 60_000 } } });
-    h.daemon.sources.probe = async (_host, login) => login !== "later-user";
   });
 
   afterEach(async () => {
     await h.cleanup();
     rmSync(dir, { recursive: true, force: true });
+    githubTokens.of = async () => "t";
   });
 
   it("splits GitHub by host and account, counts collectors and lists mapped accounts without watches", async () => {
@@ -86,14 +87,13 @@ describe("sources and connections", () => {
       assert.equal(oss.server, "github.com");
       assert.equal(oss.watches, 2);
       assert.deepEqual(oss.counts.byType["github.issue"], { active: 1, sleeping: 0, idle: 1, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 });
-      assert.deepEqual(oss.auth, { state: "unknown", message: "GitHub CLI token present; not read yet", lastOkAt: null, tokenPresent: true });
+      assert.deepEqual(oss.auth, { state: "ready", message: "GitHub CLI token present", lastOkAt: null });
       assert.deepEqual(find(connections, "github:git.corp.example.com/corp-user").covers, ["git.corp.example.com"]);
       const later = find(connections, "github:github.com/later-user");
       assert.deepEqual(later.covers, ["github.com/later"]);
       assert.equal(later.watches, 0);
       assert.deepEqual(later.counts.byType, {});
       assert.equal(later.auth.state, "signin_required");
-      assert.equal(later.auth.tokenPresent, false);
       assert.match(later.auth.message ?? "", /No GitHub CLI token for later-user on github.com; run "gh auth login --hostname github.com"/);
       assert.doesNotMatch(JSON.stringify(connections), /token-value/);
 
@@ -119,7 +119,8 @@ describe("sources and connections", () => {
 
       h.source.fail = undefined;
       const reload = await cli.request<{ accounts: number }>("sources.accountsReload", { id: "github" });
-      assert.equal(reload.accounts, 3);
+      // The three that failed, and later-user, whose missing token accounts.describe reported.
+      assert.equal(reload.accounts, 4);
       await h.daemon.collect();
       connections = await cli.request<ConnectionView[]>("connections.list");
       assert.equal(find(connections, "github:github.com/work-user").auth.state, "ready");
@@ -279,8 +280,9 @@ describe("sources and connections", () => {
       const denied = find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user");
       assert.equal(denied.auth.state, "denied");
       assert.match(denied.auth.message ?? "", /permitted IP addresses.*\(all 3 polled watches\)$/);
-      assert.deepEqual(changes.map((c) => [c.kind, c.state, c.fix]), [
-        ["problem", "denied", "Connect to a network the organization permits, such as the corporate VPN"]]);
+      // The provider's explanation is the fix: signing in again would not help.
+      assert.deepEqual(changes.map((c) => [c.kind, c.state]), [["problem", "denied"]]);
+      assert.match(changes[0]!.fix ?? "", /connect to a permitted network, such as the corporate VPN/);
 
       h.source.failFor.clear();
       h.clock.advance(3_600_000);
@@ -289,6 +291,25 @@ describe("sources and connections", () => {
       await flush();
       assert.equal(find(await cli.request<ConnectionView[]>("connections.list"), "github:github.com/oss-user").auth.state, "ready");
       assert.deepEqual(changes.at(-1)?.kind, "recovered");
+    } finally {
+      chat.close();
+      cli.close();
+    }
+  });
+
+  it("gives collectors of an older daemon their source's budget key and shows effective poll intervals", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const cli = await user(h.paths);
+    try {
+      await chat.request("watch.add", { source: "gh://git.corp.example.com/team/a" });
+      // As an older daemon stored it: a type-scoped default key, grouped by account alone.
+      h.daemon.store.run("UPDATE collection_groups SET budget_key = source_type || ':' || account");
+      assert.deepEqual((await cli.request<ConnectionView[]>("connections.list")).map((c) => c.id), ["github:corp-user", "github:git.corp.example.com/corp-user"]);
+      assert.equal(await h.daemon.collector.refreshBudgetKeys(), 1);
+      assert.equal(await h.daemon.collector.refreshBudgetKeys(), 0, "asked once");
+      assert.deepEqual((await cli.request<ConnectionView[]>("connections.list")).map((c) => c.id), ["github:git.corp.example.com/corp-user"]);
+      const info = await cli.request<{ settings: { pollSeconds: Record<string, number> } }>("daemon.info");
+      assert.equal(info.settings.pollSeconds["github.issue"], 300, "the GitHub plugin's default, visible under pollSeconds");
     } finally {
       chat.close();
       cli.close();
@@ -308,8 +329,10 @@ describe("sources and connections", () => {
 
       (h.source as FakeGitHub).remaining = { "git.corp.example.com": 100, "github.com": 4000 };
       await h.daemon.collect();
-      const rows = h.daemon.store.all<{ account: string; remaining: number }>("SELECT account, remaining FROM budgets WHERE provider = 'github' ORDER BY account");
-      assert.deepEqual(rows.map((r) => [r.account, r.remaining]), [["git.corp.example.com/corp-user", 100], ["github.com/oss-user", 4000], ["oss-user", 1]]);
+      // Snapshots are kept per budget key; the row of an older daemon stays unused.
+      const rows = h.daemon.store.all<{ provider: string; account: string; remaining: number }>("SELECT provider, account, remaining FROM budgets ORDER BY provider, account");
+      assert.deepEqual(rows.map((r) => [r.provider, r.account, r.remaining]), [
+        ["budget-key", "github:git.corp.example.com/corp-user", 100], ["budget-key", "github:github.com/oss-user", 4000], ["github", "oss-user", 1]]);
       connections = await cli.request<ConnectionView[]>("connections.list");
       assert.deepEqual(find(connections, "github:git.corp.example.com/corp-user").budget,
         { used: 4900, remaining: 100, limit: 5000, resetAt: new Date(h.clock.now() + 3_600_000).toISOString() });

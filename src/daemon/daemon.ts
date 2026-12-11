@@ -15,7 +15,7 @@ import { SourceRegistry } from "./registry.js";
 import { runRetention } from "./retention.js";
 import { readSettings } from "./settings.js";
 import { IpcServer } from "./server.js";
-import { PluginManager } from "../plugin/manager.js";
+import { PluginManager, type BuiltInPlugin } from "../plugin/manager.js";
 import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
 import type { HostTimings } from "../plugin/host.js";
 import { Sources } from "./sources.js";
@@ -37,6 +37,8 @@ export interface DaemonOptions {
   manual?: boolean;
   /** Load installed source plugins (default), with optional process timings for tests; false disables plugins. */
   plugins?: false | { timings?: Partial<HostTimings> };
+  /** Plugins built into the daemon, such as GitHub; they run in its process. */
+  builtIns?: BuiltInPlugin[];
   /** How long `watch.add` waits for a new watch's first read. Defaults to 0 in manual mode. */
   firstReadWaitMs?: number;
 }
@@ -103,6 +105,8 @@ export class Daemon {
       (types) => this.app.wakeInstalled(types),
       options.plugins ? options.plugins.timings : undefined, () => this.clock.now());
     this.app.accountGap = (type, account) => this.plugins.accountGap(type, account);
+    for (const builtIn of options.builtIns ?? []) this.plugins.addBuiltIn(builtIn);
+    this.app.retryAccount = (type, account) => this.plugins.clearGap(type, account);
     this.pluginsReady = options.plugins === false ? Promise.resolve() : this.plugins.reload();
     for (const adapter of options.sources.all()) {
       for (const group of this.store.all<{ id: string }>("SELECT id FROM collection_groups WHERE source_type = ?", adapter.type)) {
@@ -118,13 +122,14 @@ export class Daemon {
     this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
     this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
     this.server.sources = this.sources;
-    this.alerts = new ConnectionAlerts(this.app, this.store, this.clock, this.log, (connection) => this.sources.fixOf(connection));
+    this.alerts = new ConnectionAlerts(this.app, this.store, this.clock, this.log, (connection) => this.sources.fixOf(connection), (source) => this.sources.label(source));
     this.sources.alerts = this.alerts;
     this.server.observeConnections(this.alerts);
     this.plugins.onAccountState = () => {
+      this.sources.forgetDescribed();
       if (!this.options.manual) setImmediate(() => void this.sources.connections(false).catch((error: unknown) => this.log.warn(`connections: ${String(error)}`)));
     };
-    this.server.settings = { ...settings };
+    this.server.settings = this.effectiveSettings();
     this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()),
       connectionProblems: this.alerts.list() });
     this.idleSince = this.clock.now();
@@ -155,8 +160,17 @@ export class Daemon {
     throw new Error(`Could not acquire ${path}`);
   }
 
+  /** Settings as daemon.info reports them: pollSeconds holds every source type's effective sleeping interval. */
+  private effectiveSettings(): Record<string, unknown> {
+    const configured = this.settings.pollSeconds;
+    const pollSeconds: Record<string, number> = { ...configured };
+    for (const adapter of this.options.sources.all()) pollSeconds[adapter.type] = configured[adapter.type] ?? adapter.defaults.cadenceS;
+    return { ...this.settings, pollSeconds: Object.fromEntries(Object.entries(pollSeconds).sort(([a], [b]) => a.localeCompare(b))) };
+  }
+
   async start(): Promise<void> {
     await this.pluginsReady;
+    this.server.settings = this.effectiveSettings();
     const socket = this.options.paths.socket;
     if (process.platform !== "win32" && existsSync(socket)) {
       if (await socketInUse(socket)) throw new AlreadyRunning(`Another daemon is listening on ${socket}`);
@@ -180,6 +194,8 @@ export class Daemon {
     this.store.run("UPDATE bindings SET status = 'disconnected', status_since = ?, busy = 0 WHERE status = 'connected'", this.clock.now());
     this.log.info(`daemon started pid ${process.pid}`);
     if (this.options.manual) return;
+    // Collectors enrolled by an older daemon learn their source's own budget key, so connections group them correctly.
+    setImmediate(() => void this.collector.refreshBudgetKeys().catch((error: unknown) => this.log.warn(`budget keys: ${String(error)}`)));
     this.every(1000, () => this.collect());
     this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
     this.every(3_600_000, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));

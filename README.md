@@ -230,7 +230,8 @@ The timing values are whole seconds:
   for issues and pull requests respectively (30–86,400).
 - `githubWorkflowRunPollSeconds`: sleeping interval for Actions runs (30–86,400).
 - `pollSeconds`: sleeping interval per source type (30–86,400), for any source,
-  including plugins. It wins over the three GitHub keys above, which are aliases for
+  including plugins; without it a source type sleeps for its plugin's default
+  cadence (GitHub: 300 s for issues and pull requests, 60 s for runs). It wins over the three GitHub keys above, which are aliases for
   `github.issue`, `github.pull_request` and `github.workflow_run`.
 - `activePollSeconds`: check interval during an active window (30–86,400).
 - `activeWindowSeconds`: time after starting, waking, or observing activity before

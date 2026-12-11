@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { spawn, type ChildProcess } from "node:child_process";
+import { stdioTransport, type InProcessPlugin } from "./inProcess.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,8 @@ export interface ConformanceOptions {
   /** SSW_PLUGIN_STATE_DIR for the plugin; a temporary directory by default. */
   stateDir?: string;
   timeoutMs?: number;
+  /** Check a plugin built into the daemon instead of the plugin in `dir`. */
+  inProcess?: InProcessPlugin;
 }
 
 type Reply = { result?: unknown; error?: { code: number; message: string; data?: unknown } };
@@ -50,6 +53,11 @@ class RawPlugin {
     });
     child.stderr!.resume();
     child.stdin!.on("error", () => {});
+  }
+
+  /** A plugin built into the daemon, over an in-memory stdio transport. */
+  static inProcess(plugin: InProcessPlugin): RawPlugin {
+    return new RawPlugin(stdioTransport(plugin) as unknown as ChildProcess);
   }
 
   static start(dir: string, loaded: LoadedManifest, stateDir: string): RawPlugin {
@@ -181,7 +189,7 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
   const timeout = options.timeoutMs ?? 30_000;
   let loaded: LoadedManifest;
   try {
-    loaded = loadManifest(dir);
+    loaded = options.inProcess ? { manifest: options.inProcess.manifest, extensionSchemas: new Map() } as LoadedManifest : loadManifest(dir);
     record("manifest", "pass");
   } catch (error) {
     record("manifest", "fail", error instanceof Error ? error.message : String(error));
@@ -191,7 +199,7 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
   const stateDir = options.stateDir ?? temporary!;
   const started: RawPlugin[] = [];
   const start = () => {
-    const plugin = RawPlugin.start(dir, loaded, stateDir);
+    const plugin = options.inProcess ? RawPlugin.inProcess(options.inProcess) : RawPlugin.start(dir, loaded, stateDir);
     started.push(plugin);
     return plugin;
   };

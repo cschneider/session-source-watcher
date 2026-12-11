@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import { SourceRegistry } from "../daemon/registry.js";
-import { GitHubPullRequestSource } from "../sources/github/pullRequest.js";
-import { GitHubIssueSource } from "../sources/github/issue.js";
-import { GitHubBranchSource } from "../sources/github/branch.js";
-import { GitHubWorkflowRunSource } from "../sources/github/workflowRun.js";
-import { GitHubCommitSource } from "../sources/github/commit.js";
+import type { BuiltInPlugin } from "../plugin/manager.js";
+import { githubBuiltIn } from "../sources/github/plugin.js";
 
+/** Source adapters linked into the daemon outside any plugin; every built-in source is a plugin now. */
 export function defaultSources(): SourceRegistry {
-  const registry = new SourceRegistry();
-  registry.register(new GitHubPullRequestSource());
-  registry.register(new GitHubIssueSource());
-  registry.register(new GitHubBranchSource());
-  registry.register(new GitHubWorkflowRunSource());
-  registry.register(new GitHubCommitSource());
-  return registry;
+  return new SourceRegistry();
+}
+
+/** Plugins built into the daemon, which run in its process. */
+export function defaultBuiltIns(): BuiltInPlugin[] {
+  return [githubBuiltIn()];
+}
+
+/** Source types and hosts the built-in plugins claim, for plugin installation checks. */
+export function builtInClaims(): Array<{ type: string; hosts?: readonly string[] }> {
+  return defaultBuiltIns().flatMap((builtIn) => builtIn.plugin.manifest.sources.map((source) => ({ type: source.type, hosts: source.hosts })));
 }

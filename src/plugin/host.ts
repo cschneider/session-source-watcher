@@ -13,7 +13,7 @@ export const LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5000, maxProj
 /** Optional features this daemon supports, sent in `initialize`. */
 export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true };
 /** Requests whose `requestId` parameter is their JSON-RPC id, so `cancel` and progress can name them. */
-const WITH_REQUEST_ID = new Set(["read", "authorize"]);
+export const WITH_REQUEST_ID = new Set(["read", "authorize"]);
 
 export interface HostTimings {
   /** Deadline of `initialize`. */
@@ -44,6 +44,26 @@ export const DEFAULT_TIMINGS: HostTimings = {
 };
 
 export type HostState = "stopped" | "starting" | "running" | "stopping" | "backoff" | "disabled";
+
+/**
+ * What the daemon needs from a running plugin: a child process (PluginHost) or a plugin that
+ * runs in the daemon's own process (InProcessHost). Both speak the same protocol messages.
+ */
+export interface SourceHost {
+  readonly name: string;
+  readonly state: HostState;
+  readonly currentGeneration: number;
+  readonly pid: number | undefined;
+  readonly capabilities: PluginCapabilities | undefined;
+  readonly disabled: string | undefined;
+  disable(reason: string): void;
+  request(name: string, params: Record<string, unknown>, deadline: number, onId?: (id: string) => void): Promise<unknown>;
+  notify(name: string, params: Record<string, unknown>): void;
+  start(): Promise<void>;
+  drain(): Promise<void>;
+  close(): Promise<void>;
+  log(level: string, message: string): void;
+}
 
 /** Why a request failed without a plugin reply. */
 export class HostError extends Error {
@@ -114,7 +134,7 @@ export function resolveCommand(dir: string, command: readonly string[]): { progr
  * One plugin's process, owned by the daemon: started on demand, every request bounded by a
  * deadline, cancelled requests fenced, restarted after crashes with backoff and stopped when idle.
  */
-export class PluginHost {
+export class PluginHost implements SourceHost {
   private readonly timings: HostTimings;
   private readonly now: () => number;
   private running: Running | undefined;

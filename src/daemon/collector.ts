@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Clock } from "../core/clock.js";
 import { diffRead, fingerprint, type DiffObservation, type KnownItemState } from "../core/diff.js";
-import { PR_EVIDENCE_UNITS, unavailablePullRequestEvidence, type PullRequestEvidence } from "../core/evidence.js";
+import { PR_EVIDENCE_UNITS, type PullRequestEvidence } from "../core/evidence.js";
 import { coreFields, isKindSnapshot, settled, snapshotFingerprintInput, type KindSnapshot } from "../core/evidenceKinds.js";
 import { ulid } from "../core/ids.js";
 import type { SubscriptionPolicy, Urgency } from "../core/model.js";
@@ -12,7 +12,7 @@ import { json, type Store } from "../store/store.js";
 import type { App } from "./app.js";
 import type { Logger } from "./log.js";
 import { CallBudgets } from "./budget.js";
-import { readDeadlineMs, withDeadline } from "./registry.js";
+import { accountRef, readDeadlineMs, RESOLVE_DEADLINE_MS, withDeadline } from "./registry.js";
 import type { CheckpointRow, GroupRow, ItemRow, SubscriptionRow } from "./rows.js";
 
 /** A lease outlives the longest read deadline (120 s) with time to commit. */
@@ -27,6 +27,8 @@ const MAX_DIRECT_READS = 16;
 const MAX_AUTH_DEFERRALS = 1024;
 const AUTH_RETRY_MS = 24 * 3_600_000;
 const DEFAULT_RATE_RETRY_S = 60;
+/** Provider of rate-limit snapshots in the budgets table, keyed by budget key. */
+const BUDGET_PROVIDER = "budget-key";
 /** A candidate status is confirmed by a read this soon, not after a full cadence. */
 export const STATUS_CONFIRM_MS = 20_000;
 
@@ -76,6 +78,7 @@ export class Collector {
   private evidenceRouteEpoch = 0;
   readonly owner = ulid();
   readonly budgets = new CallBudgets();
+  private readonly budgetKeysChecked = new Set<string>();
   onEvidence: (source: SourceEvidence["source"], result: ReadResult) => void = () => {};
 
   constructor(
@@ -283,8 +286,7 @@ export class Collector {
   private budgetFactor(group: GroupRow): number {
     const budget = this.store.get<{ remaining: number | null; rate_limit: number | null; reset_at: number | null }>(
       "SELECT remaining, rate_limit, reset_at FROM budgets WHERE provider = ? AND account = ?",
-      group.source_type.split(".")[0] ?? group.source_type,
-      Collector.budgetAccount(group),
+      BUDGET_PROVIDER, Collector.budgetKey(group),
     );
     if (!budget || budget.remaining === null || !budget.rate_limit || (budget.reset_at !== null && budget.reset_at < this.clock.now())) return 1;
     const share = budget.remaining / budget.rate_limit;
@@ -294,20 +296,44 @@ export class Collector {
     return 1;
   }
 
-  /**
-   * Account of a group's rate-limit snapshot in the budgets table. GitHub limits apply per server
-   * and login, so GitHub rows use `<host>/<login>`; rows from before that are ignored.
-   */
-  static budgetAccount(group: Pick<GroupRow, "source_type" | "account" | "locator_json">): string {
-    if (!group.source_type.startsWith("github.")) return group.account;
-    return `${githubHostOf(group.locator_json)}/${group.account}`;
+  /** Budget key of a group; rows from before budget keys use the type and account. */
+  static budgetKey(group: Pick<GroupRow, "source_type" | "account" | "budget_key">): string {
+    return group.budget_key ?? `${group.source_type}:${group.account}`;
   }
 
-  /** Budget key of a group; rows from before budget keys use the type and account. */
-  static budgetKey(group: GroupRow): string {
-    // GitHub groups stored before per-server keys carry a type-scoped key; use the current one.
-    if (group.source_type.startsWith("github.")) return `github:${Collector.budgetAccount(group)}`;
-    return group.budget_key ?? `${group.source_type}:${group.account}`;
+  /**
+   * Collectors enrolled by an older daemon can carry a default budget key (`<type>:<account>`)
+   * where their source now returns its own, such as one per server and account. Ask the source
+   * once per daemon run and keep its key when the account is unchanged.
+   */
+  /** Refresh the default budget keys of every live plugin collector, as after an upgrade; one at a time. */
+  async refreshBudgetKeys(): Promise<number> {
+    let refreshed = 0;
+    const groups = this.store.all<GroupRow>(
+      `SELECT * FROM collection_groups g WHERE state <> 'completed'
+         AND (budget_key IS NULL OR budget_key = source_type || ':' || account)
+         AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended'))`);
+    for (const group of groups) {
+      if (!this.app.sources.has(group.source_type) || this.app.sourceDisabled(group.source_type)) continue;
+      const after = await this.refreshBudgetKey(group, this.app.sources.get(group.source_type));
+      if (after.budget_key !== group.budget_key) refreshed++;
+    }
+    return refreshed;
+  }
+
+  private async refreshBudgetKey(group: GroupRow, adapter: SourceAdapter): Promise<GroupRow> {
+    if (!adapter.plugin || this.budgetKeysChecked.has(group.id)) return group;
+    if (group.budget_key !== null && group.budget_key !== `${group.source_type}:${group.account}`) return group;
+    this.budgetKeysChecked.add(group.id);
+    try {
+      const controller = new AbortController();
+      const ref = accountRef(adapter, await withDeadline(adapter.resolveAccount(json(group.locator_json, {}), controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the account"));
+      if (ref.account !== group.account || ref.budgetKey === group.budget_key) return group;
+      this.store.run("UPDATE collection_groups SET budget_key = ? WHERE id = ?", ref.budgetKey, group.id);
+      return { ...group, budget_key: ref.budgetKey };
+    } catch {
+      return group;
+    }
   }
 
   /** Postpone a group without reading it; its checkpoints and coverage stay as they are. */
@@ -327,6 +353,7 @@ export class Collector {
       return;
     }
     const adapter = this.app.sources.get(group.source_type);
+    group = await this.refreshBudgetKey(group, adapter);
     const subscriptions = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE group_id = ? AND state = 'active'", group.id);
     const captured: Captured[] = subscriptions.map((s) => ({ id: s.id, generation: s.generation, activeUntil: s.active_until }));
     const categories = [...new Set(subscriptions.flatMap((s) => json<string[]>(s.changes_json, [])))];
@@ -672,7 +699,7 @@ export class Collector {
         if (row.delivery === "structured") {
           // Pull requests keep their fallback of unavailable evidence; other sources keep the
           // previous revision when a read returned none, such as an unchanged result.
-          const evidence = result.evidence ?? (group.source_type === "github.pull_request" ? unavailablePullRequestEvidence(now) : undefined);
+          const evidence = result.evidence;
           if (evidence && this.recordEvidence(current, row, evidence, now)) {
             affected.add(row.binding_id);
             this.store.run("UPDATE subscriptions SET active_until = MAX(COALESCE(active_until, 0), ?) WHERE id = ?",
@@ -743,8 +770,7 @@ export class Collector {
         this.store.run(
           `INSERT INTO budgets (provider, account, remaining, rate_limit, reset_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (provider, account) DO UPDATE SET remaining = excluded.remaining, rate_limit = excluded.rate_limit, reset_at = excluded.reset_at`,
-          group.source_type.split(".")[0] ?? group.source_type,
-          Collector.budgetAccount(group),
+          BUDGET_PROVIDER, Collector.budgetKey(group),
           result.rateLimit.remaining,
           result.rateLimit.limit,
           result.rateLimit.resetAt,
@@ -954,14 +980,4 @@ function itemPayload(observation: DiffObservation, projection: Record<string, un
     projection: truncated ? {} : content,
     ...(truncated ? { projectionTruncated: true as const } : {}),
   };
-}
-
-/** Host of a GitHub locator; github.com when the locator names none. */
-export function githubHostOf(locatorJson: string): string {
-  try {
-    const host = (JSON.parse(locatorJson) as { host?: unknown }).host;
-    return typeof host === "string" && host ? host.toLowerCase() : "github.com";
-  } catch {
-    return "github.com";
-  }
 }

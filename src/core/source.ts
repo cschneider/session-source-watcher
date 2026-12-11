@@ -144,8 +144,10 @@ export interface SourceAdapter<L = unknown> {
   hosts?: readonly string[];
   /** The evidence kind and version the type produces for structured watches. */
   evidenceKind?: { kind: string; kindVersion: number };
-  /** Set for source types provided by an installed plugin; built-in matchers are tried first. */
+  /** Set for source types provided by a plugin; built-in matchers are tried first. */
   plugin?: string;
+  /** A plugin built into the daemon; tried for every URL like a built-in source. */
+  inProcess?: boolean;
   /** Cheap check whether a URL belongs to this type, before a possibly remote `canonicalize`. */
   matches?(url: string): boolean;
   canonicalize(input: unknown, signal?: AbortSignal): Canonical<L> | Promise<Canonical<L>>;

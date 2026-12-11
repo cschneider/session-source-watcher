@@ -4,10 +4,11 @@ import type { SourceRegistry } from "../daemon/registry.js";
 import type { Paths } from "../protocol/paths.js";
 import type { Store } from "../store/store.js";
 import { PluginSource, type AccountGap, type AccountGapState, type AccountStates } from "./adapter.js";
-import { PluginHost, type HostState, type HostTimings } from "./host.js";
+import { PluginHost, type HostState, type HostTimings, type SourceHost } from "./host.js";
+import { InProcessHost, type InProcessPlugin } from "./inProcess.js";
 import { pluginLog, pluginStateDir, readInstalled, setEnabled, verifyFiles, type InstalledPlugin } from "./install.js";
 import { loadManifest } from "./manifest.js";
-import type { AuthorizeStep, DescribedAccount, PluginCapabilities } from "./protocol.js";
+import type { AuthorizeStep, DescribedAccount, Manifest, PluginCapabilities } from "./protocol.js";
 
 const CAPABILITIES_KEY = "plugin.capabilities:";
 
@@ -24,7 +25,11 @@ export interface AuthorizeResult {
 }
 
 export interface PluginStatus {
+  /** The source ID: the plugin name, or plugin:<name> for an installed plugin named like a built-in one. */
+  id: string;
   name: string;
+  /** Set for plugins built into the daemon, which run in its process. */
+  builtIn?: { label: string };
   version: string;
   enabled: boolean;
   state: HostState | "invalid";
@@ -37,9 +42,22 @@ export interface PluginStatus {
   accounts: Array<{ account: string; state: string; message: string | null }>;
 }
 
+/** A plugin built into the daemon: its in-process implementation and how it is shown. */
+export interface BuiltInPlugin {
+  plugin: InProcessPlugin;
+  /** Display name, such as "GitHub". */
+  label: string;
+  /** The command a user runs to sign in, shown in sources.list. */
+  signIn?: string;
+}
+
+/** Meta key that holds why a built-in plugin is disabled. */
+export const builtInDisabledKey = (name: string) => `source.${name}.disabled`;
+
 interface Entry {
   plugin: InstalledPlugin;
-  host?: PluginHost;
+  builtIn?: BuiltInPlugin;
+  host?: SourceHost;
   adapters: PluginSource[];
   error?: string;
 }
@@ -116,24 +134,7 @@ export class PluginManager implements AccountStates {
         const current = readInstalled(this.paths)[plugin.name];
         if (current?.enabled && current.dir === plugin.dir) setEnabled(this.paths, plugin.name, false, reason);
       },
-      onNotification: (method, params) => {
-        if (method === "account.state") {
-          const state = params as { account: string; state: "ready" | "sign-in-required"; message?: string };
-          this.set(plugin.name, state.account, state.state, state.message);
-          this.described.delete(plugin.name);
-        } else if (method === "sources.changed") {
-          const changed = params as { type: string; keys: string[]; account?: string };
-          if (!manifest.sources.some((source) => source.type === changed.type)) {
-            this.log.warn(`plugin ${plugin.name}: sources.changed for ${changed.type}, which it does not provide; ignored`);
-            return;
-          }
-          this.onSourcesChanged?.(changed.type, changed.keys, changed.account);
-        } else if (method === "authorize.progress") {
-          // Steps can carry a short-lived user code: hand them to the caller, never to a log.
-          const { requestId, step } = params as { requestId: string; step: AuthorizeStep };
-          this.progress.get(requestId)?.(step);
-        }
-      },
+      onNotification: (method, params) => this.notification(this.idOf(plugin.name), manifest, method, params),
       ...(!plugin.enabled ? { disabled: plugin.disabledReason ?? "disabled with ssw plugin disable" } : {}),
       ...(this.cachedCapabilities(plugin) ? { capabilities: this.cachedCapabilities(plugin)! } : {}),
       onCapabilities: (capabilities) => this.store.run(
@@ -142,6 +143,93 @@ export class PluginManager implements AccountStates {
       ...(this.timings ? { timings: this.timings } : {}),
       now: this.now,
     });
+  }
+
+  private notification(name: string, manifest: Manifest, method: string, params: unknown): void {
+    if (method === "account.state") {
+      const state = params as { account: string; state: "ready" | "sign-in-required"; message?: string };
+      this.set(name, state.account, state.state, state.message);
+      this.described.delete(name);
+    } else if (method === "sources.changed") {
+      const changed = params as { type: string; keys: string[]; account?: string };
+      if (!manifest.sources.some((source) => source.type === changed.type)) {
+        this.log.warn(`plugin ${name}: sources.changed for ${changed.type}, which it does not provide; ignored`);
+        return;
+      }
+      this.onSourcesChanged?.(changed.type, changed.keys, changed.account);
+    } else if (method === "authorize.progress") {
+      // Steps can carry a short-lived user code: hand them to the caller, never to a log.
+      const { requestId, step } = params as { requestId: string; step: AuthorizeStep };
+      this.progress.get(requestId)?.(step);
+    }
+  }
+
+  /**
+   * Add a plugin built into the daemon. It runs in the daemon's process, is always present and
+   * is enabled unless the user disabled it (persisted in the store, not in installed.json).
+   */
+  addBuiltIn(builtIn: BuiltInPlugin): void {
+    const { manifest } = builtIn.plugin;
+    if (this.entries.has(manifest.name)) throw new Error(`plugin ${manifest.name} is already loaded`);
+    this.entries.set(manifest.name, this.createBuiltIn(builtIn));
+  }
+
+  private createBuiltIn(builtIn: BuiltInPlugin): Entry {
+    const { manifest } = builtIn.plugin;
+    const disabledReason = this.store.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", builtInDisabledKey(manifest.name))?.value;
+    const plugin: InstalledPlugin = {
+      name: manifest.name, version: manifest.version, dir: "", enabled: disabledReason === undefined, hashes: {}, installedAt: 0,
+      ...(disabledReason !== undefined ? { disabledReason } : {}),
+    };
+    const host = new InProcessHost(builtIn.plugin, {
+      log: this.log,
+      onNotification: (method, params) => this.notification(manifest.name, manifest, method, params),
+      ...(disabledReason !== undefined ? { disabled: disabledReason } : {}),
+      now: this.now,
+    });
+    const adapters = manifest.sources.map((source) => new PluginSource(host, manifest, source, undefined, this, this.now, true));
+    for (const adapter of adapters) this.sources.register(adapter);
+    this.onTypesInstalled(adapters.map((adapter) => adapter.type));
+    return { plugin, builtIn, host, adapters };
+  }
+
+  /** Enable or disable a built-in plugin; persists. Enabling brings its accounts' reads forward. */
+  async setBuiltInEnabled(name: string, enabled: boolean, reason = "disabled with ssw sources disable"): Promise<void> {
+    const entry = this.entries.get(name);
+    if (!entry?.builtIn) throw new Error(`No built-in source named ${name}`);
+    if (enabled === entry.plugin.enabled) return;
+    if (enabled) this.store.run("DELETE FROM meta WHERE key = ?", builtInDisabledKey(name));
+    else this.store.run("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", builtInDisabledKey(name), reason);
+    await entry.host?.close();
+    const next = this.createBuiltIn(entry.builtIn);
+    this.entries.set(name, next);
+    this.described.delete(name);
+    if (enabled) {
+      for (const type of next.adapters.map((adapter) => adapter.type)) {
+        for (const row of this.store.all<{ account: string }>("SELECT DISTINCT account FROM collection_groups WHERE source_type = ?", type)) {
+          this.onAccountReady([type], row.account);
+        }
+      }
+    }
+  }
+
+  /** The source ID of a plugin: its name, or plugin:<name> when a built-in source has that name. */
+  idOf(name: string): string {
+    const holder = this.entries.get(name);
+    return holder?.builtIn ? `plugin:${name}` : name;
+  }
+
+  /** A user retries an account's reads: forget its sign-in gap once; a read hitting it again records it again. */
+  clearGap(type: string, account: string): void {
+    for (const [id, entry] of this.entries) {
+      if (!entry.adapters.some((adapter) => adapter.type === type)) continue;
+      this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND account = ? AND state IN ('sign-in-required', 'denied')", id, account);
+    }
+  }
+
+  /** Whether a source is a plugin built into the daemon. */
+  isBuiltIn(name: string): boolean {
+    return !!this.entries.get(name)?.builtIn;
   }
 
   /** Capabilities of this exact installed version from an earlier start; an upgrade or reinstall forgets them. */
@@ -167,7 +255,7 @@ export class PluginManager implements AccountStates {
     }
     const host = this.host(plugin, loaded.manifest);
     const adapters = loaded.manifest.sources.map((source) =>
-      new PluginSource(host, loaded.manifest, source, loaded.extensionSchemas.get(source.type), this, this.now));
+      new PluginSource(host, loaded.manifest, source, loaded.extensionSchemas.get(source.type), this, this.now, false, this.idOf(plugin.name)));
     if (previous?.host) {
       // Upgrade: in-flight reads finish within their deadlines on the old process; new requests
       // wait until it has stopped. Checkpoints, items and pending events stay in the store.
@@ -177,7 +265,7 @@ export class PluginManager implements AccountStates {
     }
     for (const adapter of adapters) {
       const holder = this.sources.has(adapter.type) ? this.sources.get(adapter.type) : undefined;
-      if (holder && holder.plugin !== plugin.name) {
+      if (holder && holder.plugin !== this.idOf(plugin.name)) {
         this.log.error(`plugin ${plugin.name}: source type ${adapter.type} is already provided; skipped`);
         continue;
       }
@@ -189,18 +277,20 @@ export class PluginManager implements AccountStates {
 
   private async apply(): Promise<void> {
     const installed = readInstalled(this.paths);
+    const installedIds = new Set(Object.keys(installed).map((name) => this.idOf(name)));
     for (const [name, entry] of [...this.entries]) {
-      if (installed[name]) continue;
+      if (entry.builtIn || installedIds.has(name)) continue;
       for (const adapter of entry.adapters) if (this.sources.has(adapter.type) && this.sources.get(adapter.type) === adapter) this.sources.unregister(adapter.type);
       this.entries.delete(name);
-      this.store.run("DELETE FROM meta WHERE key = ?", CAPABILITIES_KEY + name);
+      this.store.run("DELETE FROM meta WHERE key = ?", CAPABILITIES_KEY + entry.plugin.name);
       await entry.host?.close();
       this.log.info(`plugin ${name} removed`);
     }
     for (const plugin of Object.values(installed)) {
-      const entry = this.entries.get(plugin.name);
+      const id = this.idOf(plugin.name);
+      const entry = this.entries.get(id);
       if (!entry) {
-        this.entries.set(plugin.name, this.create(plugin));
+        this.entries.set(id, this.create(plugin));
         continue;
       }
       if (entry.plugin.dir !== plugin.dir) {
@@ -208,7 +298,7 @@ export class PluginManager implements AccountStates {
         for (const adapter of entry.adapters) {
           if (!next.adapters.some((candidate) => candidate.type === adapter.type) && this.sources.get(adapter.type) === adapter) this.sources.unregister(adapter.type);
         }
-        this.entries.set(plugin.name, next);
+        this.entries.set(id, next);
         this.log.info(`plugin ${plugin.name} upgraded ${entry.plugin.version} -> ${plugin.version}`);
         continue;
       }
@@ -218,7 +308,7 @@ export class PluginManager implements AccountStates {
         // Enabled again: a fresh host with a new crash history.
         const next = this.create(plugin);
         await entry.host.close();
-        this.entries.set(plugin.name, next);
+        this.entries.set(id, next);
         for (const type of next.adapters.map((adapter) => adapter.type)) {
           for (const row of this.store.all<{ account: string }>("SELECT DISTINCT account FROM collection_groups WHERE source_type = ?", type)) {
             this.onAccountReady([type], row.account);
@@ -331,8 +421,10 @@ export class PluginManager implements AccountStates {
   }
 
   status(): PluginStatus[] {
-    return [...this.entries.values()].map((entry) => ({
+    return [...this.entries].map(([id, entry]) => ({
+      id,
       name: entry.plugin.name,
+      ...(entry.builtIn ? { builtIn: { label: entry.builtIn.label } } : {}),
       version: entry.plugin.version,
       enabled: entry.plugin.enabled,
       state: entry.error ? "invalid" : entry.host?.state ?? "stopped",
@@ -341,9 +433,10 @@ export class PluginManager implements AccountStates {
       types: entry.adapters.map((adapter) => adapter.type),
       ...(entry.host?.disabled ?? entry.plugin.disabledReason ? { disabledReason: entry.host?.disabled ?? entry.plugin.disabledReason } : {}),
       ...(entry.error ? { error: entry.error } : {}),
-      ...(entry.adapters[0]?.manifest.signIn ? { signIn: `ssw plugin run ${entry.plugin.name} ${entry.adapters[0].manifest.signIn}` } : {}),
+      ...(entry.builtIn?.signIn ? { signIn: entry.builtIn.signIn }
+        : entry.adapters[0]?.manifest.signIn ? { signIn: `ssw plugin run ${entry.plugin.name} ${entry.adapters[0].manifest.signIn}` } : {}),
       accounts: this.store.all<{ account: string; state: string; message: string | null }>(
-        "SELECT account, state, message FROM plugin_accounts WHERE plugin = ? ORDER BY account", entry.plugin.name),
+        "SELECT account, state, message FROM plugin_accounts WHERE plugin = ? ORDER BY account", id),
     }));
   }
 

@@ -269,6 +269,7 @@ export const describedAccount = def("DescribedAccount", z.object({
   account: id().describe("The account name resolveAccount returns"),
   label: text(200).describe("Display name, such as the user's name and the server"),
   server: text(200).optional().describe("Provider server, such as jira.example.com"),
+  budgetKey: id().optional().describe("The budgetKey resolveAccount returns for this account; distinguishes the same account name on different servers"),
   covers: z.array(text(200)).max(100).optional().describe("Scopes this account is used for, such as projects or workspaces"),
   state: accountState,
   message: text(500).optional(),
