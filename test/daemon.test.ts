@@ -1174,6 +1174,31 @@ describe("watch lifecycle cleanup", () => {
     }
   });
 
+  it("expires a paused watch of an archived or done session on the same clock, and keeps it paused on resume", async () => {
+    const cli = await user(h.paths);
+    try {
+      const watch = await userWatch(cli);
+      await cli.request("watch.pause", { session: adapter.bindingId, watch: watch.label });
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(DAY);
+      await adapter.request("session.lifecycle", { state: "resumed" });
+      assert.equal((await listed(cli)).watches[0]?.state, "paused", "resuming does not reactivate a paused watch");
+      await adapter.request("session.lifecycle", { state: "done" });
+      const preview = await cli.request<{ candidates: Record<string, Array<{ state: string }>> }>("watch.prune", { session: adapter.bindingId });
+      assert.equal(preview.candidates["session-done"]?.[0]?.state, "paused");
+      h.clock.advance(7 * DAY - 1000);
+      await h.daemon.collect();
+      assert.equal((await listed(cli)).watches[0]?.state, "paused");
+      h.clock.advance(2000);
+      await h.daemon.collect();
+      const expired = (await listed(cli)).watches[0]!;
+      assert.equal(expired.state, "expired");
+      assert.equal(expired.endReason, "session-done");
+    } finally {
+      cli.close();
+    }
+  });
+
   it("expires the watches of a session disconnected for 14 days", async () => {
     const cli = await user(h.paths);
     try {

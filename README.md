@@ -242,9 +242,9 @@ Three optional keys, in whole days, decide when watches stop and when finished
 records are deleted:
 
 - `archivedWatchExpiryDays` (1–365, default 7): watches of an archived session, or
-  of a session marked done, stay suspended this long and then expire with reason
+  of a session marked done, stay suspended (or paused, if they were paused) this long and then expire with reason
   `session-archived` or `session-done`. Resuming the session, or a new turn in a done
-  session, reactivates them before that. Archiving a done session keeps its clock.
+  session, reactivates suspended watches before that; paused watches stay paused. Archiving a done session keeps its clock.
 - `disconnectedWatchExpiryDays` (1–365, default 14): watches of a session that has
   not reconnected for this long expire with reason `session-gone`.
 - `finishedWatchRetentionDays` (1–3,650, default 30): removed, expired and completed

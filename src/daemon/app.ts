@@ -566,8 +566,9 @@ export class App {
     const day = 86_400_000;
     const affected = new Set<string>();
     const rules: Array<[string, string, string, number]> = [
-      ["archived", "'suspended'", "session-archived", this.settings.archivedWatchExpiryDays],
-      ["done", "'suspended'", "session-done", this.settings.archivedWatchExpiryDays],
+      // Paused watches stay paused when the session is archived or done, but expire on the same clock.
+      ["archived", "'suspended', 'paused'", "session-archived", this.settings.archivedWatchExpiryDays],
+      ["done", "'suspended', 'paused'", "session-done", this.settings.archivedWatchExpiryDays],
       ["disconnected", "'active', 'paused'", "session-gone", this.settings.disconnectedWatchExpiryDays],
     ];
     this.store.tx(() => {
