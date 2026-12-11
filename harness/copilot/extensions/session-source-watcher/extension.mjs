@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.32" : "dev";
+    RELEASE = true ? "0.6.33" : "dev";
   }
 });
 
@@ -5353,9 +5353,10 @@ var init_turns = __esm({
       async send() {
         const send = this.connection();
         if (!send) return;
-        for (const state of ["busy", "idle"]) {
+        for (; ; ) {
+          const state = this.busy !== void 0 ? "busy" : this.idle !== void 0 ? "idle" : void 0;
+          if (!state) return;
           const at = this[state];
-          if (at === void 0) continue;
           this[state] = void 0;
           try {
             await send(state, at);

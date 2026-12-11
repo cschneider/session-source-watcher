@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.32" : "dev";
+    RELEASE = true ? "0.6.33" : "dev";
   }
 });
 
@@ -21356,10 +21356,17 @@ var init_clock = __esm({
 });
 
 // src/store/schema.ts
-var MIGRATIONS;
+function minimumSchema(version2) {
+  let minimum = version2;
+  while (minimum > 0 && ADDITIVE.has(minimum)) minimum--;
+  return minimum;
+}
+var ADDITIVE, MINIMUM_KEY, MIGRATIONS;
 var init_schema = __esm({
   "src/store/schema.ts"() {
     "use strict";
+    ADDITIVE = /* @__PURE__ */ new Set([14, 15]);
+    MINIMUM_KEY = "schema.minimum";
     MIGRATIONS = [
       `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -21685,13 +21692,24 @@ var init_store = __esm({
       }
       migrate() {
         const current = this.version;
-        if (current > MIGRATIONS.length) {
-          throw new Error(`Database schema ${current} is newer than this watcher supports (${MIGRATIONS.length}).`);
+        const known = MIGRATIONS.length;
+        if (current > known) {
+          const row = this.get("SELECT value FROM meta WHERE key = ?", MINIMUM_KEY);
+          const minimum = row ? Number(row.value) : current;
+          if (!(minimum <= known)) {
+            throw new Error(`Database schema ${current} needs a watcher that supports schema ${minimum} or newer; this one supports ${known}. Update the watcher, or restore a state backup from before the upgrade.`);
+          }
+          return;
         }
-        for (let index = current; index < MIGRATIONS.length; index++) {
+        for (let index = current; index < known; index++) {
           this.tx(() => {
             this.db.exec(MIGRATIONS[index]);
             this.db.exec(`PRAGMA user_version = ${index + 1}`);
+            this.run(
+              "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+              MINIMUM_KEY,
+              String(minimumSchema(index + 1))
+            );
           });
         }
       }

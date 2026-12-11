@@ -1,7 +1,7 @@
 {
   "name": "session-source-watcher",
   "description": "Session-owned watches; the watcher messages the session when something it waits on changes.",
-  "version": "0.6.32",
+  "version": "0.6.33",
   "license": "Apache-2.0",
   "extensions": "extensions/"
 }
