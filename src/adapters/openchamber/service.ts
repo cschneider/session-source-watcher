@@ -5,6 +5,7 @@ import { z } from "zod";
 import { connectDaemon } from "../../protocol/client.js";
 import { ERR, RemoteError } from "../../protocol/connection.js";
 import { watchRef, type PendingView, type WatchView } from "../../protocol/methods.js";
+import { WatcherRoutes } from "./watcher-routes.js";
 
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 const upstream = process.env.OPENCHAMBER_OPENCODE_URL;
@@ -21,6 +22,8 @@ type WatchList = {
   threadContextsOmitted?: number;
 };
 
+const watcher = new WatcherRoutes(async () => (await connectDaemon({ role: "ui", client: "session-source-watcher-openchamber" })).connection);
+
 async function body(request: IncomingMessage, restore: boolean) {
   let text = "";
   for await (const chunk of request) {
@@ -36,6 +39,15 @@ createServer({ requestTimeout: 10_000 }, async (request, response) => {
   if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) return json(401, { error: "Unauthorized" });
   const url = new URL(request.url ?? "/", "http://localhost");
   if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
+  if (WatcherRoutes.matches(url.pathname)) {
+    let text = "";
+    for await (const chunk of request) {
+      text += chunk;
+      if (text.length > 65_536) return json(413, { error: "Watcher request is too large" });
+    }
+    const result = await watcher.handle(request.method ?? "GET", url, text);
+    return json(result.status, result.data);
+  }
   const route = /^\/watches\/(ses[\w-]{1,160})(?:\/(pause|resume|remove|wake|restore|refresh|changed))?$/.exec(url.pathname);
   if (!route || (route[2] && route[2] !== "changed" ? request.method !== "POST" : request.method !== "GET")) return json(404, { error: "Unknown Watches action" });
   const [, session, action] = route;
