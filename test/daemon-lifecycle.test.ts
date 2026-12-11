@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { connect } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { detectSupervisor, RESTART_EXIT_CODE, type Supervisor, type SupervisorInfo } from "../src/daemon/supervisor.js";
 import type { DaemonInfo, DaemonShutdown } from "../src/protocol/methods.js";
-import { FakeAdapter, startHarness, user, type Harness } from "./helpers.js";
+import { FakeAdapter, ssw, startHarness, user, type Harness } from "./helpers.js";
 
 /** A supervisor that records restarts and whether the daemon had released its lock and socket by then. */
 class FakeSupervisor implements Supervisor {
@@ -114,6 +115,42 @@ describe("daemon.stop and daemon.restart", () => {
     assert.ok(Date.now() - started < 3000, "bounded drain");
     assert.deepEqual(supervisor.restarts, [{ lock: false, socket: false }]);
     assert.equal(h.daemon.exitCode, RESTART_EXIT_CODE);
+  });
+
+  it("ssw stop reports a restart already in progress instead of a stop", async () => {
+    await start({ kind: "detached", restart: "respawn", restartsAfterStop: false });
+    let release: () => void = () => {};
+    h.source.duringRead = () => new Promise<void>((resolve) => (release = resolve));
+    const adapter = await FakeAdapter.connect(h.paths);
+    await adapter.request("watch.add", { source: "test://three" });
+    adapter.close();
+    const collecting = h.daemon.collector.tick();
+    await waitFor(() => h.source.reads === 1, "read in progress");
+    const cli = await user(h.paths);
+    assert.equal((await cli.request<DaemonShutdown>("daemon.restart", { drainMs: 10_000 })).action, "restart");
+    cli.close();
+    const result = await ssw(["stop", "--yes"], { SSW_STATE_DIR: h.dir });
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /A daemon restart \(pid \d+\) is already in progress; the stop was not started/);
+    assert.doesNotMatch(result.stdout, /Stopped/);
+    release();
+    await collecting;
+    await waitFor(() => stopped === 1, "restarted");
+  });
+
+  it("destroys a client socket that never closes, so a stop finishes", async () => {
+    await start({ kind: "detached", restart: "respawn", restartsAfterStop: false });
+    // A suspended client: it keeps its end open and never answers the daemon's close.
+    const stuck = connect({ path: h.paths.socket, allowHalfOpen: true });
+    stuck.on("error", () => {});
+    await new Promise<void>((resolve) => stuck.once("connect", () => resolve()));
+    stuck.pause();
+    const cli = await user(h.paths);
+    const started = Date.now();
+    assert.equal((await cli.request<DaemonShutdown>("daemon.stop", { drainMs: 0 })).action, "stop");
+    await waitFor(() => stopped === 1, "stopped despite the stuck client", 10_000);
+    assert.ok(Date.now() - started < 8000, `stopped after ${Date.now() - started} ms`);
+    stuck.destroy();
   });
 });
 

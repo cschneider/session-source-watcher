@@ -239,7 +239,8 @@ export class GitHubPlugin implements InProcessPlugin {
         case "accounts.describe":
           return { accounts: await this.describe() };
         case "authorize":
-          return await this.authorize(String(params["account"]), String(params["requestId"]), Number(params["deadline"]), context);
+          return await this.authorize(String(params["account"]), typeof params["server"] === "string" ? params["server"] : undefined,
+            String(params["requestId"]), Number(params["deadline"]), context);
         case "shutdown":
           return {};
         default:
@@ -497,10 +498,11 @@ export class GitHubPlugin implements InProcessPlugin {
 
   /**
    * Sign-in is the GitHub CLI's: show the command, then wait until the CLI has a token for the
-   * account on one of its hosts.
+   * account on one of its hosts, or on the connection's own host when the daemon names it.
    */
-  private async authorize(account: string, requestId: string, deadline: number, context: InProcessContext): Promise<unknown> {
-    const hosts = [...new Set([...this.known().values()].filter((entry) => entry.account === account).map((entry) => entry.host))];
+  private async authorize(account: string, server: string | undefined, requestId: string, deadline: number, context: InProcessContext): Promise<unknown> {
+    const hosts = [...new Set([...this.known().values()].filter((entry) => entry.account === account).map((entry) => entry.host))]
+      .filter((host) => server === undefined || host.toLowerCase() === server.toLowerCase());
     if (!hosts.length) throw new PluginError(PLUGIN_ERR.params, `Unknown GitHub account ${account}; map it in github-accounts.json or sign in with gh auth login`);
     for (const host of hosts) {
       context.notify("authorize.progress", { requestId, step: { kind: "command", argv: ["gh", "auth", "login", "--hostname", host],

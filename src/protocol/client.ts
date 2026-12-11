@@ -79,6 +79,14 @@ export function accessError(error: unknown, paths: Paths): Error | undefined {
   );
 }
 
+/** Whether a `connectDaemon` failure (without a daemon command) means no daemon is running: no secret, no socket, or nobody listening. */
+export function daemonAbsent(error: unknown): boolean {
+  const cause = (error as { cause?: unknown } | undefined)?.cause;
+  if (cause instanceof Error && cause.message === "no secret") return true;
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ECONNREFUSED";
+}
+
 /** Connect and authenticate, starting the daemon if needed. */
 export async function connectDaemon(options: ConnectOptions): Promise<{ connection: Connection; welcome: Welcome }> {
   const paths = options.paths ?? resolvePaths();
@@ -99,7 +107,7 @@ export async function connectDaemon(options: ConnectOptions): Promise<{ connecti
     } catch (error) {
       const denied = accessError(error, paths);
       if (denied) throw denied;
-      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`);
+      if (!options.daemonCommand) throw new Error(`The watcher daemon is not reachable at ${paths.socket}: ${String(error)}`, { cause: error });
       if (!started) {
         started = true;
         try {

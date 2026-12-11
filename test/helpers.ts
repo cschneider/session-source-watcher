@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { spawn } from "node:child_process";
 import { defaultGitHubSources, githubBuiltIn } from "../src/sources/github/plugin.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -210,4 +211,21 @@ export function githubSources(): SourceRegistry {
   const registry = new SourceRegistry();
   for (const adapter of defaultGitHubSources()) registry.register(adapter);
   return registry;
+}
+
+/** Run the built ssw CLI; `onStdout` sees the output so far. */
+export function ssw(args: string[], env: Record<string, string>, onStdout?: (text: string) => void): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(process.cwd(), ".test-build/src/cli/main.js"), ...args], {
+      env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      onStdout?.(stdout);
+    });
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("exit", (code) => resolve({ stdout, stderr, code }));
+  });
 }

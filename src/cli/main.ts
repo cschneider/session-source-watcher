@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { connectDaemon } from "../protocol/client.js";
+import { connectDaemon, daemonAbsent } from "../protocol/client.js";
+import { shellCommand } from "./shell.js";
 import type { Connection } from "../protocol/connection.js";
 import type { ConnectionAuthorizeProgress, ConnectionAuthorizeStarted, ConnectionView, DaemonInfo, DaemonShutdown, PendingView, PruneResult, SourceEvidence, SourceView, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
@@ -142,8 +143,11 @@ async function shutdownDaemon(restart: boolean, yes: boolean, json: boolean): Pr
   let connection: Connection;
   try {
     connection = (await connectDaemon({ role: "cli", client: "ssw" })).connection;
-  } catch {
-    console.log(`The daemon is not running (socket ${paths.socket}).`);
+  } catch (error) {
+    // Only a confirmed absent daemon is a no-op; permissions, authentication and the like are errors.
+    if (!daemonAbsent(error)) throw error;
+    if (json) console.log(JSON.stringify({ action: restart ? "restart" : "stop", running: false, socket: paths.socket }, null, 2));
+    else console.log(`The daemon is not running (socket ${paths.socket}).`);
     return;
   }
   let result: DaemonShutdown;
@@ -159,6 +163,10 @@ async function shutdownDaemon(restart: boolean, yes: boolean, json: boolean): Pr
     result = await connection.request<DaemonShutdown>(restart ? "daemon.restart" : "daemon.stop");
   } finally {
     connection.close();
+  }
+  const requested = restart ? "restart" : "stop";
+  if (result.action !== requested) {
+    throw new Error(`A daemon ${result.action} (pid ${result.pid}) is already in progress; the ${requested} was not started. Run "ssw ${requested}" again once it has finished.`);
   }
   // Wait for the old process to exit, then, on restart, for its successor.
   const deadline = Date.now() + result.drainMs + 15_000;
@@ -526,17 +534,21 @@ async function authorizeConnection(connection: Connection, id: string, json: boo
   let authorization: string | undefined;
   const early: ConnectionAuthorizeProgress[] = [];
   let finish: (step: ConnectionAuthorizeProgress["step"]) => void = () => {};
+  let ended = false;
   const finished = new Promise<ConnectionAuthorizeProgress["step"]>((resolve) => (finish = resolve));
   const show = (progress: ConnectionAuthorizeProgress) => {
     const { step } = progress;
     if (json) console.log(JSON.stringify(progress));
     else if (step.kind === "device_code") console.log(`Open ${step.verificationUri} and enter the code ${step.userCode} (expires ${new Date(step.expiresAt).toISOString()}).`);
     else if (step.kind === "browser") console.log(`Open ${step.url}`);
-    else if (step.kind === "command") console.log(`${step.label ? `${step.label}\n` : ""}Run in a terminal: ${step.argv.join(" ")}`);
+    else if (step.kind === "command") console.log(`${step.label ? `${step.label}\n` : ""}Run in a terminal: ${shellCommand(step.argv)}`);
     else if (step.kind === "waiting") console.log(step.message);
     else if (step.kind === "done") console.log(`Signed in: ${progress.id}`);
     else console.log(`Sign-in failed: ${step.message}`);
-    if (step.kind === "done" || step.kind === "failed") finish(step);
+    if (step.kind === "done" || step.kind === "failed") {
+      ended = true;
+      finish(step);
+    }
   };
   connection.onNotification = (method, params) => {
     if (method !== "connection.authorize.progress") return;
@@ -549,7 +561,10 @@ async function authorizeConnection(connection: Connection, id: string, json: boo
   for (const progress of early.splice(0)) if (progress.authorization === authorization) show(progress);
   const cancel = () => void connection.request("connections.authorize.cancel", { id: started.id }).catch(() => {});
   process.once("SIGINT", cancel);
-  connection.onClose(() => finish({ kind: "failed", message: "The daemon closed the connection" }));
+  // Shown like any failed step, unless the sign-in already ended.
+  connection.onClose(() => {
+    if (!ended) show({ id: started.id, authorization: started.authorization, step: { kind: "failed", message: "The daemon closed the connection" } });
+  });
   try {
     const last = await finished;
     if (last.kind === "failed") process.exitCode = 1;

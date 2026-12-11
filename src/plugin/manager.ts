@@ -9,7 +9,8 @@ import { PluginHost, type HostState, type HostTimings, type SourceHost } from ".
 import { InProcessHost, type InProcessPlugin } from "./inProcess.js";
 import { pluginLog, pluginStateDir, readInstalled, setEnabled, verifyFiles, type InstalledPlugin } from "./install.js";
 import { loadManifest } from "./manifest.js";
-import type { AuthorizeStep, DescribedAccount, Manifest, PluginCapabilities } from "./protocol.js";
+import { PLUGIN_ERR, type AuthorizeStep, type DescribedAccount, type Manifest, type PluginCapabilities } from "./protocol.js";
+import { RemoteError } from "../protocol/connection.js";
 
 const CAPABILITIES_KEY = "plugin.capabilities:";
 
@@ -391,11 +392,14 @@ export class PluginManager implements AccountStates {
    * blocked reads run again. The daemon's `connections.authorize` IPC method calls it.
    */
   async authorize(name: string, account: string, onStep: (step: AuthorizeStep) => void,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<AuthorizeResult> {
+    options: { signal?: AbortSignal; timeoutMs?: number; server?: string } = {}): Promise<AuthorizeResult> {
     const entry = this.entries.get(name);
     if (!entry?.host) throw new Error(`No plugin named ${name}`);
     const host = entry.host;
+    const cancelled = () => new RemoteError(PLUGIN_ERR.cancelled, "Cancelled");
+    if (options.signal?.aborted) throw cancelled();
     if (!host.capabilities) await host.start();
+    if (options.signal?.aborted) throw cancelled();
     if (!host.capabilities?.authorize) throw new Error(`Plugin ${name} does not support authorize; ${entry.adapters[0]?.signInHint() ?? "see its documentation"}`);
     let requestId: string | undefined;
     const abort = () => {
@@ -405,10 +409,12 @@ export class PluginManager implements AccountStates {
     const deadline = this.now() + (options.timeoutMs ?? AUTHORIZE_MS);
     this.log.info(`plugin ${name}: authorize ${account} started`);
     try {
-      const result = await host.request("authorize", { account, deadline }, deadline, (id) => {
+      const params = { account, ...(options.server ? { server: options.server } : {}), deadline };
+      const result = await host.request("authorize", params, deadline, (id) => {
         requestId = id;
         this.progress.set(id, onStep);
-        if (options.signal?.aborted) abort();
+        // Cancelled while waiting for a slot: cancel once the request itself has been sent.
+        if (options.signal?.aborted) queueMicrotask(abort);
       }) as AuthorizeResult;
       this.log.info(`plugin ${name}: authorize ${account} ${result.state}`);
       if (result.state === "ready") {
@@ -416,7 +422,10 @@ export class PluginManager implements AccountStates {
         this.set(name, result.account, "ready");
         // The account's sign-in state on each of its servers.
         for (const row of this.store.all<{ account: string }>("SELECT account FROM plugin_accounts WHERE plugin = ? AND account LIKE ?", name, `%/${result.account}`)) {
-          if (row.account.endsWith(`/${result.account}`)) this.set(name, row.account, "ready");
+          if (!row.account.endsWith(`/${result.account}`)) continue;
+          // Signed in on the connection's server only, when the daemon named one.
+          if (options.server && row.account.toLowerCase() !== `${options.server}/${result.account}`.toLowerCase()) continue;
+          this.set(name, row.account, "ready");
         }
       }
       return result;

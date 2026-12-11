@@ -71,9 +71,13 @@ function parse<T>(schema: ZodType<T>, params: unknown): T {
   return result.data;
 }
 
+/** How long a stopping daemon waits for a client to close its end before destroying the socket. */
+const CLOSE_GRACE_MS = 2000;
+
 export class IpcServer {
   private server: Server | undefined;
   readonly peers = new Set<Peer>();
+  private readonly sockets = new Set<Socket>();
   onActivity: () => void = () => {};
   plugins: PluginManager | undefined;
   sources: Sources | undefined;
@@ -134,13 +138,31 @@ export class IpcServer {
     });
   }
 
-  close(): Promise<void> {
+  /**
+   * Close every client and stop listening. A client that does not close its end within `graceMs`
+   * (a suspended process, say) has its socket destroyed, so a stop never waits on a client.
+   */
+  close(graceMs = CLOSE_GRACE_MS): Promise<void> {
     for (const running of this.authorizations.values()) running.controller.abort();
     for (const peer of this.peers) peer.connection.close();
-    return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+    if (!this.server) return Promise.resolve();
+    const server = this.server;
+    return new Promise((resolve) => {
+      const force = setTimeout(() => {
+        for (const socket of this.sockets) socket.destroy();
+      }, graceMs);
+      force.unref?.();
+      server.close(() => {
+        clearTimeout(force);
+        resolve();
+      });
+      if (!this.sockets.size) clearTimeout(force);
+    });
   }
 
   private accept(socket: Socket): void {
+    this.sockets.add(socket);
+    socket.once("close", () => this.sockets.delete(socket));
     const peer: Peer = { id: ulid(), connection: new Connection(socket), observedSources: new Set() };
     this.peers.add(peer);
     const nonce = newNonce();
@@ -219,10 +241,13 @@ export class IpcServer {
     const sources = this.sources;
     const plugins = this.plugins;
     const connection = (await sources.connections()).find((candidate) => candidate.id.toLowerCase() === requested.toLowerCase());
+    // The requester left while the connections were listed: nobody would see the steps.
+    if (!this.peers.has(peer)) throw new RemoteError(ERR.refused, "The requesting client disconnected");
     if (!connection) throw new RemoteError(ERR.notFound, `No connection ${requested}; see ssw connections.`);
     const key = connection.id.toLowerCase();
     if (this.authorizations.has(key)) throw new RemoteError(ERR.refused, `A sign-in of ${connection.id} is already running.`);
-    const name = sources.pluginName(connection.source);
+    // The source ID, not the plugin's manifest name: an installed plugin named like a built-in is plugin:<name>.
+    const name = connection.source;
     if (connection.auth.state === "none") throw new RemoteError(ERR.refused, connection.auth.message ?? `The ${sources.label(connection.source)} source is disabled.`);
     if (connection.signIn?.authorize === false || plugins.canAuthorize(name) === false) {
       const fix = sources.fixOf(connection);
@@ -243,7 +268,7 @@ export class IpcServer {
         const result = await plugins.authorize(name, connection.account, (step) => {
           const view = progressStep(step);
           if (view) send(view);
-        }, { signal: running.controller.signal });
+        }, { signal: running.controller.signal, ...(connection.server ? { server: connection.server } : {}) });
         if (result.state !== "ready") {
           send({ kind: "failed", message: result.message ?? "Sign-in did not complete" });
           return;
