@@ -502,10 +502,12 @@ missing answer falls back to the reported accounts.
 ### `authorize`
 
 Capability `authorize`.
-[Parameters](../schemas/plugin/v1/messages/authorize.params.schema.json) `{requestId, account, deadline}` →
+[Parameters](../schemas/plugin/v1/messages/authorize.params.schema.json) `{requestId, account, server?, deadline}` →
 [result](../schemas/plugin/v1/messages/authorize.result.schema.json) `{account, state: "ready" | "failed", message?}`.
 Sign one account in interactively, driven by the daemon instead of a
-terminal. `requestId` is the request's JSON-RPC id, as for `read`. While it
+terminal. `requestId` is the request's JSON-RPC id, as for `read`. `server`,
+sent when the connection has one, is the server to sign in on; an account
+with the same name on other servers stays as it is. While it
 runs, send `authorize.progress` `{requestId, step}` for each step the user has
 to act on. [`step`](../schemas/plugin/v1/defs.schema.json) is one of:
 

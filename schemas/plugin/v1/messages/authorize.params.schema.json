@@ -14,6 +14,11 @@
       "minLength": 1,
       "maxLength": 200
     },
+    "server": {
+      "description": "The connection's server, when the account exists on several: sign in there",
+      "type": "string",
+      "maxLength": 500
+    },
     "deadline": {
       "type": "integer",
       "minimum": 0,

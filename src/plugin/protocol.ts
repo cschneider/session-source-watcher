@@ -438,7 +438,7 @@ export const METHODS: readonly MethodDefinition[] = [
     direction: "daemon-to-plugin",
     notification: false,
     summary: "Sign one account in interactively; steps for the user arrive as authorize.progress. Capability authorize.",
-    params: z.object({ requestId: id(100), account: id(), deadline: epochMs }).strict(),
+    params: z.object({ requestId: id(100), account: id(), server: text(500).optional().describe("The connection's server, when the account exists on several: sign in there"), deadline: epochMs }).strict(),
     result: z.object({ account: id(), state: z.enum(["ready", "failed"]), message: text(500).optional() }).strict(),
     errors: [
       { code: PLUGIN_ERR.params, message: "Unknown account or no interactive sign-in" },

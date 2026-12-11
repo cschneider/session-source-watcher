@@ -604,6 +604,13 @@
           }
         },
         {
+          "name": "server",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.params.schema.json#/properties/server"
+          }
+        },
+        {
           "name": "deadline",
           "required": true,
           "schema": {
