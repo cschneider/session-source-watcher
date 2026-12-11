@@ -11,7 +11,7 @@ import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, runtimeReadResult, type Man
 export const MAX_LINE_BYTES = 1024 * 1024;
 export const LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5000, maxProjectionBytes: 64 * 1024 };
 /** Optional features this daemon supports, sent in `initialize`. */
-export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true, recognize: true };
+export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true, recognize: true, localMethods: true };
 /** Requests whose `requestId` parameter is their JSON-RPC id, so `cancel` and progress can name them. */
 export const WITH_REQUEST_ID = new Set(["read", "authorize"]);
 /** Requests that wait behind the others and leave one slot for them; see `PluginHost.mayStart`. */
@@ -465,8 +465,16 @@ export class PluginHost implements SourceHost {
     request.timer.unref?.();
   }
 
+  /** Requests holding a concurrency slot: every outstanding request except declared local ones. */
   private inFlight(running: Running): number {
-    return running.outstanding.size;
+    let count = 0;
+    for (const request of running.outstanding.values()) if (!this.isLocal(request.method)) count++;
+    return count;
+  }
+
+  /** A method the plugin declared it answers without provider calls; it needs no slot. */
+  private isLocal(name: string): boolean {
+    return (this.capabilitiesSeen?.localMethods as readonly string[] | undefined)?.includes(name) ?? false;
   }
 
   /**
@@ -511,7 +519,7 @@ export class PluginHost implements SourceHost {
     const background = BACKGROUND.has(name);
     for (;;) {
       const running = await this.ensure();
-      if (this.mayStart(running, background)) {
+      if (this.isLocal(name) || this.mayStart(running, background)) {
         const id = `${running.generation}-${this.nextId++}`;
         const body = WITH_REQUEST_ID.has(name) ? { ...params, requestId: id } : params;
         onId?.(id);

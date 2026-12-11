@@ -237,6 +237,9 @@ export type PluginUnitResult = z.infer<typeof unitResult>;
 
 // ---- capabilities and accounts --------------------------------------------
 
+/** Methods a plugin may declare as answered without provider calls. */
+export const LOCAL_METHODS = ["recognize", "canonicalize", "resolveAccount", "accounts.describe"] as const;
+
 export const pluginCapabilities = def("PluginCapabilities", z.object({
   accountsDescribe: z.boolean().optional().describe("Answers accounts.describe"),
   authorize: z.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
@@ -244,6 +247,8 @@ export const pluginCapabilities = def("PluginCapabilities", z.object({
   changeNotifications: z.boolean().optional().describe("Sends sources.changed notifications"),
   itemContext: z.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item"),
   recognize: z.boolean().optional().describe("Answers recognize: which of its types a URL its patterns match belongs to"),
+  localMethods: z.array(z.enum(LOCAL_METHODS)).max(LOCAL_METHODS.length).optional()
+    .describe("Methods the plugin answers from the request and local state, without provider calls; the daemon sends them outside the concurrency slots and the plugin does not count them against its concurrency"),
 }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
 export type PluginCapabilities = z.infer<typeof pluginCapabilities>;
 
@@ -257,6 +262,7 @@ export const daemonCapabilities = def("DaemonCapabilities", z.object({
   itemContext: z.boolean().optional().describe("Sends read.params.itemContext to plugins that declare the capability"),
   removedUrgency: z.boolean().optional().describe("Honors the manifest's removedUrgency"),
   recognize: z.boolean().optional().describe("Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host"),
+  localMethods: z.boolean().optional().describe("Sends a plugin's declared localMethods outside its concurrency slots"),
 }).strict(), "Optional protocol features the daemon supports");
 
 const accountState = z.enum(["ready", "signin_required", "denied", "unknown"]);

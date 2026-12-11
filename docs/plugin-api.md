@@ -207,6 +207,7 @@ constraint they state: `type`, `enum`, `const`, `properties`, `required`,
   them by `id`. The plugin may process up to `concurrency` requests at once.
   Reads leave one slot for other requests when `concurrency` is above 1, and
   wait behind them, so a watch can be added while slow reads are running.
+  Methods declared in the `localMethods` capability need no slot at all.
 - The plugin cannot call daemon methods: a request from the plugin is answered
   with `-32601`. It sends only the notifications below.
 - When stdin closes, the plugin finishes or abandons in-flight requests promptly
@@ -274,6 +275,7 @@ its flag.
 | `changeNotifications` | Sends [`sources.changed`](#notifications-from-the-plugin) | Regular polling only |
 | `itemContext` | Reads [`itemContext`](#read) | Known items without projections and summaries |
 | `recognize` | [`recognize`](#recognize) | Uses the plugin's first type whose patterns match a URL |
+| `localMethods` | A list of `recognize`, `canonicalize`, `resolveAccount` and `accounts.describe`: methods it answers from the request and local state, without provider calls. It does not count them against `concurrency`. | Sends them within the concurrency slots |
 
 The daemon additionally sets `ownChanges` when it honors
 `ObservedItem.actorIsSelf` and `keepOwnUrgency` (see [Own changes](#own-changes)).
