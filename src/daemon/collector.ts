@@ -47,17 +47,23 @@ function rateLimitedUntil(group: Pick<GroupRow, "last_error" | "next_run_at"> | 
 /**
  * Changes made with the account the watcher reads with are usually the session's own (or the
  * user's, who shares that account): they are batched unless another change sends them sooner.
- * Changes the source declares with `keepsOwnUrgency`, and comments addressing the agent, keep
- * their urgency.
+ * A change is own when its actor is the account, or the source marked it `actorIsSelf` (a plugin
+ * whose actor names differ from account names). Changes the source declares with
+ * `keepsOwnUrgency` or marks `keepOwnUrgency`, and comments addressing the agent, keep their urgency.
  */
 export function ownChange(
-  observation: { category: string; kind?: string; actor?: string | undefined; summary: Record<string, string | number> },
+  observation: {
+    category: string; kind?: string; actor?: string | undefined; actorIsSelf?: boolean | undefined; keepOwnUrgency?: boolean | undefined;
+    summary: Record<string, string | number>;
+  },
   account: string,
   urgency: Urgency,
   adapter: Pick<SourceAdapter, "keepsOwnUrgency">,
 ): Urgency {
-  if (urgency === "passive" || !observation.actor || observation.actor.toLowerCase() !== account.toLowerCase()) return urgency;
-  if (adapter.keepsOwnUrgency?.(observation)) return urgency;
+  if (urgency === "passive") return urgency;
+  const own = observation.actorIsSelf === true || (!!observation.actor && observation.actor.toLowerCase() === account.toLowerCase());
+  if (!own) return urgency;
+  if (observation.keepOwnUrgency || adapter.keepsOwnUrgency?.(observation)) return urgency;
   if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency;
   return "low";
 }

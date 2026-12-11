@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.progress.params.schema.json",
+  "title": "authorize.progress.params",
+  "type": "object",
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "step": {
+      "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/AuthorizeStep"
+    }
+  },
+  "required": [
+    "requestId",
+    "step"
+  ],
+  "additionalProperties": false
+}

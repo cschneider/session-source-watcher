@@ -7,9 +7,9 @@ import { fingerprint } from "../core/diff.js";
 import { validateSnapshot } from "../core/evidenceKinds.js";
 import { validateJson } from "../core/jsonSchema.js";
 import { RELEASE } from "../core/version.js";
-import { LIMITS, MAX_LINE_BYTES, pluginEnv, resolveCommand } from "./host.js";
+import { DAEMON_CAPABILITIES, LIMITS, MAX_LINE_BYTES, pluginEnv, resolveCommand } from "./host.js";
 import { loadManifest, type LoadedManifest } from "./manifest.js";
-import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, type ManifestSource, type PluginReadResult } from "./protocol.js";
+import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, type ManifestSource, type PluginCapabilities, type PluginReadResult } from "./protocol.js";
 
 export interface CheckResult {
   name: string;
@@ -88,7 +88,7 @@ class RawPlugin {
   /** Send a request; a read's `requestId` is its JSON-RPC id, which `cancel` names. */
   send(method: string, params: Record<string, unknown>): string {
     const id = `c-${this.next++}`;
-    if (method === "read") params = { ...params, requestId: id };
+    if (method === "read" || method === "authorize") params = { ...params, requestId: id };
     this.child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     return id;
   }
@@ -195,7 +195,8 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
     started.push(plugin);
     return plugin;
   };
-  const initialize = async (plugin: RawPlugin) => plugin.request("initialize", { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS }, 10_000);
+  const initialize = async (plugin: RawPlugin) => plugin.request("initialize",
+    { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS, capabilities: DAEMON_CAPABILITIES }, 10_000);
   try {
     const plugin = start();
     const init = await initialize(plugin);
@@ -210,6 +211,11 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
     } else record("initialize", "pass");
     if (results.at(-1)?.status === "fail") return results;
 
+    const capabilities: PluginCapabilities = (init!.result as { capabilities?: PluginCapabilities }).capabilities ?? {};
+    const declared = Object.entries(capabilities).filter(([, on]) => on).map(([name]) => name);
+    record("capabilities", "pass", declared.length ? declared.join(", ") : "none (optional features)");
+    const types = new Set(loaded.manifest.sources.map((source) => source.type));
+
     const unknown = await plugin.request("ssw.conformance.unknown", {}, 5_000);
     record("unknown methods", unknown?.error?.code === PLUGIN_ERR.method ? "pass" : "fail",
       unknown?.error?.code === PLUGIN_ERR.method ? undefined : `expected error ${PLUGIN_ERR.method}, got ${JSON.stringify(unknown ?? "no reply")}`);
@@ -218,6 +224,31 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
       const rejected = await plugin.request("canonicalize", { type: source.type, url: "unsupported-scheme://conformance.invalid/x", deadline: Date.now() + timeout }, timeout);
       record(`${source.type}: rejects unsupported URLs`, rejected?.error?.code === PLUGIN_ERR.params ? "pass" : "fail",
         rejected?.error?.code === PLUGIN_ERR.params ? undefined : `expected error ${PLUGIN_ERR.params}, got ${JSON.stringify(rejected ?? "no reply")}`);
+    }
+
+    let described: Array<{ account: string; signIn?: { authorize: boolean } }> = [];
+    if (capabilities.accountsDescribe) {
+      const reply = await plugin.request("accounts.describe", { deadline: Date.now() + timeout }, timeout);
+      const parsed = reply?.result !== undefined ? check(method("accounts.describe")!.result!, reply.result, "accounts.describe.result") : undefined;
+      if (parsed?.ok) described = (parsed.value as { accounts: typeof described }).accounts;
+      record("accounts.describe", parsed?.ok ? "pass" : "fail",
+        parsed ? (parsed.ok ? `${described.length} account(s)` : parsed.error) : reply?.error ? `error ${reply.error.code}: ${reply.error.message}` : "no reply");
+    }
+    if (capabilities.authorize) {
+      // Never starts a real sign-in: an account the plugin does not know must be refused.
+      const reply = await plugin.request("authorize", { requestId: "set-by-send", account: "ssw-conformance-unknown", deadline: Date.now() + 10_000 }, 10_000);
+      record("authorize: refuses an unknown account", reply?.error?.code === PLUGIN_ERR.params ? "pass" : "fail",
+        reply?.error?.code === PLUGIN_ERR.params ? undefined : `expected error ${PLUGIN_ERR.params}, got ${JSON.stringify(reply ?? "no reply")}`);
+    }
+    if (capabilities.hints) {
+      for (const source of loaded.manifest.sources) {
+        const now = Date.now();
+        const reply = await plugin.request("hints", { type: source.type, groups: [], now, deadline: now + 15_000 }, 15_000);
+        const parsed = reply?.result !== undefined ? check(method("hints")!.result!, reply.result, "hints.result") : undefined;
+        const empty = parsed?.ok && (parsed.value as { due: string[] }).due.length === 0;
+        record(`${source.type}: hints without groups`, empty ? "pass" : "fail",
+          empty ? undefined : parsed && !parsed.ok ? parsed.error : reply?.error ? `error ${reply.error.code}: ${reply.error.message}` : parsed ? "due must only name requested groups" : "no reply");
+      }
     }
 
     if (!options.urls?.length) record("reads", "skip", "pass --url <source URL> to canonicalize and read a test resource");
@@ -250,6 +281,19 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
       }
       record(`${label}: resolveAccount`, "pass");
       const { account: name } = resolved.value as { account: string };
+      if (capabilities.accountsDescribe) {
+        const listed = described.some((entry) => entry.account === name);
+        record(`${label}: account is described`, listed ? "pass" : "fail", listed ? undefined : `accounts.describe does not list ${name}`);
+      }
+      if (capabilities.hints) {
+        const now = Date.now();
+        const reply = await plugin.request("hints", { type: source.type, groups: [{ key, locator, account: name, lastReadAt: 0 }], now, deadline: now + 15_000 }, 15_000);
+        const parsed = reply?.result !== undefined ? check(method("hints")!.result!, reply.result, "hints.result") : undefined;
+        const due = parsed?.ok ? (parsed.value as { due: string[] }).due : undefined;
+        const ok = !!due && due.every((entry) => entry === key);
+        record(`${label}: hints`, ok ? "pass" : "fail",
+          ok ? undefined : parsed && !parsed.ok ? parsed.error : reply?.error ? `error ${reply.error.code}: ${reply.error.message}` : due ? "due names a key that was not asked about" : "no reply");
+      }
       const dueUnits = source.units.map((unit) => unit.name);
       const read = async (extra: Record<string, unknown>) => {
         const now = Date.now();
@@ -312,6 +356,14 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
     const exited = await plugin.exitsWithin(3_000);
     record("shutdown", shutdown && !shutdown.error && exited ? "pass" : "fail",
       shutdown && !shutdown.error ? (exited ? undefined : "did not exit within 3 s after shutdown") : "shutdown was not answered");
+    for (const notification of plugin.notifications) {
+      if (notification.method === "sources.changed") {
+        const changed = notification.params as { type?: string };
+        if (!capabilities.changeNotifications) plugin.violations.push("sources.changed sent without declaring the changeNotifications capability");
+        else if (!types.has(String(changed.type))) plugin.violations.push(`sources.changed names ${String(changed.type)}, which plugin.json does not declare`);
+      }
+      if (notification.method === "authorize.progress" && !capabilities.authorize) plugin.violations.push("authorize.progress sent without declaring the authorize capability");
+    }
     record("stdout and notifications", plugin.violations.length ? "fail" : "pass", plugin.violations[0]);
 
     const fresh = start();

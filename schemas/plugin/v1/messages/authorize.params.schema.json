@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.params.schema.json",
+  "title": "authorize.params",
+  "type": "object",
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "account": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "deadline": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "requestId",
+    "account",
+    "deadline"
+  ],
+  "additionalProperties": false
+}

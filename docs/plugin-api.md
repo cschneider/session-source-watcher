@@ -246,11 +246,32 @@ it is discarded.
 
 ### `initialize`
 
-[Parameters](../schemas/plugin/v1/messages/initialize.params.schema.json) `{protocol, daemonVersion, limits: {maxMessageBytes, maxItems, maxProjectionBytes}}`,
-[result](../schemas/plugin/v1/messages/initialize.result.schema.json) `{name, version, sources, concurrency?}`.
+[Parameters](../schemas/plugin/v1/messages/initialize.params.schema.json) `{protocol, daemonVersion, limits: {maxMessageBytes, maxItems, maxProjectionBytes}, capabilities?}`,
+[result](../schemas/plugin/v1/messages/initialize.result.schema.json) `{name, version, sources, concurrency?, capabilities?}`.
 Sent once after start. `sources` lists the manifest's types; `concurrency` may
 lower the manifest's value. Current limits: 1 MiB per message, 5000 items per
 read, 64 KiB per projection.
+
+#### Capabilities
+
+Optional features are negotiated here. The daemon sends the
+[`DaemonCapabilities`](../schemas/plugin/v1/defs.schema.json) it supports; the
+plugin answers with the [`PluginCapabilities`](../schemas/plugin/v1/defs.schema.json)
+it implements. A missing object or flag means "not implemented", so plugins
+written before these features keep working unchanged, and a plugin must
+ignore daemon flags it does not know. Use a feature only when both sides set
+its flag.
+
+| Flag | Plugin implements | Daemon without it |
+| --- | --- | --- |
+| `accountsDescribe` | [`accounts.describe`](#accountsdescribe) | Lists the accounts the plugin reported through `resolveAccount` and `account.state` |
+| `authorize` | [`authorize`](#authorize) and `authorize.progress` | Users sign in with the manifest's `signIn` command |
+| `hints` | [`hints`](#hints) | Regular polling only |
+| `changeNotifications` | Sends [`sources.changed`](#notifications-from-the-plugin) | Regular polling only |
+
+The daemon additionally sets `ownChanges` when it honors
+`ObservedItem.actorIsSelf` and `keepOwnUrgency` (see [Own changes](#own-changes)).
+These fields are always valid to send; an older daemon ignores them.
 
 ### `canonicalize`
 
@@ -340,6 +361,8 @@ still fit the message limit.
 | `projection` | Normalized state compared across reads, at most 64 KiB. Exclude volatile fields (counters, relative times, signed URLs). Keep unknown content instead of dropping it. |
 | `transitionFields` | Projection fields whose change is a state transition, such as `status`. |
 | `actor` | Who caused the change, from provider-attributed data only. Changes made with the watching account are usually batched. |
+| `actorIsSelf` | `true` when the account the source is read with made the change, even if `actor` is a display name that differs from the account. See [Own changes](#own-changes). |
+| `keepOwnUrgency` | `true` for an own change that keeps its urgency, such as the user's own merge or a failing check reported with the user's token. |
 | `occurredAt` | When the change happened, if known. |
 | `summary` | Bounded strings or numbers that render the change, such as `what`, `detail`, `quote`, `actor` and `url`. |
 
@@ -402,6 +425,96 @@ can check `initialize.daemonVersion` and refuse older versions.
   daemon persists the nomination and the committed event across restart and
   uses the normal packet receipt and reconciliation rules on reconnect.
 
+### Own changes
+
+Changes made with the account the source is read with are usually the
+session's own, or the user's, who shares that account. Unless the manifest sets
+`batchOwnChanges: false`, the daemon delivers them as `low` (batched) instead
+of their category's urgency, so a session is not woken by its own comment. A
+change is own when its `actor` equals the account (case-insensitive) or the
+item sets `actorIsSelf`. Set `actorIsSelf` when the provider attributes changes
+by a name the account name does not match, such as a display name or user ID
+for an account named by its e-mail. Set `keepOwnUrgency` on own changes that
+still matter to the session, such as its own merge, a closed record or a
+failing check. A comment that mentions `@copilot` always keeps its urgency.
+
+### `accounts.describe`
+
+Capability `accountsDescribe`.
+[Parameters](../schemas/plugin/v1/messages/accounts.describe.params.schema.json) `{deadline}` →
+[result](../schemas/plugin/v1/messages/accounts.describe.result.schema.json) `{accounts: DescribedAccount[]}`.
+The configured accounts, including those without watches, so a user interface
+can list them and offer sign-in. Answer from local state; do not call the
+provider. Each [`DescribedAccount`](../schemas/plugin/v1/defs.schema.json) is
+`{account, label, server?, covers?, state, message?, signIn?}`:
+
+| Field | Meaning |
+| --- | --- |
+| `account` | The name `resolveAccount` returns for it |
+| `label` | Display name, such as `Ada Lovelace (jira.example.com)` |
+| `server` | Provider server; shown as the connection's `server` |
+| `covers` | Scopes the account is used for, such as projects or workspaces |
+| `state` | `ready`, `signin_required`, `denied` (credential valid but refused) or `unknown` |
+| `signIn` | `{authorize, command?, help?}`: whether the daemon can run [`authorize`](#authorize) for it, and the command a user runs instead |
+
+`connections.list` calls it with a 5 second deadline and caches the answer for
+60 seconds (an `account.state` notification clears the cache). It may start
+the plugin once to learn its capabilities. An account the plugin reported as
+needing sign-in keeps that state, since its reads stay blocked until it is
+ready. A failed or missing answer falls back to the reported accounts.
+
+### `authorize`
+
+Capability `authorize`.
+[Parameters](../schemas/plugin/v1/messages/authorize.params.schema.json) `{requestId, account, deadline}` →
+[result](../schemas/plugin/v1/messages/authorize.result.schema.json) `{account, state: "ready" | "failed", message?}`.
+Sign one account in interactively, driven by the daemon instead of a
+terminal. `requestId` is the request's JSON-RPC id, as for `read`. While it
+runs, send `authorize.progress` `{requestId, step}` for each step the user has
+to act on. [`step`](../schemas/plugin/v1/defs.schema.json) is one of:
+
+| `kind` | Fields | The user |
+| --- | --- | --- |
+| `device_code` | `verificationUri, userCode, expiresAt` | Opens the URI and enters the code |
+| `browser` | `url` | Opens the URL, such as an OAuth authorization page with a local redirect |
+| `command` | `argv, message?` | Runs a command in a terminal, such as `gh auth login --hostname <host>` |
+| `waiting` | `message` | Nothing; the plugin is polling for completion |
+| `done` | | Nothing; signed in |
+| `failed` | `message` | Sees why |
+
+Store the credential in the plugin state directory, as an interactive command
+would, report `account.state` `ready` and answer `{state: "ready"}`. The daemon
+then marks the account ready and runs its blocked reads. Answer `-32602` for an
+unknown account or one that cannot sign in interactively. The deadline is up
+to 15 minutes; on `cancel` stop polling, send a `failed` step and answer
+`-32800`.
+
+Secrets: a step never carries a token, password or refresh token. A user code
+is short-lived and shown only to the user: the daemon passes steps to its
+caller and never logs them. Do not log them in the plugin either.
+
+The daemon's internal API is `PluginManager.authorize(name, account, onStep,
+{signal?, timeoutMs?})`; its IPC method for user interfaces is not part of
+this protocol version yet.
+
+### `hints`
+
+Capability `hints`.
+[Parameters](../schemas/plugin/v1/messages/hints.params.schema.json) `{type, groups: [{key, locator, account, lastReadAt}], now, deadline}` →
+[result](../schemas/plugin/v1/messages/hints.result.schema.json) `{due, nextAt}`.
+A cheap check which watched sources changed since their last complete read
+(`lastReadAt`, 0 if never), such as a provider's notification or activity
+feed. `due` lists keys of `groups` with newer changes; the daemon reads them
+now, except groups backing off after a failure or rate limit. `nextAt` is
+when to ask again; the daemon waits at least 10 seconds and 5 minutes after a
+failed request. The daemon asks once per type for all its active, watched
+groups of signed-in accounts, with a 14 second deadline, and only after the
+plugin has started for a read. Hints only bring reads forward: polling stays
+the source of truth, so a missed hint costs latency, not changes. Group the
+request per account and server, read only what changed since the oldest
+`lastReadAt`, never mark anything as read at the provider, and back off on
+your own when the feed is unavailable to an account.
+
 ### `cancel` (notification)
 
 `{requestId}`. Answer the request promptly: with its result if it already
@@ -426,6 +539,15 @@ stdin and kills the process group after a grace period.
   gap in `watch.list`, the panel and structured coverage, and record no
   observations. They resume when the account reports `ready` or after
   `ssw plugin run` exits successfully.
+- **`sources.changed`** `{type, keys, account?}`. Capability
+  `changeNotifications`. Watched sources of one of the plugin's types probably
+  changed, such as after a webhook, a push channel or a local file change; at
+  most 100 keys. The daemon reads each active, healthy group with that key
+  (and account, if given) now. It is rate-limited: one early read per key in
+  30 seconds and at most 120 keys per type and minute; more are dropped,
+  polling finds them. Unknown keys are ignored.
+- **`authorize.progress`** `{requestId, step}`. A step of a running
+  [`authorize`](#authorize) request.
 - **`log`** `{level: "debug" | "info" | "warn" | "error", message}`. Written to
   the plugin log. Never include credentials or source content.
 

@@ -5,11 +5,13 @@
 // plugin state directory, so it runs anywhere without network access or credentials. It shows
 // every part of the protocol a real plugin needs: sign-in with a credential generation and a
 // cross-process lock, cancellation, cache shortcuts, cursor-based delta reads, partial results
-// under a call budget, typed evidence with a provider extension and interactive commands.
+// under a call budget, typed evidence with a provider extension and interactive commands. It also
+// implements the optional features: accounts.describe, a daemon-driven authorize with a simulated
+// device code, hints, sources.changed notifications and own-change marking.
 // No dependencies; Node.js 22 or later.
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, watchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -22,6 +24,8 @@ const PAGE_SIZE = 2;
 /** A delta read is replaced by a full reconcile when the last full read is older than this. */
 const FULL_EVERY_MS = 60 * 60_000;
 const LOCK_STALE_MS = 30_000;
+/** The simulated user approves a device code this long after it is shown. */
+const APPROVE_AFTER_MS = 200;
 
 const ERR = { params: -32602, method: -32601, signIn: -32010, notFound: -32011, cancelled: -32800 };
 
@@ -143,7 +147,7 @@ async function interactive(args) {
       const record = all[id];
       if (!record) throw new Error(`No record ${id} in ${recordsFile}`);
       const now = Date.now();
-      if (command === "close") Object.assign(record, { state: "closed", status: "Done", resolution: "completed" });
+      if (command === "close") Object.assign(record, { state: "closed", status: "Done", resolution: "completed", closedBy: readAccount()?.account ?? "local-user" });
       else record.notes.push({ id: `n${now}`, author: readAccount()?.account ?? "local-user", text: text.join(" ") || "A note.", updated: now });
       record.updated = now;
       writeJson(recordsFile, all);
@@ -174,23 +178,30 @@ function sleep(ms, signal) {
   });
 }
 
-function noteItem(note) {
+/**
+ * Own changes: the signed-in account's notes are batched by the daemon. The provider's author
+ * names are the account names here, so actor alone would do; actorIsSelf shows the general form.
+ */
+function noteItem(note, self) {
   return {
     key: `note:${note.id}`,
     category: "comments",
     version: String(note.updated),
     actor: note.author,
+    ...(self && note.author === self ? { actorIsSelf: true } : {}),
     occurredAt: note.updated,
     projection: { author: note.author, text: note.text },
     summary: { what: "note", actor: note.author, quote: String(note.text).slice(0, 2000) },
   };
 }
 
-function fieldItems(record) {
+function fieldItems(record, self) {
   const version = String(record.updated);
+  // Closing a record keeps its urgency even when the session closed it, like a merge.
+  const closer = record.state === "closed" && record.closedBy ? { actor: record.closedBy, keepOwnUrgency: true, ...(record.closedBy === self ? { actorIsSelf: true } : {}) } : {};
   return [
     { key: "state", category: "state", version, projection: { state: record.state, status: record.status ?? null },
-      transitionFields: ["state"], summary: { what: "state", detail: record.status ?? record.state } },
+      transitionFields: ["state"], ...closer, summary: { what: "state", detail: record.status ?? record.state } },
     { key: "title", category: "fields", version, projection: { title: record.title }, summary: { what: "title", detail: record.title } },
     { key: "assignees", category: "fields", version, projection: { assignees: [...(record.assignees ?? [])].sort() },
       summary: { what: "assignees", detail: (record.assignees ?? []).join(", ") || "none" } },
@@ -206,7 +217,7 @@ function fieldItems(record) {
  * after the cursor; a full read returns all of them. Without enough calls the result is partial,
  * which never advances an existing cursor.
  */
-async function readNotes(record, checkpoint, allowance, now, signal, full) {
+async function readNotes(record, checkpoint, allowance, now, signal, full, self) {
   const cursor = checkpoint?.cursor !== undefined ? Number(checkpoint.cursor) : undefined;
   const delta = !full && cursor !== undefined && checkpoint.lastFullAt !== undefined && now - checkpoint.lastFullAt < FULL_EVERY_MS;
   const notes = [...record.notes].sort((a, b) => a.updated - b.updated || String(a.id).localeCompare(String(b.id)))
@@ -220,7 +231,7 @@ async function readNotes(record, checkpoint, allowance, now, signal, full) {
     }
     calls++;
     allowance.left--;
-    items.push(...notes.slice(offset, offset + PAGE_SIZE).map(noteItem));
+    items.push(...notes.slice(offset, offset + PAGE_SIZE).map((note) => noteItem(note, self)));
     if (offset + PAGE_SIZE >= notes.length) break;
   }
   const newest = Math.max(cursor ?? 0, ...record.notes.map((note) => note.updated));
@@ -274,13 +285,13 @@ async function read(params, signal) {
     // The cache shortcut cannot answer a read that must produce a complete snapshot.
     const fresh = cache["fields.updated"] === String(record.updated) && params.checkpoints.fields?.coverage === "complete"
       && !params.final && !params.snapshotRequired;
-    units.fields = fresh ? { outcome: "unchanged" } : { outcome: "full", items: fieldItems(record) };
+    units.fields = fresh ? { outcome: "unchanged" } : { outcome: "full", items: fieldItems(record, account.account) };
     cache["fields.updated"] = String(record.updated);
   }
   if (params.dueUnits.includes("notes") && params.categories.includes("comments")) {
     // A required snapshot without a verified latest note reads all notes to verify it.
     const full = params.snapshotRequired && cache["evidence.latestNote"] === undefined;
-    const notes = await readNotes(record, params.checkpoints.notes, allowance, params.now, signal, full);
+    const notes = await readNotes(record, params.checkpoints.notes, allowance, params.now, signal, full, account.account);
     calls += notes.calls;
     units.notes = notes.result;
   }
@@ -305,8 +316,71 @@ const controllers = new Map();
 const pending = new Set();
 let signedIn = readAccount()?.account;
 
+/** The local "provider" has one account; describe it whether or not it is signed in. */
+function describeAccounts() {
+  const account = readAccount();
+  const name = account?.account ?? "local-user";
+  return {
+    accounts: [{
+      account: name,
+      label: `${name} (sample records)`,
+      server: "sample://records",
+      covers: ["records"],
+      state: account ? "ready" : "signin_required",
+      ...(account ? {} : { message: "not signed in" }),
+      signIn: { authorize: true, command: ["ssw", "plugin", "run", NAME, "connect"], help: "Signs in to the local sample provider" },
+    }],
+  };
+}
+
+/**
+ * A simulated device-code sign-in: shows a code, waits for the (simulated) approval and stores the
+ * credential. The code goes to the daemon only in authorize.progress, never to the log.
+ */
+async function authorize({ requestId, account }, signal) {
+  if (!/^[\w.@-]{1,100}$/.test(account)) throw new RpcError(ERR.params, "Unknown account");
+  if (account.startsWith("ssw-conformance-")) throw new RpcError(ERR.params, "Unknown account");
+  const userCode = `${randomBytes(2).toString("hex").toUpperCase()}-${randomBytes(2).toString("hex").toUpperCase()}`;
+  notify("authorize.progress", { requestId, step: { kind: "device_code", verificationUri: "sample://records/device", userCode, expiresAt: Date.now() + 600_000 } });
+  try {
+    await sleep(APPROVE_AFTER_MS, signal);
+  } catch (error) {
+    notify("authorize.progress", { requestId, step: { kind: "failed", message: "cancelled" } });
+    throw error;
+  }
+  await changeAccount(() => ({ account, connectedAt: Date.now() }));
+  signedIn = account;
+  notify("authorize.progress", { requestId, step: { kind: "done" } });
+  notify("account.state", { account, state: "ready" });
+  return { account, state: "ready" };
+}
+
+/** Hints: records updated after the source's last complete read. One cheap "call" for all groups. */
+function hints({ groups, now }) {
+  const all = records();
+  const due = groups.filter((group) => (all[group.locator?.id]?.updated ?? 0) > group.lastReadAt).map((group) => group.key);
+  return { due, nextAt: now + 30_000 };
+}
+
+/** Push: when records.json changes, name the records whose update time moved. */
+function watchRecords() {
+  let known = Object.fromEntries(Object.entries(records()).map(([id, record]) => [id, record.updated]));
+  watchFile(recordsFile, { interval: 1000, persistent: false }, () => {
+    const now = Object.fromEntries(Object.entries(records()).map(([id, record]) => [id, record.updated]));
+    const keys = Object.keys(now).filter((id) => now[id] !== known[id]).slice(0, 100).map((id) => `${TYPE}:${id}`);
+    known = now;
+    if (keys.length) notify("sources.changed", { type: TYPE, keys });
+  });
+}
+
 const handlers = {
-  initialize: () => ({ name: NAME, version: VERSION, sources: [TYPE] }),
+  initialize: () => ({
+    name: NAME, version: VERSION, sources: [TYPE],
+    capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true },
+  }),
+  "accounts.describe": describeAccounts,
+  authorize,
+  hints,
   canonicalize: ({ url }) => {
     const id = URL_PATTERN.exec(url)?.[1];
     if (!id) throw new RpcError(ERR.params, "Unsupported URL");
@@ -329,6 +403,7 @@ const handlers = {
 
 function daemon() {
   log("info", `sample plugin ${VERSION} started`);
+  watchRecords();
   createInterface({ input: process.stdin }).on("line", (line) => {
     let message;
     try {

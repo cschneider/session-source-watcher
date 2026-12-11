@@ -6,10 +6,14 @@ import { RELEASE } from "../core/version.js";
 import type { Logger } from "../daemon/log.js";
 import { RemoteError } from "../protocol/connection.js";
 import { inside } from "./manifest.js";
-import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, runtimeReadResult, type Manifest } from "./protocol.js";
+import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, runtimeReadResult, type Manifest, type PluginCapabilities } from "./protocol.js";
 
 export const MAX_LINE_BYTES = 1024 * 1024;
 export const LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5000, maxProjectionBytes: 64 * 1024 };
+/** Optional features this daemon supports, sent in `initialize`. */
+export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true };
+/** Requests whose `requestId` parameter is their JSON-RPC id, so `cancel` and progress can name them. */
+const WITH_REQUEST_ID = new Set(["read", "authorize"]);
 
 export interface HostTimings {
   /** Deadline of `initialize`. */
@@ -119,6 +123,7 @@ export class PluginHost {
   private idleTimer: NodeJS.Timeout | undefined;
   private draining = false;
   private disabledReason: string | undefined;
+  private capabilitiesSeen: PluginCapabilities | undefined;
   stopped = false;
 
   constructor(private readonly options: HostOptions) {
@@ -145,6 +150,14 @@ export class PluginHost {
 
   get pid(): number | undefined {
     return this.running?.child.pid;
+  }
+
+  /**
+   * Capabilities from the last `initialize`, kept while the process is stopped; undefined until the
+   * plugin has started once in this daemon.
+   */
+  get capabilities(): PluginCapabilities | undefined {
+    return this.capabilitiesSeen;
   }
 
   get disabled(): string | undefined {
@@ -251,8 +264,8 @@ export class PluginHost {
     child.once("exit", end);
     this.writeLog("info", `started generation ${generation} pid ${child.pid ?? "?"}`);
     try {
-      const reply = await this.send(running, "initialize", { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS }, this.timings.initializeMs);
-      const init = reply as { name: string; version: string; sources: string[]; concurrency?: number };
+      const reply = await this.send(running, "initialize", { protocol: PLUGIN_PROTOCOL, daemonVersion: RELEASE, limits: LIMITS, capabilities: DAEMON_CAPABILITIES }, this.timings.initializeMs);
+      const init = reply as { name: string; version: string; sources: string[]; concurrency?: number; capabilities?: PluginCapabilities };
       const declared = this.options.manifest.sources.map((source) => source.type).sort();
       if (init.name !== this.options.manifest.name || init.version !== this.options.manifest.version ||
           JSON.stringify([...init.sources].sort()) !== JSON.stringify(declared)) {
@@ -260,6 +273,7 @@ export class PluginHost {
         throw new HostError("disabled", `Plugin ${this.name} is disabled: initialize does not match plugin.json`);
       }
       running.concurrency = Math.min(this.options.manifest.concurrency, init.concurrency ?? this.options.manifest.concurrency);
+      this.capabilitiesSeen = init.capabilities ?? {};
     } catch (error) {
       if (error instanceof RemoteError) this.disable(`initialize failed: ${error.message}`);
       else if (error instanceof HostError && error.reason === "protocol") this.disable(`initialize: ${error.message}`);
@@ -449,12 +463,13 @@ export class PluginHost {
    * request waits for a concurrency slot; it keeps the slot until the plugin answers it or the
    * process ends, even after its deadline.
    */
-  async request(name: string, params: Record<string, unknown>, deadline: number): Promise<unknown> {
+  async request(name: string, params: Record<string, unknown>, deadline: number, onId?: (id: string) => void): Promise<unknown> {
     for (;;) {
       const running = await this.ensure();
       if (this.inFlight(running) < running.concurrency) {
         const id = `${running.generation}-${this.nextId++}`;
-        const body = name === "read" ? { ...params, requestId: id } : params;
+        const body = WITH_REQUEST_ID.has(name) ? { ...params, requestId: id } : params;
+        onId?.(id);
         return this.send(running, name, body, deadline - this.now(), id);
       }
       if (deadline <= this.now()) throw new HostError("timeout", `${name} timed out waiting for a free plugin slot`);
@@ -471,6 +486,12 @@ export class PluginHost {
         this.waiting.push(wake);
       });
     }
+  }
+
+  /** Start the process if needed, so `capabilities` is known. */
+  async start(): Promise<void> {
+    await this.ensure();
+    this.touch();
   }
 
   notify(name: string, params: Record<string, unknown>): void {

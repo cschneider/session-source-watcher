@@ -16,6 +16,8 @@ export interface DiffObservation {
   category: string;
   version?: string | undefined;
   actor?: string | undefined;
+  actorIsSelf?: boolean | undefined;
+  keepOwnUrgency?: boolean | undefined;
   occurredAt?: number | undefined;
   summary: Record<string, string | number>;
   previous?: Record<string, string | number> | undefined;
@@ -125,6 +127,8 @@ export function diffRead(
         category: item.category,
         version: item.version,
         actor: item.actor,
+        ...(item.actorIsSelf ? { actorIsSelf: true } : {}),
+        ...(item.keepOwnUrgency ? { keepOwnUrgency: true } : {}),
         occurredAt: item.occurredAt,
         summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
         previous: prior && !prior.removed ? prior.summary : undefined,

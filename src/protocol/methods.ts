@@ -341,11 +341,13 @@ export interface ConnectionView {
   id: string;
   source: string;
   label: string;
-  /** GitHub host; null for plugins. */
+  /** GitHub host; for plugins the server their `accounts.describe` names, otherwise null. */
   server: string | null;
   account: string;
-  /** github-accounts.json scopes mapped to this account; empty for plugins. */
+  /** github-accounts.json scopes mapped to this account; for plugins the scopes `accounts.describe` names. */
   covers: string[];
+  /** How the account signs in, from a plugin's `accounts.describe`. */
+  signIn?: { authorize: boolean; command?: string[] | undefined; help?: string | undefined };
   types: string[];
   /** `tokenPresent`: GitHub only, the cached local `gh auth token` check; absent when not checked. */
   auth: { state: "ready" | "signin_required" | "denied" | "unknown" | "none"; message: string | null; lastOkAt: string | null; tokenPresent?: boolean };

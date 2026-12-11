@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/accounts.describe.result.schema.json",
+  "title": "accounts.describe.result",
+  "type": "object",
+  "properties": {
+    "accounts": {
+      "maxItems": 100,
+      "type": "array",
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/DescribedAccount"
+      }
+    }
+  },
+  "required": [
+    "accounts"
+  ],
+  "additionalProperties": false
+}
