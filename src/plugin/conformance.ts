@@ -9,7 +9,7 @@ import { validateJson } from "../core/jsonSchema.js";
 import { RELEASE } from "../core/version.js";
 import { DAEMON_CAPABILITIES, LIMITS, MAX_LINE_BYTES, pluginEnv, resolveCommand } from "./host.js";
 import { loadManifest, type LoadedManifest } from "./manifest.js";
-import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, type ManifestSource, type PluginCapabilities, type PluginReadResult } from "./protocol.js";
+import { boundItemContext, check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, type ManifestSource, type PluginCapabilities, type PluginReadResult } from "./protocol.js";
 
 export interface CheckResult {
   name: string;
@@ -327,11 +327,8 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
         ...(outcome.outcome === "full" ? { lastFullAt: Date.now() } : {}),
       }]));
       // A plugin with itemContext also gets every item of the first read with its projection and summary.
-      const context = capabilities.itemContext ? {
-        itemContext: Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome
-          ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary })) : []),
-        itemContextComplete: true,
-      } : {};
+      const context = capabilities.itemContext ? boundItemContext(Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome
+        ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary ?? {} })) : [])) : {};
       const second = await read({ items, ...context, checkpoints, cache: result.cache, snapshotRequired: false });
       const secondProblem = !second || second.error
         ? (second?.error ? `error ${second.error.code}: ${second.error.message}` : "no reply before the deadline")

@@ -1023,3 +1023,18 @@ describe("ssw plugin commands", () => {
     assert.match(failed.stderr, /No plugin named sample/);
   });
 });
+
+describe("item context bounds", () => {
+  it("leaves out entries over the per-item or total limit and reports it", async () => {
+    const { boundItemContext, ITEM_CONTEXT_LIMITS } = await import("../src/plugin/protocol.js");
+    const small = { key: "a", projection: "x" };
+    assert.deepEqual(boundItemContext([small]), { itemContext: [small], itemContextComplete: true });
+    const big = { key: "b", projection: "y".repeat(ITEM_CONTEXT_LIMITS.itemBytes) };
+    assert.deepEqual(boundItemContext([small, big]), { itemContext: [small], itemContextComplete: false });
+    const chunk = (key: string) => ({ key, projection: "z".repeat(ITEM_CONTEXT_LIMITS.itemBytes - 100) });
+    const many = Array.from({ length: Math.ceil(ITEM_CONTEXT_LIMITS.totalBytes / ITEM_CONTEXT_LIMITS.itemBytes) + 2 }, (_, i) => chunk(`k${i}`));
+    const bounded = boundItemContext(many);
+    assert.equal(bounded.itemContextComplete, false);
+    assert.ok(Buffer.byteLength(JSON.stringify(bounded.itemContext)) <= ITEM_CONTEXT_LIMITS.totalBytes + bounded.itemContext.length + 2);
+  });
+});
