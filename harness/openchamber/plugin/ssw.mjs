@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.29" : "dev";
+    RELEASE = true ? "0.6.30" : "dev";
   }
 });
 
@@ -12735,7 +12735,8 @@ var init_protocol = __esm({
       authorize: external_exports.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
       hints: external_exports.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
       changeNotifications: external_exports.boolean().optional().describe("Sends sources.changed notifications"),
-      itemContext: external_exports.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item")
+      itemContext: external_exports.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item"),
+      recognize: external_exports.boolean().optional().describe("Answers recognize: which of its types a URL its patterns match belongs to")
     }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
     daemonCapabilities = def("DaemonCapabilities", external_exports.object({
       accountsDescribe: external_exports.boolean().optional(),
@@ -12745,7 +12746,8 @@ var init_protocol = __esm({
       ownChanges: external_exports.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency"),
       itemUrgency: external_exports.boolean().optional().describe("Honors ObservedItem.urgency"),
       itemContext: external_exports.boolean().optional().describe("Sends read.params.itemContext to plugins that declare the capability"),
-      removedUrgency: external_exports.boolean().optional().describe("Honors the manifest's removedUrgency")
+      removedUrgency: external_exports.boolean().optional().describe("Honors the manifest's removedUrgency"),
+      recognize: external_exports.boolean().optional().describe("Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host")
     }).strict(), "Optional protocol features the daemon supports");
     accountState = external_exports.enum(["ready", "signin_required", "denied", "unknown"]);
     signInDescriptor = def("SignInDescriptor", external_exports.object({
@@ -12930,6 +12932,20 @@ var init_protocol = __esm({
           name: "device code",
           params: { requestId: "1-7", account: "local-user", deadline: 1764497592e3 },
           result: { account: "local-user", state: "ready" }
+        }]
+      },
+      {
+        name: "recognize",
+        direction: "daemon-to-plugin",
+        notification: false,
+        summary: "Which of the plugin's types a URL belongs to, by parsing alone, before canonicalize. Capability recognize.",
+        params: external_exports.object({ url: text(2e3), deadline: epochMs2 }).strict(),
+        result: external_exports.object({ type: sourceType.describe("One of the plugin's types whose urlPatterns match the URL") }).strict(),
+        errors: [{ code: PLUGIN_ERR.params, message: "The plugin does not recognize the URL" }],
+        examples: [{
+          name: "recognized",
+          params: { url: "https://records.example.com/r/one", deadline: 1764496697e3 },
+          result: { type: "sample-record" }
         }]
       },
       {
@@ -13142,15 +13158,10 @@ function loadManifest(dir) {
     if (!script2 || !existsSync3(script2) || lstatSync(script2).isSymbolicLink()) problems.push("plugin.json.command: node needs a script in the plugin directory");
   }
   const types = /* @__PURE__ */ new Set();
-  const hosts = /* @__PURE__ */ new Set();
   const schemas = /* @__PURE__ */ new Map();
   for (const source of manifest2.sources) {
     if (types.has(source.type)) problems.push(`sources: duplicate type ${source.type}`);
     types.add(source.type);
-    for (const host2 of source.hosts) {
-      if (hosts.has(host2)) problems.push(`sources.${source.type}.hosts: ${host2} is claimed by another type of this plugin`);
-      hosts.add(host2);
-    }
     problems.push(...sourceRules(manifest2.name, source, dir, schemas));
   }
   if (problems.length) throw new ManifestError(problems.join("; "));
@@ -13207,7 +13218,7 @@ var init_host = __esm({
     init_protocol();
     MAX_LINE_BYTES = 1024 * 1024;
     LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5e3, maxProjectionBytes: 64 * 1024 };
-    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true };
+    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true, recognize: true };
     WITH_REQUEST_ID = /* @__PURE__ */ new Set(["read", "authorize"]);
     DEFAULT_TIMINGS = {
       initializeMs: 1e4,
@@ -18280,6 +18291,8 @@ var init_settings = __esm({
       pluginSyncHours: external_exports2.number().int().min(1).max(168).default(6),
       /** Days a watch of an archived session stays suspended before it expires. */
       archivedWatchExpiryDays: external_exports2.number().int().min(1).max(365).default(7),
+      /** Mark a session done when its Session Completion State record gets an outcome, if that store exists. */
+      completionSignal: external_exports2.boolean().default(true),
       /** Days without reconnect after which the watches of a disconnected session expire. */
       disconnectedWatchExpiryDays: external_exports2.number().int().min(1).max(365).default(14),
       /** Days removed, expired and completed watches and completed collectors are kept before deletion. */
@@ -18335,6 +18348,9 @@ var init_registry = __esm({
     RESOLVE_DEADLINE_MS = 3e4;
     SourceRegistry = class {
       adapters = /* @__PURE__ */ new Map();
+      /** Reports URLs that more than one plugin or type claims; receives identifiers only, never the URL. */
+      warn = () => {
+      };
       register(adapter) {
         this.adapters.set(adapter.type, adapter);
       }
@@ -18364,7 +18380,7 @@ var init_registry = __esm({
       async resolve(input, type, signal) {
         const slack = !type && isSlackUrl(input);
         const all = this.all();
-        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...all.filter((adapter) => adapter.plugin && !adapter.inProcess && adapter.matches?.(input))];
+        const candidates = type ? [this.get(type)] : [...slack ? [] : this.builtIn(), ...await this.claim(all.filter((adapter) => adapter.plugin && !adapter.inProcess && adapter.matches?.(input)), input, signal)];
         let failure;
         for (const adapter of candidates) {
           try {
@@ -18379,6 +18395,31 @@ var init_registry = __esm({
           throw new Error("Unsupported Slack link: no installed, enabled connector matches this URL. Use a Slack message or thread permalink from a supported workspace.");
         }
         throw new Error(failure ?? `Unsupported source: ${input}`);
+      }
+      /**
+       * Of the plugin types whose URL patterns match, the one to canonicalize with. Each plugin with
+       * matching types chooses among them through `recognize`; a plugin that does not answer it gets
+       * its first matching type. When several plugins, or several types without a choice, claim the
+       * URL, the first wins and a warning names them.
+       */
+      async claim(matching, url2, signal) {
+        const byPlugin = /* @__PURE__ */ new Map();
+        for (const adapter of matching) byPlugin.set(adapter.plugin, [...byPlugin.get(adapter.plugin) ?? [], adapter]);
+        const claimed = [];
+        for (const [plugin, types] of byPlugin) {
+          const answer = await types[0].recognize?.(url2, signal);
+          if (answer === null) continue;
+          if (answer === void 0) {
+            if (types.length > 1) this.warn(`Plugin ${plugin} types ${types.map((adapter) => adapter.type).join(", ")} all match a URL; using ${types[0].type}`);
+            claimed.push(types[0]);
+            continue;
+          }
+          const chosen = types.find((adapter) => adapter.type === answer);
+          if (!chosen) throw new Error(`${plugin}: recognized the URL as ${answer}, which is not one of its types matching it`);
+          claimed.push(chosen);
+        }
+        if (claimed.length > 1) this.warn(`Plugins ${claimed.map((adapter) => adapter.plugin).join(", ")} all claim a URL; using ${claimed[0].plugin}`);
+        return claimed.slice(0, 1);
       }
     };
   }
@@ -21153,6 +21194,102 @@ var init_supervisor = __esm({
   }
 });
 
+// src/daemon/completion.ts
+import { existsSync as existsSync6 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join13 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+function completionDatabase(env = process.env, platform2 = process.platform, home = homedir4()) {
+  let directory = env["COMPLETION_STATE_DIR"];
+  if (!directory) {
+    if (platform2 === "darwin") directory = join13(home, "Library", "Application Support", "session-completion-state");
+    else if (platform2 === "win32") directory = join13(env["LOCALAPPDATA"] || join13(home, "AppData", "Local"), "session-completion-state");
+    else directory = join13(env["XDG_STATE_HOME"] || join13(home, ".local", "state"), "session-completion-state");
+  }
+  return join13(directory, "completion.sqlite");
+}
+function outcomeKey(db, binding) {
+  const session = db.prepare("SELECT harness FROM sessions WHERE session = ?").get(binding.native_session_id);
+  if (session?.harness && session.harness !== binding.harness) return void 0;
+  const row = db.prepare("SELECT body FROM records WHERE session = ?").get(binding.native_session_id);
+  if (!row?.body) return "";
+  try {
+    const outcome = JSON.parse(row.body).outcome;
+    return outcome ? `${String(outcome.kind)}@${String(outcome.at)}` : "";
+  } catch {
+    return void 0;
+  }
+}
+var CompletionSignal;
+var init_completion = __esm({
+  "src/daemon/completion.ts"() {
+    "use strict";
+    CompletionSignal = class {
+      constructor(app, store, path, log) {
+        this.app = app;
+        this.store = store;
+        this.path = path;
+        this.log = log;
+      }
+      db;
+      warned = false;
+      /**
+       * Applies outcome changes to the sessions bound to the watcher. The first read of a binding only
+       * records the current outcome, so a session that already had one when it started watching, or
+       * when this release first ran, stays as it is until its outcome changes.
+       */
+      tick() {
+        if (!this.open()) return;
+        const bindings = this.store.all("SELECT * FROM bindings WHERE status <> 'ended'");
+        for (const binding of bindings) {
+          let key;
+          try {
+            key = outcomeKey(this.db, binding);
+          } catch (error40) {
+            this.fail(error40);
+            return;
+          }
+          const previous = binding.completion_outcome ?? null;
+          if (key === void 0 || key === previous) continue;
+          this.store.run("UPDATE bindings SET completion_outcome = ? WHERE id = ?", key, binding.id);
+          if (previous === null) continue;
+          if (key && !["archived", "done"].includes(binding.status)) {
+            this.log.info(`session ${binding.id} is done: its completion record has an outcome`);
+            this.app.lifecycle(binding.id, "done", "completion");
+          } else if (!key && binding.status === "done") {
+            this.log.info(`session ${binding.id} resumed: its completion record was reopened`);
+            this.app.lifecycle(binding.id, "resumed", "completion");
+          }
+        }
+      }
+      close() {
+        this.db?.close();
+        this.db = void 0;
+      }
+      open() {
+        if (this.db) return true;
+        if (!existsSync6(this.path)) return false;
+        try {
+          this.db = new DatabaseSync(this.path, { readOnly: true });
+          this.db.exec("PRAGMA busy_timeout=1000");
+          this.db.prepare("SELECT session, body FROM records LIMIT 0").all();
+          this.db.prepare("SELECT session, harness FROM sessions LIMIT 0").all();
+          this.warned = false;
+          return true;
+        } catch (error40) {
+          this.fail(error40);
+          return false;
+        }
+      }
+      fail(error40) {
+        this.close();
+        if (!this.warned) this.log.warn(`completion state not readable at ${this.path}: ${String(error40)}`);
+        this.warned = true;
+      }
+    };
+  }
+});
+
 // src/core/clock.ts
 var systemClock;
 var init_clock = __esm({
@@ -21447,13 +21584,17 @@ UPDATE collection_groups SET health = 'stale', failures = 0, last_error = NULL, 
 UPDATE meta SET value = (SELECT coalesce(json_group_object(key, json(value)), '{}') FROM json_each(meta.value)
                           WHERE coalesce(json_extract(value, '$.message'), '') NOT LIKE 'GitHub denied access (403)%')
  WHERE key = 'connection.alerts' AND json_valid(value);
+`,
+      `
+-- The completion outcome the watcher last applied to a session: NULL until first seen, '' without an outcome.
+ALTER TABLE bindings ADD COLUMN completion_outcome TEXT;
 `
     ];
   }
 });
 
 // src/store/store.ts
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 function clean(params) {
   return params.map((value) => value === void 0 ? null : value);
 }
@@ -21474,7 +21615,7 @@ var init_store = __esm({
       db;
       depth = 0;
       constructor(path) {
-        this.db = new DatabaseSync(path);
+        this.db = new DatabaseSync2(path);
         this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
         this.migrate();
       }
@@ -21735,8 +21876,18 @@ var init_app = __esm({
           return { bindingId: id4, epoch: 1 };
         });
       }
-      lifecycle(bindingId, state) {
+      /**
+       * Applies a session state. A done session continues on a new turn (`busy`) or when the completion
+       * record reopens (`resumed` from the completion signal); an adapter's `resumed` only reconciles
+       * archiving and leaves a done session done, so reconnects and reopened windows keep it done.
+       */
+      lifecycle(bindingId, state, origin = "adapter") {
         const now = this.clock.now();
+        if (state === "resumed" && origin === "adapter" && this.store.get("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done") {
+          this.store.run("UPDATE bindings SET last_seen_at = ? WHERE id = ?", now, bindingId);
+          this.emit("binding", bindingId);
+          return;
+        }
         const resume = () => {
           this.store.run("UPDATE bindings SET status = 'connected', status_since = CASE WHEN status = 'connected' THEN status_since ELSE ? END, last_seen_at = ? WHERE id = ?", now, now, bindingId);
           this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE binding_id = ? AND state = 'suspended'", bindingId);
@@ -25608,7 +25759,7 @@ var init_server = __esm({
 });
 
 // src/plugin/adapter.ts
-var RESOLVE_MS, HINTS_MS, PluginError2, PluginSource;
+var RESOLVE_MS, RECOGNIZE_MS, HINTS_MS, PluginError2, PluginSource;
 var init_adapter = __esm({
   "src/plugin/adapter.ts"() {
     "use strict";
@@ -25619,6 +25770,7 @@ var init_adapter = __esm({
     init_host();
     init_protocol();
     RESOLVE_MS = 25e3;
+    RECOGNIZE_MS = 5e3;
     HINTS_MS = 14e3;
     PluginError2 = class extends Error {
     };
@@ -25719,6 +25871,17 @@ var init_adapter = __esm({
         }, deadline);
         const keys = new Set(ready.map((group) => group.key));
         return { due: [...new Set(reply.due)].filter((key) => keys.has(key)), nextAt: reply.nextAt };
+      }
+      async recognize(url2) {
+        try {
+          if (!this.host.capabilities) await this.host.start();
+          if (!this.host.capabilities?.recognize) return void 0;
+          const deadline = this.now() + RECOGNIZE_MS;
+          return (await this.call("recognize", { url: url2, deadline }, deadline)).type;
+        } catch (error40) {
+          if (error40 instanceof RemoteError && error40.code === PLUGIN_ERR.params) return null;
+          throw new PluginError2(this.describe(error40));
+        }
       }
       async canonicalize(input) {
         const url2 = typeof input === "string" ? input : String(input?.url ?? "");
@@ -26358,7 +26521,7 @@ __export(daemon_exports, {
   Daemon: () => Daemon,
   FIRST_READ_WAIT_MS: () => FIRST_READ_WAIT_MS
 });
-import { closeSync as closeSync3, existsSync as existsSync6, openSync as openSync3, readFileSync as readFileSync11, unlinkSync, writeSync } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync7, openSync as openSync3, readFileSync as readFileSync11, unlinkSync, writeSync } from "node:fs";
 import { connect as connect2 } from "node:net";
 function pidAlive(pid) {
   try {
@@ -26378,10 +26541,11 @@ function socketInUse(path) {
     socket.once("error", () => resolve2(false));
   });
 }
-var DRAIN_MS, CONNECTION_CHECK_MS, FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
+var DRAIN_MS, CONNECTION_CHECK_MS, FIRST_READ_WAIT_MS, COMPLETION_INTERVAL_MS, AlreadyRunning, Daemon;
 var init_daemon = __esm({
   "src/daemon/daemon.ts"() {
     "use strict";
+    init_completion();
     init_connection();
     init_clock();
     init_auth();
@@ -26404,6 +26568,7 @@ var init_daemon = __esm({
     DRAIN_MS = 1e4;
     CONNECTION_CHECK_MS = 3e4;
     FIRST_READ_WAIT_MS = 8e3;
+    COMPLETION_INTERVAL_MS = 5e3;
     AlreadyRunning = class extends Error {
     };
     Daemon = class {
@@ -26413,6 +26578,7 @@ var init_daemon = __esm({
         ensureDirs(options.paths);
         this.clock = options.clock ?? systemClock;
         this.log = options.logger ?? fileLogger(options.paths.log);
+        options.sources.warn = (message) => this.log.warn(message);
         const settings = readSettings(options.paths.stateDir);
         this.settings = settings;
         this.acquireLock();
@@ -26443,6 +26609,8 @@ var init_daemon = __esm({
         this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
         this.hints = new Hints(this.app, this.store, this.clock, this.log);
         this.plugins.onSourcesChanged = (type, keys, account) => this.hints.changed(type, keys, account);
+        const completionPath = settings.completionSignal ? options.completionDatabase ?? completionDatabase() : false;
+        this.completion = completionPath ? new CompletionSignal(this.app, this.store, completionPath, this.log) : void 0;
         this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
         this.supervisor = options.supervisor ?? processSupervisor(options.paths.stateDir);
         this.server.supervisor = this.supervisor.info;
@@ -26482,6 +26650,8 @@ var init_daemon = __esm({
       plugins;
       sources;
       alerts;
+      /** Marks sessions done from their completion records; absent when disabled. */
+      completion;
       clock;
       log;
       timers = [];
@@ -26529,7 +26699,7 @@ var init_daemon = __esm({
         await this.pluginsReady;
         this.server.settings = this.effectiveSettings();
         const socket = this.options.paths.socket;
-        if (process.platform !== "win32" && existsSync6(socket)) {
+        if (process.platform !== "win32" && existsSync7(socket)) {
           if (await socketInUse(socket)) throw new AlreadyRunning(`Another daemon is listening on ${socket}`);
           unlinkSync(socket);
         }
@@ -26555,6 +26725,7 @@ var init_daemon = __esm({
         this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
         this.every(36e5, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));
         this.every(6e4, () => this.checkIdle());
+        if (this.completion) this.every(COMPLETION_INTERVAL_MS, () => this.completion?.tick());
         this.every(CONNECTION_CHECK_MS, () => this.sources.check());
         if (this.settings.pluginList && this.options.plugins !== false) {
           setImmediate(() => void this.syncPlugins());
@@ -26651,6 +26822,7 @@ var init_daemon = __esm({
         for (const timer of this.timers) clearInterval(timer);
         await this.server.close();
         await this.plugins.closeAll();
+        this.completion?.close();
         this.store.close();
         if (this.lockFd !== void 0) {
           closeSync3(this.lockFd);
@@ -26684,8 +26856,8 @@ var init_daemon = __esm({
 init_source();
 import { execFile as execFile5, spawn as spawn6 } from "node:child_process";
 import { mkdirSync as mkdirSync6, readFileSync as readFileSync12, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { dirname as dirname3, join as join13 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { dirname as dirname3, join as join14 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -27586,7 +27758,7 @@ async function shutdownDaemon(restart, yes, json4) {
   if (json4) console.log(JSON.stringify({ ...result, ...next ? { next: { pid: next.pid, release: next.release } } : {} }, null, 2));
   else if (!restart) console.log(`Stopped the daemon (pid ${result.pid}).`);
   else if (next) console.log(`Restarted the daemon: pid ${result.pid} -> ${next.pid}, release ${next.release}.`);
-  if (restart && !next) throw new Error(`The daemon stopped but no new daemon answered; see ${paths.log} and ${join13(paths.stateDir, "daemon.stderr.log")}.`);
+  if (restart && !next) throw new Error(`The daemon stopped but no new daemon answered; see ${paths.log} and ${join14(paths.stateDir, "daemon.stderr.log")}.`);
 }
 function describeService(status) {
   if (!status) return "Login services are supported on macOS and Linux; the daemon runs on demand.";
@@ -27601,7 +27773,7 @@ function check3(label, ok, detail) {
 }
 function accounts(args) {
   const paths = resolvePaths();
-  const file2 = join13(paths.stateDir, "github-accounts.json");
+  const file2 = join14(paths.stateDir, "github-accounts.json");
   let map2 = {};
   try {
     map2 = JSON.parse(readFileSync12(file2, "utf8")).accounts ?? {};
@@ -27640,7 +27812,7 @@ async function doctor() {
   }
   const targets = /* @__PURE__ */ new Map([["github.com", mappedAccount("github.com", void 0)]]);
   try {
-    const map2 = JSON.parse(readFileSync12(join13(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
+    const map2 = JSON.parse(readFileSync12(join14(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
     for (const [scope, login3] of Object.entries(map2)) targets.set(`${scope.split("/")[0]}|${login3}`, login3);
   } catch {
   }
@@ -27703,7 +27875,7 @@ async function doctor() {
 function installService() {
   const label = "io.github.session-source-watcher";
   if (process.platform === "darwin") {
-    const path = join13(homedir4(), "Library", "LaunchAgents", `${label}.plist`);
+    const path = join14(homedir5(), "Library", "LaunchAgents", `${label}.plist`);
     mkdirSync6(dirname3(path), { recursive: true });
     const args = [process.execPath, script, "daemon", "--no-idle-exit"].map((arg) => `    <string>${arg}</string>`).join("\n");
     writeFileSync5(
@@ -27728,7 +27900,7 @@ Load it with: launchctl bootstrap gui/$(id -u) ${path}`);
     return;
   }
   if (process.platform === "linux") {
-    const path = join13(homedir4(), ".config", "systemd", "user", "session-source-watcher.service");
+    const path = join14(homedir5(), ".config", "systemd", "user", "session-source-watcher.service");
     mkdirSync6(dirname3(path), { recursive: true });
     writeFileSync5(
       path,
