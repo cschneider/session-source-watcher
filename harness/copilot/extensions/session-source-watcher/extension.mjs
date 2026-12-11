@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.23" : "dev";
+    RELEASE = true ? "0.6.24" : "dev";
   }
 });
 
@@ -652,6 +652,12 @@ async function load(background = false) {
       if (gaps) head.append(el("span", gaps === 1 ? " Delivery gap" : " " + gaps + " delivery gaps", "badge attn"));
       // A plugin account that needs sign-in: nothing is read until the user signs in.
       if (watch.signIn) head.append(el("span", " Sign-in required", "badge attn"));
+      // The provider refuses this one resource; the connection itself works.
+      if (watch.problem) {
+        const denied = el("span", " No access", "badge attn");
+        denied.title = watch.problem.message;
+        head.append(denied);
+      }
       const actions = el("span", undefined, "actions");
       if (watch.nextCheck?.state === "checking") {
         const checking = el("span", undefined, "checking");
