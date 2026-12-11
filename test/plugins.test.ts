@@ -263,6 +263,15 @@ describe("plugin installation and trust", () => {
     assert.deepEqual(Object.keys(readInstalled(paths)), ["sample"]);
   });
 
+  it("lets types of one plugin share a host; URL patterns tell them apart", () => {
+    const shared = copyPlugin(sample, (m) => {
+      const second = JSON.parse(JSON.stringify(m["sources"][0]));
+      second.type = "sample-other";
+      m["sources"].push(second);
+    });
+    assert.deepEqual(loadManifest(shared).manifest.sources.map((source) => source.type), ["sample-record", "sample-other"]);
+  });
+
   it("namespaces dotted source types by the plugin name and accepts maxExpiryS", () => {
     const own = copyPlugin(sample, (m) => {
       m["sources"][0].type = "sample.record";
@@ -342,6 +351,32 @@ describe("plugin source adapter", () => {
     };
   }
   const item = (key: string, category = "comments") => ({ key, category, projection: { key }, summary: {} });
+
+  it("asks recognize only of plugins that declare it, and reads a refusal as not recognized", async () => {
+    const calls = [] as Array<{ name: string; params: Record<string, unknown> }>;
+    let capabilities = undefined as Record<string, boolean> | undefined;
+    const host = {
+      disabled: undefined,
+      log: () => {},
+      get capabilities() { return capabilities; },
+      start: async () => { capabilities ??= {}; },
+      request: async (name: string, params: Record<string, unknown>) => {
+        calls.push({ name, params });
+        const next = replies.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    } as unknown as PluginHost;
+    const recognizing = new PluginSource(host, manifest, source, extensionSchemas.get(source.type), accounts);
+    assert.equal(await recognizing.recognize("sample://records/one"), undefined);
+    assert.equal(calls.length, 0);
+    capabilities = { recognize: true };
+    replies = [{ type: "sample-record" }, new RemoteError(-32602, "Not mine")];
+    assert.equal(await recognizing.recognize("sample://records/one"), "sample-record");
+    assert.deepEqual(calls[0]?.params["url"], "sample://records/one");
+    assert.equal(calls[0]?.name, "recognize");
+    assert.equal(await recognizing.recognize("sample://records/two"), null);
+  });
 
   it("keeps observations when a real plugin reply carries invalid optional evidence", async () => {
     const { host } = scriptedHost({}, { read: "invalid-evidence" });
@@ -430,7 +465,7 @@ describe("optional plugin protocol features", () => {
   const source = manifest.sources[0]!;
 
   function hostWith(capabilities: Record<string, boolean> | undefined, reply: unknown) {
-    const calls: Array<{ name: string; params: Record<string, unknown> }> = [];
+    const calls = [] as Array<{ name: string; params: Record<string, unknown> }>;
     const host = {
       disabled: undefined,
       capabilities,

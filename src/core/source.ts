@@ -168,6 +168,11 @@ export interface SourceAdapter<L = unknown> {
   inProcess?: boolean;
   /** Cheap check whether a URL belongs to this type, before a possibly remote `canonicalize`. */
   matches?(url: string): boolean;
+  /**
+   * The plugin's own choice of type for a URL its patterns match: a type name, null when the
+   * plugin does not recognize the URL, or undefined when it does not answer `recognize`.
+   */
+  recognize?(url: string, signal?: AbortSignal): Promise<string | null | undefined>;
   canonicalize(input: unknown, signal?: AbortSignal): Canonical<L> | Promise<Canonical<L>>;
   /** The account a locator is read with; a plain string uses `<type>:<account>` as budget key. */
   resolveAccount(locator: L, signal?: AbortSignal): Promise<string | AccountRef>;

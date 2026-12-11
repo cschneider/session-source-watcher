@@ -167,8 +167,8 @@ can move its `release` branch decides what runs.
 | `budget` | Optional provider-call limit per budget key and hour. Each read reserves a `callAllowance`: `callsPerRead`, or a twentieth of `callsPerHour` by default, never more than remains. The daemon delays reads it cannot reserve. |
 | `signIn` | Optional interactive command that signs in; `ssw doctor`, `watch.list` and the panel name `ssw plugin run <name> <signIn>`. |
 | `sources[].type` | Lowercase letters, digits and hyphens, globally unique; or `<name>.<type>`, namespaced by the plugin's own `name`, such as `github.pull_request` for the plugin `github`. A dotted type's keys are shown to people as they are, so make them readable (`github.com/owner/repo#1`); other sources are named by their URL. |
-| `hosts` | Schemes and hosts this type claims, such as `https://tracker.example`. |
-| `urlPatterns` | Regular expressions (JavaScript, Unicode mode) for URLs this type accepts. Each must start with `^`, then one of `hosts`, then `/`, without a top-level `\|`. A URL that matches and starts with a declared host routes `watch.add` to `canonicalize`. |
+| `hosts` | Schemes and hosts this type claims, such as `https://tracker.example`. Types of the same plugin may share a host; another plugin or a built-in source may not. |
+| `urlPatterns` | Regular expressions (JavaScript, Unicode mode) for URLs this type accepts. Each must start with `^`, then one of `hosts`, then `/`, without a top-level `\|`. A URL that matches and starts with a declared host routes `watch.add` to `canonicalize`; see [Routing a URL](#routing-a-url) when several types match. |
 | `units` | Read units with unique names; each unit's category must be listed in `categories`. |
 | `categories` | Every category the plugin may emit; a read with other categories is rejected. Subscriptions filter by these. |
 | `defaults` | Default and minimum cadence in seconds (at least 10), and terminal states that end collection. A subscription can pass `policy.until: []` to keep reading after a terminal state. |
@@ -271,6 +271,7 @@ its flag.
 | `hints` | [`hints`](#hints) | Regular polling only |
 | `changeNotifications` | Sends [`sources.changed`](#notifications-from-the-plugin) | Regular polling only |
 | `itemContext` | Reads [`itemContext`](#read) | Known items without projections and summaries |
+| `recognize` | [`recognize`](#recognize) | Uses the plugin's first type whose patterns match a URL |
 
 The daemon additionally sets `ownChanges` when it honors
 `ObservedItem.actorIsSelf` and `keepOwnUrgency` (see [Own changes](#own-changes)).
@@ -278,7 +279,26 @@ These fields are always valid to send; an older daemon ignores them. It sets
 `itemUrgency` when it honors `ObservedItem.urgency`; send that field only then,
 since an older daemon rejects a read that contains it. It sets `removedUrgency`
 when it honors the manifest field of that name, and `itemContext` when it can
-send `read.params.itemContext`.
+send `read.params.itemContext`. It sets `recognize` when it asks plugins that
+declare it to choose a type, and lets types of one plugin share a host.
+
+### Routing a URL
+
+For `watch.add` without a type, the daemon asks every plugin with a type whose
+`urlPatterns` match the URL. A plugin with the capability `recognize` names the
+type, or declines; a plugin without it gets its first matching type, in manifest
+order. When more than one plugin claims the URL, or one plugin without
+`recognize` has several matching types, the first claim wins and the daemon
+logs a warning that names the plugins and types, never the URL. The chosen
+type's `canonicalize` then runs as usual.
+
+### `recognize`
+
+Capability `recognize`. `{url, deadline}` → `{type}`. Decide by parsing alone,
+without provider calls: name one of your types whose `urlPatterns` match the
+URL, or throw `-32602` when you do not handle it. Use it when types share a
+host and their patterns overlap, or when the URL alone decides the type better
+than the order of your types. The daemon allows 5 seconds.
 
 ### `canonicalize`
 

@@ -115,6 +115,7 @@ export class Daemon {
     ensureDirs(options.paths);
     this.clock = options.clock ?? systemClock;
     this.log = options.logger ?? fileLogger(options.paths.log);
+    options.sources.warn = (message) => this.log.warn(message);
     const settings = readSettings(options.paths.stateDir);
     this.settings = settings;
     this.acquireLock();

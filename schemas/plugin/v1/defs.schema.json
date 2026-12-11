@@ -191,6 +191,10 @@
         "removedUrgency": {
           "description": "Honors the manifest's removedUrgency",
           "type": "boolean"
+        },
+        "recognize": {
+          "description": "Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -701,6 +705,10 @@
         },
         "itemContext": {
           "description": "Receives read.params.itemContext: stored projections and summaries of every known item",
+          "type": "boolean"
+        },
+        "recognize": {
+          "description": "Answers recognize: which of its types a URL its patterns match belongs to",
           "type": "boolean"
         }
       },

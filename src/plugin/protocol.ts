@@ -243,6 +243,7 @@ export const pluginCapabilities = def("PluginCapabilities", z.object({
   hints: z.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
   changeNotifications: z.boolean().optional().describe("Sends sources.changed notifications"),
   itemContext: z.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item"),
+  recognize: z.boolean().optional().describe("Answers recognize: which of its types a URL its patterns match belongs to"),
 }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
 export type PluginCapabilities = z.infer<typeof pluginCapabilities>;
 
@@ -255,6 +256,7 @@ export const daemonCapabilities = def("DaemonCapabilities", z.object({
   itemUrgency: z.boolean().optional().describe("Honors ObservedItem.urgency"),
   itemContext: z.boolean().optional().describe("Sends read.params.itemContext to plugins that declare the capability"),
   removedUrgency: z.boolean().optional().describe("Honors the manifest's removedUrgency"),
+  recognize: z.boolean().optional().describe("Asks plugins with the capability recognize to choose among their types matching a URL, and lets types of one plugin share a host"),
 }).strict(), "Optional protocol features the daemon supports");
 
 const accountState = z.enum(["ready", "signin_required", "denied", "unknown"]);
@@ -448,6 +450,20 @@ export const METHODS: readonly MethodDefinition[] = [
       name: "device code",
       params: { requestId: "1-7", account: "local-user", deadline: 1764497592000 },
       result: { account: "local-user", state: "ready" },
+    }],
+  },
+  {
+    name: "recognize",
+    direction: "daemon-to-plugin",
+    notification: false,
+    summary: "Which of the plugin's types a URL belongs to, by parsing alone, before canonicalize. Capability recognize.",
+    params: z.object({ url: text(2000), deadline: epochMs }).strict(),
+    result: z.object({ type: sourceType.describe("One of the plugin's types whose urlPatterns match the URL") }).strict(),
+    errors: [{ code: PLUGIN_ERR.params, message: "The plugin does not recognize the URL" }],
+    examples: [{
+      name: "recognized",
+      params: { url: "https://records.example.com/r/one", deadline: 1764496697000 },
+      result: { type: "sample-record" },
     }],
   },
   {
