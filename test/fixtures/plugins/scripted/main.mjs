@@ -50,6 +50,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (behavior.read === "crash") process.exit(3);
       const entries = json("entries.json", []);
       const items = entries.map((entry) => ({ key: entry.id, category: "entries", ...(entry.version ? { version: entry.version } : {}),
+        ...(entry.urgency ? { urgency: entry.urgency } : {}),
         projection: entry.projection ?? { text: entry.text }, summary: { what: "entry", quote: entry.text } }));
       const evidence = { kind: "thread", kindVersion: 1, observedAt: message.params.now,
         replyCount: { coverage: "complete", value: entries.length }, latestReply: { coverage: "complete", value: null },

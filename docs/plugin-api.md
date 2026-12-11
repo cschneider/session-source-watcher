@@ -166,13 +166,14 @@ can move its `release` branch decides what runs.
 | `concurrency` | Maximum concurrent requests the plugin accepts (1–8). |
 | `budget` | Optional provider-call limit per budget key and hour. Each read reserves a `callAllowance`: `callsPerRead`, or a twentieth of `callsPerHour` by default, never more than remains. The daemon delays reads it cannot reserve. |
 | `signIn` | Optional interactive command that signs in; `ssw doctor`, `watch.list` and the panel name `ssw plugin run <name> <signIn>`. |
-| `sources[].type` | Lowercase letters, digits and hyphens, globally unique. Dots are reserved for built-in types such as `github.pull_request`. |
+| `sources[].type` | Lowercase letters, digits and hyphens, globally unique; or `<name>.<type>`, namespaced by the plugin's own `name`, such as `github.pull_request` for the plugin `github`. A dotted type's keys are shown to people as they are, so make them readable (`github.com/owner/repo#1`); other sources are named by their URL. |
 | `hosts` | Schemes and hosts this type claims, such as `https://tracker.example`. |
 | `urlPatterns` | Regular expressions (JavaScript, Unicode mode) for URLs this type accepts. Each must start with `^`, then one of `hosts`, then `/`, without a top-level `\|`. A URL that matches and starts with a declared host routes `watch.add` to `canonicalize`. |
 | `units` | Read units with unique names; each unit's category must be listed in `categories`. |
 | `categories` | Every category the plugin may emit; a read with other categories is rejected. Subscriptions filter by these. |
 | `defaults` | Default and minimum cadence in seconds (at least 10), and terminal states that end collection. A subscription can pass `policy.until: []` to keep reading after a terminal state. |
 | `readDeadlineS` | Read deadline for this type, 10–120 seconds; 30 by default. |
+| `maxExpiryS` | Optional longest expiry of a watch an agent creates for this type, 60 seconds to 30 days, such as a few days for a CI run. The daemon's own maximum still applies. |
 | `activePolling` | Optional, `false` by default. Use the watcher's active polling window (30-second checks for ten minutes by default) after enrollment, a subscribed change, or a manual wake. Outside the window, use the normal cadence. The active interval respects `minCadenceS` and backoff. |
 | `batchOwnChanges` | Optional, `true` by default. Set to `false` to preserve the configured urgency of changes by the watching account, including `immediate` when set for a category. |
 | `projectionVersion` | Positive integer; increase it when the projection format changes (see [Upgrades](#upgrades)). |
@@ -271,7 +272,9 @@ its flag.
 
 The daemon additionally sets `ownChanges` when it honors
 `ObservedItem.actorIsSelf` and `keepOwnUrgency` (see [Own changes](#own-changes)).
-These fields are always valid to send; an older daemon ignores them.
+These fields are always valid to send; an older daemon ignores them. It sets
+`itemUrgency` when it honors `ObservedItem.urgency`; send that field only then,
+since an older daemon rejects a read that contains it.
 
 ### `canonicalize`
 
@@ -364,6 +367,7 @@ still fit the message limit.
 | `actorIsSelf` | `true` when the account the source is read with made the change, even if `actor` is a display name that differs from the account. See [Own changes](#own-changes). |
 | `keepOwnUrgency` | `true` for an own change that keeps its urgency, such as the user's own merge or a failing check reported with the user's token. |
 | `occurredAt` | When the change happened, if known. |
+| `urgency` | Optional, daemon capability `itemUrgency`: `immediate`, `batched`, `low` or `passive` for this change, instead of the manifest's `urgency` for its category, such as an urgent failing check among low-urgency field changes. A watch's own urgency policy still wins, and own changes are still batched unless `keepOwnUrgency` is set. |
 | `summary` | Bounded strings or numbers that render the change, such as `what`, `detail`, `quote`, `actor` and `url`. |
 
 Other result fields:
@@ -423,6 +427,13 @@ can check `initialize.daemonVersion` and refuse older versions.
   subscriber's urgency policy applies. A member with `until: []` keeps reading
   and does not receive a completion transition. A join during a final read
   needs its own covering sweep, even if another member has already completed.
+- A watch added to a source that has already finished (its first complete
+  read nominates the terminal state) hears about the finish once: through
+  `terminalEvent` when the confirming sweep returns one, and otherwise as a
+  generic `finished` transition in its `state` category (or the first unit
+  category it subscribes to), with the source's last status label or the
+  terminal state as detail. A watch that saw the source open gets no generic
+  transition; its item changes report the finish.
 - A committed completion stays queued if the adapter is disconnected. The
   daemon persists the nomination and the committed event across restart and
   uses the normal packet receipt and reconciliation rules on reconnect.

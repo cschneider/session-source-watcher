@@ -44,6 +44,7 @@ export class PluginSource implements SourceAdapter<unknown> {
   readonly units: readonly ReadUnit[];
   readonly defaults: { cadenceS: number; minCadenceS: number; until: readonly string[] };
   readonly readDeadlineS: number;
+  readonly maxExpiryS?: number;
   readonly projectionVersion: number;
   readonly hosts: readonly string[];
   readonly budget?: { callsPerHour: number; callsPerRead?: number };
@@ -71,6 +72,7 @@ export class PluginSource implements SourceAdapter<unknown> {
     this.activePolling = source.activePolling ?? false;
     this.batchOwnChanges = source.batchOwnChanges ?? true;
     this.readDeadlineS = source.readDeadlineS ?? 30;
+    if (source.maxExpiryS !== undefined) this.maxExpiryS = source.maxExpiryS;
     this.projectionVersion = source.projectionVersion;
     this.hosts = source.hosts;
     if (manifest.budget) {

@@ -217,6 +217,7 @@ the extension's activation configuration. For example:
   "githubIssuePollSeconds": 300,
   "githubPullRequestPollSeconds": 300,
   "githubWorkflowRunPollSeconds": 60,
+  "pollSeconds": { "sample-record": 600 },
   "activePollSeconds": 30,
   "activeWindowSeconds": 600
 }
@@ -228,6 +229,9 @@ The timing values are whole seconds:
 - `githubIssuePollSeconds` and `githubPullRequestPollSeconds`: sleeping intervals
   for issues and pull requests respectively (30–86,400).
 - `githubWorkflowRunPollSeconds`: sleeping interval for Actions runs (30–86,400).
+- `pollSeconds`: sleeping interval per source type (30–86,400), for any source,
+  including plugins. It wins over the three GitHub keys above, which are aliases for
+  `github.issue`, `github.pull_request` and `github.workflow_run`.
 - `activePollSeconds`: check interval during an active window (30–86,400).
 - `activeWindowSeconds`: time after starting, waking, or observing activity before
   sleeping (30–86,400).

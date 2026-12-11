@@ -18,6 +18,7 @@
       "categories": ["state", "fields", "comments"],
       "defaults": { "cadenceS": 300, "minCadenceS": 10, "until": ["closed"] },
       "readDeadlineS": 60,
+      "maxExpiryS": 1209600,
       "projectionVersion": 1,
       "urgency": { "state": "immediate", "comments": "batched", "fields": "low" },
       "evidence": {

@@ -24,7 +24,8 @@ const text = (max: number) => z.string().max(max);
 const id = (max = 200) => z.string().min(1).max(max);
 const epochMs = z.number().int().nonnegative();
 export const name = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/).describe("Lowercase plugin name");
-export const sourceType = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("Lowercase source type; dots are reserved for built-in types");
+export const sourceType = z.string().regex(/^[a-z][a-z0-9-]{0,63}(\.[a-z][a-z0-9_-]{0,63})?$/)
+  .describe("Lowercase source type; a dotted type <source>.<name> must start with the plugin's own name");
 export const category = z.string().regex(/^[a-z][a-z0-9_-]{0,49}$/);
 export const unitName = z.string().regex(/^[a-z][a-z0-9_.-]{0,49}$/);
 const urgency = z.enum(["immediate", "batched", "low", "passive"]);
@@ -61,6 +62,8 @@ const manifestSource = def("ManifestSource", z.object({
   activePolling: z.boolean().optional(),
   batchOwnChanges: z.boolean().optional(),
   readDeadlineS: z.number().int().min(10).max(120).optional(),
+  maxExpiryS: z.number().int().min(60).max(30 * 86_400).optional()
+    .describe("Longest expiry of an agent-created watch of this type, in seconds; the daemon's maximum still applies"),
   projectionVersion: z.number().int().positive(),
   urgency: z.record(category, urgency),
   evidence: z.object({
@@ -111,6 +114,8 @@ export const observedItem = def("ObservedItem", z.object({
   keepOwnUrgency: z.boolean().optional()
     .describe("An own change that keeps its urgency instead of being batched, such as the session's own commit or merge"),
   occurredAt: epochMs.optional(),
+  urgency: urgency.optional()
+    .describe("Urgency of this change, overriding the manifest's urgency for its category; capability itemUrgency. A watch's own urgency policy still wins"),
   summary,
 }).strict(), "An item read from a source");
 
@@ -215,6 +220,7 @@ export const daemonCapabilities = def("DaemonCapabilities", z.object({
   hints: z.boolean().optional(),
   changeNotifications: z.boolean().optional(),
   ownChanges: z.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency"),
+  itemUrgency: z.boolean().optional().describe("Honors ObservedItem.urgency"),
 }).strict(), "Optional protocol features the daemon supports");
 
 const accountState = z.enum(["ready", "signin_required", "denied", "unknown"]);
@@ -297,7 +303,7 @@ export const METHODS: readonly MethodDefinition[] = [
       name: "sample",
       params: {
         protocol: 1, daemonVersion: "0.4.0", limits: { maxMessageBytes: 1048576, maxItems: 5000, maxProjectionBytes: 65536 },
-        capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true },
+        capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true },
       },
       result: { name: "sample", version: "1.0.0", sources: ["sample-record"], capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true } },
     }],

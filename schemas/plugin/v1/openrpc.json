@@ -76,7 +76,8 @@
                 "authorize": true,
                 "hints": true,
                 "changeNotifications": true,
-                "ownChanges": true
+                "ownChanges": true,
+                "itemUrgency": true
               }
             }
           ],

@@ -207,7 +207,9 @@ function fieldItems(record, self) {
       summary: { what: "assignees", detail: (record.assignees ?? []).join(", ") || "none" } },
     { key: "labels", category: "fields", version, projection: { labels: [...(record.labels ?? [])].sort() },
       summary: { what: "labels", detail: (record.labels ?? []).join(", ") || "none" } },
+    // Field changes are low urgency; raising a record to blocker is urgent.
     { key: "priority", category: "fields", version, projection: { priority: record.priority ?? null },
+      ...(itemUrgency && record.priority === "blocker" ? { urgency: "immediate" } : {}),
       summary: { what: "priority", detail: record.priority ?? "none" } },
   ];
 }
@@ -374,8 +376,11 @@ function watchRecords() {
   });
 }
 
+/** Whether the daemon honors ObservedItem.urgency; older daemons reject the field. */
+let itemUrgency = false;
+
 const handlers = {
-  initialize: () => ({
+  initialize: ({ capabilities }) => (itemUrgency = capabilities?.itemUrgency === true, {
     name: NAME, version: VERSION, sources: [TYPE],
     capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true },
   }),

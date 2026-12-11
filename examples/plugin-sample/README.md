@@ -24,7 +24,9 @@ It implements every optional feature, declared in `initialize`'s
 simulated device code (approved after 200 ms), `hints` from each record's
 `updated` time, `sources.changed` when `records.json` changes, and own-change
 marking (`actorIsSelf` on the signed-in account's notes, `keepOwnUrgency` on
-its own close).
+its own close). Raising a record's priority to `blocker` sets per-item
+`urgency: "immediate"` when the daemon announces `itemUrgency`, and the
+manifest caps agent watches at two weeks with `maxExpiryS`.
 
 ## Try it in an isolated watcher
 

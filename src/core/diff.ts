@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto";
-import type { ObservationKind } from "./model.js";
+import type { ObservationKind, Urgency } from "./model.js";
 import type { KnownItem, ObservedItem, UnitResult } from "./source.js";
 
 export interface KnownItemState extends KnownItem {
@@ -18,6 +18,7 @@ export interface DiffObservation {
   actor?: string | undefined;
   actorIsSelf?: boolean | undefined;
   keepOwnUrgency?: boolean | undefined;
+  urgency?: Urgency | undefined;
   occurredAt?: number | undefined;
   summary: Record<string, string | number>;
   previous?: Record<string, string | number> | undefined;
@@ -129,6 +130,7 @@ export function diffRead(
         actor: item.actor,
         ...(item.actorIsSelf ? { actorIsSelf: true } : {}),
         ...(item.keepOwnUrgency ? { keepOwnUrgency: true } : {}),
+        ...(item.urgency ? { urgency: item.urgency } : {}),
         occurredAt: item.occurredAt,
         summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
         previous: prior && !prior.removed ? prior.summary : undefined,
