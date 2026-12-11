@@ -282,4 +282,8 @@ UPDATE meta SET value = (SELECT coalesce(json_group_object(key, json(value)), '{
                           WHERE coalesce(json_extract(value, '$.message'), '') NOT LIKE 'GitHub denied access (403)%')
  WHERE key = 'connection.alerts' AND json_valid(value);
 `,
+  `
+-- The completion outcome the watcher last applied to a session: NULL until first seen, '' without an outcome.
+ALTER TABLE bindings ADD COLUMN completion_outcome TEXT;
+`,
 ];

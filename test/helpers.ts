@@ -119,7 +119,8 @@ export async function startHarness(existing?: { dir: string; clock: FakeClock; s
   const builtIns = github.length
     ? [githubBuiltIn({ sources: github, accountsFile: join(dir, "github-accounts.json"), token: (host, login) => githubTokens.of(host, login), cliAccounts: () => [] })]
     : [];
-  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0, builtIns, ...options });
+  const daemon = new Daemon({ paths, sources: registry, clock, logger: silentLogger, manual: true, idleExitMs: 0, builtIns,
+    completionDatabase: join(dir, "completion.sqlite"), ...options });
   await daemon.start();
   return {
     daemon,

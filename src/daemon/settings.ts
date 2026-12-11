@@ -18,6 +18,8 @@ const settingsSchema = z.object({
   pluginSyncHours: z.number().int().min(1).max(168).default(6),
   /** Days a watch of an archived session stays suspended before it expires. */
   archivedWatchExpiryDays: z.number().int().min(1).max(365).default(7),
+  /** Mark a session done when its Session Completion State record gets an outcome, if that store exists. */
+  completionSignal: z.boolean().default(true),
   /** Days without reconnect after which the watches of a disconnected session expire. */
   disconnectedWatchExpiryDays: z.number().int().min(1).max(365).default(14),
   /** Days removed, expired and completed watches and completed collectors are kept before deletion. */

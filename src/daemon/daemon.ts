@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { CompletionSignal, completionDatabase } from "./completion.js";
 import { ERR, RemoteError } from "../protocol/connection.js";
 import type { PluginSyncResult } from "../protocol/methods.js";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
@@ -49,7 +50,12 @@ export interface DaemonOptions {
   firstReadWaitMs?: number;
   /** How the daemon was started and restarts; detected from the process environment by default. */
   supervisor?: Supervisor;
+  /** The Session Completion State database to read outcomes from; false disables the signal. */
+  completionDatabase?: string | false;
 }
+
+/** How often the daemon reads completion outcomes of bound sessions. */
+const COMPLETION_INTERVAL_MS = 5000;
 
 function pidAlive(pid: number): boolean {
   try {
@@ -83,6 +89,8 @@ export class Daemon {
   readonly plugins: PluginManager;
   readonly sources: Sources;
   readonly alerts: ConnectionAlerts;
+  /** Marks sessions done from their completion records; absent when disabled. */
+  readonly completion: CompletionSignal | undefined;
   private readonly clock: Clock;
   private readonly log: Logger;
   private readonly timers: NodeJS.Timeout[] = [];
@@ -131,6 +139,8 @@ export class Daemon {
     this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
     this.plugins.onSourcesChanged = (type, keys, account) => this.hints.changed(type, keys, account);
+    const completionPath = settings.completionSignal ? (options.completionDatabase ?? completionDatabase()) : false;
+    this.completion = completionPath ? new CompletionSignal(this.app, this.store, completionPath, this.log) : undefined;
     this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
     this.supervisor = options.supervisor ?? processSupervisor(options.paths.stateDir);
     this.server.supervisor = this.supervisor.info;
@@ -218,6 +228,7 @@ export class Daemon {
     this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
     this.every(3_600_000, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));
     this.every(60_000, () => this.checkIdle());
+    if (this.completion) this.every(COMPLETION_INTERVAL_MS, () => this.completion?.tick());
     this.every(CONNECTION_CHECK_MS, () => this.sources.check());
     if (this.settings.pluginList && this.options.plugins !== false) {
       setImmediate(() => void this.syncPlugins());
@@ -322,6 +333,7 @@ export class Daemon {
     for (const timer of this.timers) clearInterval(timer);
     await this.server.close();
     await this.plugins.closeAll();
+    this.completion?.close();
     this.store.close();
     if (this.lockFd !== undefined) {
       closeSync(this.lockFd);
