@@ -280,7 +280,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.21" : "dev";
+    RELEASE = true ? "0.6.22" : "dev";
   }
 });
 
@@ -372,6 +372,9 @@ function apiBaseFor(host2, overrides = {}) {
   if (overrides[host2]) return overrides[host2];
   if (env) return env;
   return host2 === "github.com" ? "https://api.github.com" : `https://${host2}/api/v3`;
+}
+function githubBudgetKey(host2, login3) {
+  return `github:${host2.toLowerCase()}/${login3}`;
 }
 function nextLink(header) {
   if (!header) return void 0;
@@ -18069,7 +18072,7 @@ var init_pullRequest = __esm({
       }
       async resolveAccount(locator) {
         const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
+        return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
       }
       icon = PR_ICONS.open;
       status(items2) {
@@ -18904,7 +18907,7 @@ var init_issue = __esm({
       }
       async resolveAccount(locator) {
         const identity = await this.api.credentialAccount(locator.host, `${locator.owner}/${locator.repo}`);
-        return { ...identity, budgetKey: `${this.type}:${identity.account}` };
+        return { ...identity, budgetKey: githubBudgetKey(locator.host, identity.account) };
       }
       status(items2) {
         const issue2 = items2.get("issue")?.projection;
@@ -19244,8 +19247,9 @@ var init_branch = __esm({
         const { host: host2, owner, repo } = locator;
         return { key: `${host2}/${owner.toLowerCase()}/${repo.toLowerCase()}/tree/${branch}`, locator, url: branchUrl(locator) };
       }
-      resolveAccount({ host: host2, owner, repo }) {
-        return this.api.login(host2, `${owner}/${repo}`);
+      async resolveAccount({ host: host2, owner, repo }) {
+        const account = await this.api.login(host2, `${owner}/${repo}`);
+        return { account, budgetKey: githubBudgetKey(host2, account) };
       }
       status(items2) {
         const head = items2.get(ITEM)?.projection["head"];
@@ -19439,8 +19443,9 @@ var init_workflowRun = __esm({
           url: `${runPath(locator)}${suffix}`
         };
       }
-      resolveAccount({ host: host2, owner, repo }) {
-        return this.api.login(host2, `${owner}/${repo}`);
+      async resolveAccount({ host: host2, owner, repo }) {
+        const account = await this.api.login(host2, `${owner}/${repo}`);
+        return { account, budgetKey: githubBudgetKey(host2, account) };
       }
       status(items2) {
         const current = items2.get(RUN)?.projection;
@@ -19868,8 +19873,9 @@ var init_commit = __esm({
           url: commitUrl(locator)
         };
       }
-      resolveAccount({ host: host2, owner, repo }) {
-        return this.api.login(host2, `${owner}/${repo}`);
+      async resolveAccount({ host: host2, owner, repo }) {
+        const account = await this.api.login(host2, `${owner}/${repo}`);
+        return { account, budgetKey: githubBudgetKey(host2, account) };
       }
       status(items2) {
         const combined = items2.get(COMBINED)?.projection;
@@ -20741,11 +20747,15 @@ var init_app = __esm({
         const raw = typeof source === "string" ? source : source.url;
         const type = typeof source === "string" ? void 0 : source.type;
         const controller = new AbortController();
+        let resolved;
         try {
-          return await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
+          resolved = await withDeadline(this.sources.resolve(raw, type, controller.signal), RESOLVE_DEADLINE_MS, controller, "Resolving the source");
         } catch (error40) {
           throw refuse(error40 instanceof Error ? error40.message : String(error40), ERR.params);
         }
+        const disabled = this.sourceDisabled(resolved.adapter.type);
+        if (disabled) throw refuse(disabled);
+        return resolved;
       }
       async resolveAccount({ adapter, locator, url: url2 }) {
         const controller = new AbortController();
@@ -21299,6 +21309,8 @@ var init_app = __esm({
       structuredAvailable = () => false;
       structuredSupport = () => void 0;
       /** The sign-in gap of an account read by a plugin source; set by the plugin manager. */
+      /** Why a source type's reads and new watches are refused, or undefined when it is enabled. */
+      sourceDisabled = () => void 0;
       accountGap = () => void 0;
       /** Read watches of source types that were missing, such as a reinstalled plugin's, right away. */
       wakeInstalled(types) {
@@ -21394,8 +21406,10 @@ var init_app = __esm({
           }
         }
         const signIn = this.accountGap(group.source_type, group.account);
+        const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : void 0;
         let coverage = coverageText(checkpoints);
-        if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
+        if (disabled) coverage = `source disabled: ${disabled}`;
+        else if (signIn) coverage = `sign-in required for ${group.account}: ${signIn.hint}`;
         else if (!this.sources.has(group.source_type)) coverage = `unavailable: source type ${group.source_type} is not installed`;
         else if (firstReadPending) coverage = group.health === "degraded" ? `first read pending; ${coverage}` : "first read pending";
         return {
@@ -21440,8 +21454,8 @@ var init_app = __esm({
             summary: updatePreview(latestSummary),
             url: updateUrl(latestSummary["url"], group.source_url)
           } } : {},
-          ...subscription.state === "active" && group.health !== "blocked" && this.usesActivePolling(group.source_type) ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now() ? { state: "active", activeUntil: new Date(subscription.active_until).toISOString() } : { state: "sleeping" } } : {},
-          ...subscription.state === "active" && group.state !== "completed" && (subscription.expires_at === null || subscription.expires_at > this.clock.now()) ? { nextCheck: group.lease_until !== null && group.lease_until > this.clock.now() ? { state: "checking" } : { state: "scheduled", at: new Date(group.next_run_at).toISOString() } } : {},
+          ...!disabled && subscription.state === "active" && group.health !== "blocked" && this.usesActivePolling(group.source_type) ? { polling: subscription.active_until !== null && subscription.active_until > this.clock.now() ? { state: "active", activeUntil: new Date(subscription.active_until).toISOString() } : { state: "sleeping" } } : {},
+          ...!disabled && subscription.state === "active" && group.state !== "completed" && (subscription.expires_at === null || subscription.expires_at > this.clock.now()) ? { nextCheck: group.lease_until !== null && group.lease_until > this.clock.now() ? { state: "checking" } : { state: "scheduled", at: new Date(group.next_run_at).toISOString() } } : {},
           coverage,
           ...counts,
           headRef,
@@ -21603,17 +21617,20 @@ var init_app = __esm({
           `SELECT g.source_key, g.source_url, g.source_type, g.health, g.state, g.next_run_at, g.last_error, g.account, g.cadence_s, g.lease_until,
               EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polled
        FROM collection_groups g WHERE g.state <> 'completed' ORDER BY g.source_key`
-        ).map((row) => ({
-          source: sourceLabel(row.source_key, row.source_url, row.source_type),
-          type: row.source_type,
-          account: row.account,
-          state: row.polled ? row.state : "idle",
-          health: row.health,
-          nextRun: row.polled ? iso(row.next_run_at) : null,
-          // Due for longer than a cadence (at least a minute) with no live lease: the scheduler is not picking it up.
-          overdue: !!row.polled && row.next_run_at < now - Math.max(row.cadence_s * 1e3, 6e4) && !(row.lease_until !== null && row.lease_until >= now),
-          error: row.last_error
-        }));
+        ).map((row) => {
+          const polled = !!row.polled && !this.sourceDisabled(row.source_type);
+          return {
+            source: sourceLabel(row.source_key, row.source_url, row.source_type),
+            type: row.source_type,
+            account: row.account,
+            state: polled ? row.state : row.polled ? "disabled" : "idle",
+            health: row.health,
+            nextRun: polled ? iso(row.next_run_at) : null,
+            // Due for longer than a cadence (at least a minute) with no live lease: the scheduler is not picking it up.
+            overdue: polled && row.next_run_at < now - Math.max(row.cadence_s * 1e3, 6e4) && !(row.lease_until !== null && row.lease_until >= now),
+            error: row.last_error
+          };
+        });
         return {
           sessions: count2("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
           watches: count2("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
@@ -21737,6 +21754,14 @@ function itemPayload(observation, projection) {
     ...truncated ? { projectionTruncated: true } : {}
   };
 }
+function githubHostOf(locatorJson) {
+  try {
+    const host2 = JSON.parse(locatorJson).host;
+    return typeof host2 === "string" && host2 ? host2.toLowerCase() : "github.com";
+  } catch {
+    return "github.com";
+  }
+}
 var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, STATUS_CONFIRM_MS, Collector;
 var init_collector = __esm({
   "src/daemon/collector.ts"() {
@@ -21855,6 +21880,7 @@ var init_collector = __esm({
         }
       }
       /** Sign-in can change the resource or account selected by a previously canonicalized URL. */
+      /** Forget canonicalized routes of a plugin, or of the built-in sources without one. */
       clearEvidenceRoutes(plugin) {
         this.evidenceRouteEpoch++;
         for (const [key, route] of this.evidenceRoutes) {
@@ -21926,6 +21952,7 @@ var init_collector = __esm({
         );
         const reads = [];
         for (const group of groups) {
+          if (this.app.sourceDisabled(group.source_type)) continue;
           const running = this.inFlight.get(group.account) ?? 0;
           if (running >= MAX_READS_PER_ACCOUNT) continue;
           const leased = this.store.run(
@@ -21971,7 +21998,7 @@ var init_collector = __esm({
         const budget = this.store.get(
           "SELECT remaining, rate_limit, reset_at FROM budgets WHERE provider = ? AND account = ?",
           group.source_type.split(".")[0] ?? group.source_type,
-          group.account
+          _Collector.budgetAccount(group)
         );
         if (!budget || budget.remaining === null || !budget.rate_limit || budget.reset_at !== null && budget.reset_at < this.clock.now()) return 1;
         const share = budget.remaining / budget.rate_limit;
@@ -21980,8 +22007,17 @@ var init_collector = __esm({
         if (share < 0.2) return 2;
         return 1;
       }
+      /**
+       * Account of a group's rate-limit snapshot in the budgets table. GitHub limits apply per server
+       * and login, so GitHub rows use `<host>/<login>`; rows from before that are ignored.
+       */
+      static budgetAccount(group) {
+        if (!group.source_type.startsWith("github.")) return group.account;
+        return `${githubHostOf(group.locator_json)}/${group.account}`;
+      }
       /** Budget key of a group; rows from before budget keys use the type and account. */
       static budgetKey(group) {
+        if (group.source_type.startsWith("github.")) return `github:${_Collector.budgetAccount(group)}`;
         return group.budget_key ?? `${group.source_type}:${group.account}`;
       }
       /** Postpone a group without reading it; its checkpoints and coverage stay as they are. */
@@ -22389,7 +22425,7 @@ var init_collector = __esm({
               `INSERT INTO budgets (provider, account, remaining, rate_limit, reset_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (provider, account) DO UPDATE SET remaining = excluded.remaining, rate_limit = excluded.rate_limit, reset_at = excluded.reset_at`,
               group.source_type.split(".")[0] ?? group.source_type,
-              group.account,
+              _Collector.budgetAccount(group),
               result.rateLimit.remaining,
               result.rateLimit.limit,
               result.rateLimit.resetAt
@@ -23148,7 +23184,7 @@ var init_hints = __esm({
       async tick() {
         let poked = 0;
         for (const adapter of this.app.sources.all()) {
-          if (!adapter.hints) continue;
+          if (!adapter.hints || this.app.sourceDisabled(adapter.type)) continue;
           const now = this.clock.now();
           if ((this.nextAt.get(adapter.type) ?? 0) > now) continue;
           const rows = this.store.all(
@@ -23301,7 +23337,7 @@ var init_retention = __esm({
 });
 
 // src/protocol/methods.ts
-var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, sourceReadParams, sourceObservationParams, watchAddParams, pruneParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef;
+var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, sourceReadParams, sourceObservationParams, watchAddParams, pruneParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef, sourceRef;
 var init_methods = __esm({
   "src/protocol/methods.ts"() {
     "use strict";
@@ -23390,6 +23426,7 @@ var init_methods = __esm({
       reason: external_exports2.string().max(500).optional()
     });
     pluginRef = external_exports2.object({ name: external_exports2.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
+    sourceRef = external_exports2.object({ id: external_exports2.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict();
   }
 });
 
@@ -23458,6 +23495,7 @@ var init_server = __esm({
       onActivity = () => {
       };
       plugins;
+      sources;
       extras = () => ({});
       /** Effective settings reported by daemon.info. */
       settings = {};
@@ -23635,6 +23673,36 @@ var init_server = __esm({
             };
             return info;
           }
+          case "sources.list":
+            this.actor(peer);
+            return this.sources?.list() ?? [];
+          case "connections.list":
+            this.actor(peer);
+            return this.sources?.connections() ?? [];
+          case "sources.enable":
+          case "sources.disable": {
+            this.user(peer);
+            const { id: id4 } = parse3(sourceRef, params);
+            if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
+            try {
+              return await this.sources.setEnabled(id4, method2 === "sources.enable");
+            } catch (error40) {
+              throw new RemoteError(ERR.notFound, error40 instanceof Error ? error40.message : String(error40));
+            }
+          }
+          case "sources.accountsReload": {
+            this.user(peer);
+            const { id: id4 } = parse3(sourceRef, params);
+            if (!this.sources) throw new RemoteError(ERR.notFound, "Sources are not loaded");
+            try {
+              const result = this.sources.accountsReload(id4);
+              this.collector.clearEvidenceRoutes(id4 === "github" ? void 0 : id4);
+              return result;
+            } catch (error40) {
+              throw new RemoteError(ERR.notFound, error40 instanceof Error ? error40.message : String(error40));
+            }
+          }
+          // Deprecated aliases of sources.list, sources.enable/disable plus plugins.reload, and sources.accountsReload.
           case "plugins.list":
             this.user(peer);
             return this.plugins?.status() ?? [];
@@ -24110,6 +24178,15 @@ var init_manager = __esm({
           )
         }));
       }
+      /** Why the plugin providing a source type is disabled, or undefined when it is enabled or unknown. */
+      typeDisabled(type) {
+        for (const [name3, entry] of this.entries) {
+          if (!entry.adapters.some((adapter) => adapter.type === type)) continue;
+          const reason2 = !entry.plugin.enabled ? entry.plugin.disabledReason ?? "disabled" : entry.host?.disabled;
+          return reason2 === void 0 ? void 0 : { plugin: name3, reason: reason2 };
+        }
+        return void 0;
+      }
       /** The sign-in gap of an account read by a plugin source type. */
       accountGap(type, account) {
         for (const [name3, entry] of this.entries) {
@@ -24128,6 +24205,314 @@ var init_manager = __esm({
   }
 });
 
+// src/daemon/sources.ts
+import { execFile as execFile3 } from "node:child_process";
+import { readFileSync as readFileSync9 } from "node:fs";
+import { join as join10 } from "node:path";
+function ghTokenPresent(host2, login3) {
+  if (process.env["SSW_GITHUB_TOKEN"]) return Promise.resolve(true);
+  return new Promise((resolve2) => {
+    execFile3(
+      "gh",
+      ["auth", "token", "--hostname", host2, "--user", login3],
+      { timeout: PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      (error40, stdout) => resolve2(!error40 && stdout.trim().length > 0)
+    );
+  });
+}
+var GITHUB, GITHUB_DISABLED, PROBE_TTL_MS, PROBE_TIMEOUT_MS, MAX_PROBES, PROBE_CONCURRENCY, Sources;
+var init_sources2 = __esm({
+  "src/daemon/sources.ts"() {
+    "use strict";
+    init_install();
+    GITHUB = "github";
+    GITHUB_DISABLED = "source.github.disabled";
+    PROBE_TTL_MS = 6e4;
+    PROBE_TIMEOUT_MS = 5e3;
+    MAX_PROBES = 32;
+    PROBE_CONCURRENCY = 8;
+    Sources = class {
+      constructor(app, store, registry3, plugins, budgets, paths, clock) {
+        this.app = app;
+        this.store = store;
+        this.registry = registry3;
+        this.plugins = plugins;
+        this.budgets = budgets;
+        this.paths = paths;
+        this.clock = clock;
+      }
+      /** Local token check for a GitHub connection; replaceable in tests. */
+      probe = ghTokenPresent;
+      probes = /* @__PURE__ */ new Map();
+      /** Probe results for GitHub connections, cached per host and login; at most MAX_PROBES, PROBE_CONCURRENCY at a time. */
+      async probeAll(targets) {
+        const now = this.clock.now();
+        const result = /* @__PURE__ */ new Map();
+        const queue = targets.slice(0, MAX_PROBES);
+        const worker = async () => {
+          for (let target = queue.shift(); target; target = queue.shift()) {
+            const key = `${target.host}/${target.login}`;
+            let cached2 = this.probes.get(key);
+            if (!cached2 || now - cached2.at >= PROBE_TTL_MS) {
+              cached2 = { at: now, present: this.probe(target.host, target.login).catch(() => true) };
+              this.probes.set(key, cached2);
+            }
+            result.set(key, await cached2.present);
+          }
+        };
+        await Promise.all(Array.from({ length: PROBE_CONCURRENCY }, worker));
+        return result;
+      }
+      /** Why GitHub is disabled, or undefined when it is enabled. */
+      githubDisabled() {
+        return this.store.get("SELECT value FROM meta WHERE key = ?", GITHUB_DISABLED)?.value;
+      }
+      /** Why new watches and reads of a source type are refused, or undefined. */
+      typeDisabled(type) {
+        if (!this.registry.has(type)) return void 0;
+        if (this.registry.get(type).plugin) {
+          const plugin = this.plugins.typeDisabled(type);
+          return plugin ? `The ${plugin.plugin} source is disabled (${plugin.reason}); enable it with "ssw sources enable ${plugin.plugin}".` : void 0;
+        }
+        const reason2 = this.githubDisabled();
+        return reason2 === void 0 ? void 0 : `The GitHub source is disabled (${reason2}); enable it with "ssw sources enable github".`;
+      }
+      githubTypes() {
+        return this.registry.builtIn().map((adapter) => adapter.type);
+      }
+      async list() {
+        const connections = await this.connections(false);
+        const count2 = (source) => connections.filter((connection) => connection.source === source).length;
+        const disabled = this.githubDisabled();
+        const github = {
+          id: GITHUB,
+          kind: "builtin",
+          label: "GitHub",
+          version: null,
+          state: disabled === void 0 ? "running" : "disabled",
+          enabled: disabled === void 0,
+          types: this.githubTypes(),
+          ...disabled !== void 0 ? { disabledReason: disabled } : {},
+          signIn: "gh auth login --hostname <host>",
+          connections: count2(GITHUB)
+        };
+        return [github, ...this.plugins.status().map((plugin) => ({
+          id: plugin.name,
+          kind: "plugin",
+          label: plugin.name,
+          version: plugin.version,
+          state: plugin.state,
+          enabled: plugin.enabled,
+          types: plugin.types,
+          ...plugin.disabledReason ? { disabledReason: plugin.disabledReason } : {},
+          ...plugin.error ? { error: plugin.error } : {},
+          ...plugin.signIn ? { signIn: plugin.signIn } : {},
+          connections: count2(plugin.name)
+        }))];
+      }
+      plugin(id4) {
+        const plugin = this.plugins.status().find((candidate) => candidate.name === id4);
+        if (!plugin) throw new Error(`No source named ${id4}; see ssw sources.`);
+        return plugin;
+      }
+      async setEnabled(id4, enabled) {
+        if (id4 === GITHUB) {
+          if (enabled) {
+            const was = this.githubDisabled() !== void 0;
+            this.store.run("DELETE FROM meta WHERE key = ?", GITHUB_DISABLED);
+            if (was) for (const account of this.githubAccounts()) this.app.wakeAccount(this.githubTypes(), account);
+          } else {
+            this.store.run(
+              "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+              GITHUB_DISABLED,
+              "disabled with ssw sources disable"
+            );
+          }
+        } else {
+          this.plugin(id4);
+          setEnabled(this.paths, id4, enabled, enabled ? void 0 : "disabled with ssw sources disable");
+          await this.plugins.reload();
+        }
+        this.app.emit("watches");
+        return (await this.list()).find((source) => source.id === id4);
+      }
+      githubAccounts() {
+        const marks = this.githubTypes().map(() => "?").join(", ");
+        if (!marks) return [];
+        return this.store.all(`SELECT DISTINCT account FROM collection_groups WHERE source_type IN (${marks})`, ...this.githubTypes()).map((row) => row.account);
+      }
+      /**
+       * After a sign-in. GitHub reads `gh auth token` for every read, so this only brings reads
+       * that failed with an auth error forward; a plugin reloads its credentials.
+       */
+      accountsReload(id4) {
+        if (id4 !== GITHUB) {
+          this.plugin(id4);
+          return this.plugins.accountsReload(id4);
+        }
+        const types = this.githubTypes();
+        const marks = types.map(() => "?").join(", ");
+        const blocked = marks ? this.store.all(
+          `SELECT DISTINCT account FROM collection_groups WHERE source_type IN (${marks}) AND state <> 'completed' AND last_error LIKE 'auth:%'`,
+          ...types
+        ) : [];
+        for (const row of blocked) this.app.wakeAccount(types, row.account);
+        return { notified: false, accounts: blocked.length };
+      }
+      /** GitHub accounts configured in github-accounts.json, by host, with the scopes they cover. */
+      mappedGitHub() {
+        const result = /* @__PURE__ */ new Map();
+        let map2 = {};
+        try {
+          map2 = JSON.parse(readFileSync9(join10(this.paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
+        } catch {
+          return result;
+        }
+        for (const [scope, login3] of Object.entries(map2)) {
+          if (typeof login3 !== "string") continue;
+          const host2 = scope.split("/")[0].toLowerCase();
+          const key = `${host2}/${login3}`.toLowerCase();
+          const entry = result.get(key) ?? { host: host2, account: login3, covers: [] };
+          entry.covers.push(scope);
+          result.set(key, entry);
+        }
+        return result;
+      }
+      /** Connections; `probe` checks GitHub CLI tokens locally (cached). */
+      async connections(probe = true) {
+        const now = this.clock.now();
+        const stats = this.store.all(
+          `SELECT g.source_type, g.account, json_extract(g.locator_json, '$.host') AS host, g.budget_key, g.state, g.health, g.last_error,
+              g.next_run_at, g.cadence_s, g.lease_until,
+              EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS active,
+              (SELECT count(*) FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended')) AS live,
+              (SELECT max(s.active_until) FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polling_until,
+              (SELECT max(c.complete_through) FROM checkpoints c WHERE c.group_id = g.id) AS last_ok
+       FROM collection_groups g
+       WHERE EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state IN ('active', 'paused', 'suspended'))`
+        );
+        const pluginOf = /* @__PURE__ */ new Map();
+        const plugins = this.plugins.status();
+        for (const plugin of plugins) for (const type of plugin.types) pluginOf.set(type, plugin.name);
+        const githubTypes = new Set(this.githubTypes());
+        const byId = /* @__PURE__ */ new Map();
+        const connection = (source, account, server, types) => {
+          const id4 = server ? `${source}:${server}/${account}` : `${source}:${account}`;
+          let entry = byId.get(id4);
+          if (!entry) {
+            entry = {
+              id: id4,
+              source,
+              label: server ? `${server}/${account}` : account,
+              server,
+              account,
+              covers: [],
+              types: [...types].sort(),
+              auth: { state: "unknown", message: null, lastOkAt: null },
+              budget: null,
+              counts: { byType: {} },
+              watches: 0,
+              budgetKeys: /* @__PURE__ */ new Set(),
+              errors: []
+            };
+            byId.set(id4, entry);
+          }
+          return entry;
+        };
+        for (const row of stats) {
+          const github = githubTypes.has(row.source_type);
+          const source = github ? GITHUB : pluginOf.get(row.source_type);
+          if (!source) continue;
+          const entry = connection(
+            source,
+            row.account,
+            github ? (row.host ?? "github.com").toLowerCase() : null,
+            github ? [...githubTypes] : plugins.find((plugin) => plugin.name === source)?.types ?? []
+          );
+          const counts = entry.counts.byType[row.source_type] ??= { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
+          entry.watches += row.live;
+          entry.budgetKeys.add(row.budget_key ?? `${row.source_type}:${row.account}`);
+          if (row.last_ok !== null && (entry.auth.lastOkAt === null || row.last_ok > Date.parse(entry.auth.lastOkAt))) entry.auth.lastOkAt = new Date(row.last_ok).toISOString();
+          if (row.state === "completed") {
+            counts.done++;
+            continue;
+          }
+          if (this.typeDisabled(row.source_type)) {
+            counts.disabled++;
+            continue;
+          }
+          if (!row.active) counts.idle++;
+          else if (this.app.usesActivePolling(row.source_type) && !(row.polling_until !== null && row.polling_until > now)) counts.sleeping++;
+          else counts.active++;
+          if (row.health === "blocked") counts.blocked++;
+          if (row.health === "degraded") counts.degraded++;
+          if (row.active && row.next_run_at < now - Math.max(row.cadence_s * 1e3, 6e4) && !(row.lease_until !== null && row.lease_until >= now)) counts.overdue++;
+          if (row.last_error?.startsWith("auth:")) entry.errors.push(row.last_error.slice(5).trim());
+        }
+        for (const mapped of this.mappedGitHub().values()) {
+          connection(GITHUB, mapped.account, mapped.host, [...githubTypes]).covers.push(...mapped.covers);
+        }
+        for (const plugin of plugins) {
+          for (const account of plugin.accounts) {
+            const entry = connection(plugin.name, account.account, null, plugin.types);
+            entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "ready" ? "ready" : "unknown";
+            entry.auth.message = account.message;
+          }
+        }
+        const budgetRows = this.store.all(
+          "SELECT account, remaining, rate_limit, reset_at FROM budgets WHERE provider = 'github'"
+        );
+        const calls = this.budgets.snapshot(now);
+        const githubDisabled = this.githubDisabled();
+        const tokens = probe && githubDisabled === void 0 ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server, login: entry.account }))) : /* @__PURE__ */ new Map();
+        return [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
+          if (entry.source === GITHUB) {
+            const token = tokens.get(`${entry.server}/${entry.account}`);
+            if (githubDisabled !== void 0) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
+            else if (token === false) {
+              entry.auth = {
+                ...entry.auth,
+                state: "signin_required",
+                tokenPresent: false,
+                message: `No GitHub CLI token for ${entry.account} on ${entry.server}; run "gh auth login --hostname ${entry.server}" as ${entry.account}.`
+              };
+            } else if (errors.length) entry.auth = { ...entry.auth, state: /denied|forbidden|403/i.test(errors[0]) ? "denied" : "signin_required", message: errors[0] };
+            else if (entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
+            else if (token) entry.auth = { ...entry.auth, message: "GitHub CLI token present; not read yet" };
+            if (token !== void 0) entry.auth.tokenPresent = token;
+            const budget = budgetRows.find((row) => row.account.toLowerCase() === `${entry.server}/${entry.account}`.toLowerCase());
+            if (budget && budget.rate_limit !== null && budget.remaining !== null) {
+              entry.budget = {
+                used: budget.rate_limit - budget.remaining,
+                remaining: budget.remaining,
+                limit: budget.rate_limit,
+                resetAt: budget.reset_at !== null ? new Date(budget.reset_at).toISOString() : null
+              };
+            }
+          } else {
+            const plugin = plugins.find((candidate) => candidate.name === entry.source);
+            if (plugin && (!plugin.enabled || plugin.state === "disabled")) entry.auth = { ...entry.auth, state: "none", message: plugin.disabledReason ?? "The plugin is disabled" };
+            else if (entry.auth.state === "unknown" && entry.auth.lastOkAt) entry.auth = { ...entry.auth, state: "ready" };
+            const windows = calls.filter((window) => budgetKeys.has(window.budgetKey));
+            const limit = entry.types.map((type) => this.registry.has(type) ? this.registry.get(type).budget?.callsPerHour : void 0).find((value) => value !== void 0);
+            if (windows.length) {
+              const used = windows.reduce((sum, window) => sum + window.used + window.reserved, 0);
+              entry.budget = {
+                used,
+                remaining: limit !== void 0 ? Math.max(0, limit - used) : null,
+                limit: limit ?? null,
+                resetAt: new Date(Math.min(...windows.map((window) => window.resetAt))).toISOString()
+              };
+            }
+          }
+          entry.covers = [...new Set(entry.covers)].sort();
+          return entry;
+        }).sort((a, b) => a.id.localeCompare(b.id));
+      }
+    };
+  }
+});
+
 // src/daemon/daemon.ts
 var daemon_exports = {};
 __export(daemon_exports, {
@@ -24135,7 +24520,7 @@ __export(daemon_exports, {
   Daemon: () => Daemon,
   FIRST_READ_WAIT_MS: () => FIRST_READ_WAIT_MS
 });
-import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync9, unlinkSync, writeSync } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync10, unlinkSync, writeSync } from "node:fs";
 import { connect as connect2 } from "node:net";
 function pidAlive(pid) {
   try {
@@ -24174,6 +24559,7 @@ var init_daemon = __esm({
     init_server();
     init_manager();
     init_sync();
+    init_sources2();
     FIRST_READ_WAIT_MS = 8e3;
     AlreadyRunning = class extends Error {
     };
@@ -24213,6 +24599,9 @@ var init_daemon = __esm({
         this.hints = new Hints(this.app, this.store, this.clock, this.log);
         this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
         this.server.plugins = this.plugins;
+        this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
+        this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
+        this.server.sources = this.sources;
         this.server.settings = { ...settings };
         this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
         this.idleSince = this.clock.now();
@@ -24230,6 +24619,7 @@ var init_daemon = __esm({
       hints;
       server;
       plugins;
+      sources;
       clock;
       log;
       timers = [];
@@ -24251,7 +24641,7 @@ var init_daemon = __esm({
             return;
           } catch (error40) {
             if (error40.code !== "EEXIST") throw error40;
-            const pid = Number(readFileSync9(path, "utf8").trim());
+            const pid = Number(readFileSync10(path, "utf8").trim());
             if (Number.isFinite(pid) && pid > 0 && pid !== process.pid && pidAlive(pid)) {
               throw new AlreadyRunning(`A watcher daemon is already running (pid ${pid}); socket ${this.options.paths.socket}`);
             }
@@ -24380,10 +24770,10 @@ var init_daemon = __esm({
 
 // src/cli/main.ts
 init_source();
-import { execFile as execFile3, spawn as spawn5 } from "node:child_process";
-import { mkdirSync as mkdirSync6, readFileSync as readFileSync10, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { execFile as execFile4, spawn as spawn5 } from "node:child_process";
+import { mkdirSync as mkdirSync6, readFileSync as readFileSync11, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join10 } from "node:path";
+import { dirname as dirname3, join as join11 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -25053,6 +25443,10 @@ Commands:
                                        archived, done or gone sessions and finished watches
   accounts [set <scope> <login> | clear <scope>]
                                        GitHub CLI account per host or host/owner
+  sources [enable|disable|accounts-reload <id>]
+                                       Sources (github and plugins); enable, disable or
+                                       retry reads after a sign-in
+  connections                          One row per source and account: auth, budget, watches
   plugin <install|enable|disable|remove|list|run|check> ...
                                        Source plugins; see "ssw plugin help"
   enable                               Let Copilot sessions use the watcher
@@ -25140,10 +25534,10 @@ function check3(label, ok, detail) {
 }
 function accounts(args) {
   const paths = resolvePaths();
-  const file2 = join10(paths.stateDir, "github-accounts.json");
+  const file2 = join11(paths.stateDir, "github-accounts.json");
   let map2 = {};
   try {
-    map2 = JSON.parse(readFileSync10(file2, "utf8")).accounts ?? {};
+    map2 = JSON.parse(readFileSync11(file2, "utf8")).accounts ?? {};
   } catch {
     map2 = {};
   }
@@ -25179,7 +25573,7 @@ async function doctor() {
   }
   const targets = /* @__PURE__ */ new Map([["github.com", mappedAccount("github.com", void 0)]]);
   try {
-    const map2 = JSON.parse(readFileSync10(join10(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
+    const map2 = JSON.parse(readFileSync11(join11(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
     for (const [scope, login3] of Object.entries(map2)) targets.set(`${scope.split("/")[0]}|${login3}`, login3);
   } catch {
   }
@@ -25198,7 +25592,7 @@ async function doctor() {
   for (const [key, login3] of targets) {
     const host2 = key.split("|")[0];
     const ok = !!process.env["SSW_GITHUB_TOKEN"] || await new Promise(
-      (resolve2) => execFile3("gh", ["auth", "token", "--hostname", host2, ...login3 ? ["--user", login3] : []], { timeout: 1e4 }, (error40, stdout) => resolve2(!error40 && !!stdout.trim()))
+      (resolve2) => execFile4("gh", ["auth", "token", "--hostname", host2, ...login3 ? ["--user", login3] : []], { timeout: 1e4 }, (error40, stdout) => resolve2(!error40 && !!stdout.trim()))
     );
     const who = login3 ? `${login3} on ${host2}` : host2;
     const required2 = host2 !== "github.com" || !!login3;
@@ -25214,7 +25608,7 @@ async function doctor() {
       for (const collector of status.collectors) if (collector.overdue) console.log(`warn  Overdue ${collector.source}`);
     }
     for (const collector of status.collectors) {
-      if (collector.state === "idle") continue;
+      if (collector.state === "idle" || collector.state === "disabled") continue;
       healthy &&= check3(`Collector ${collector.source}`, collector.health !== "blocked", collector.error ?? collector.health);
     }
   } else {
@@ -25225,7 +25619,7 @@ async function doctor() {
 function installService() {
   const label = "io.github.session-source-watcher";
   if (process.platform === "darwin") {
-    const path = join10(homedir2(), "Library", "LaunchAgents", `${label}.plist`);
+    const path = join11(homedir2(), "Library", "LaunchAgents", `${label}.plist`);
     mkdirSync6(dirname3(path), { recursive: true });
     const args = [process.execPath, script, "daemon", "--no-idle-exit"].map((arg) => `    <string>${arg}</string>`).join("\n");
     writeFileSync5(
@@ -25250,7 +25644,7 @@ Load it with: launchctl bootstrap gui/$(id -u) ${path}`);
     return;
   }
   if (process.platform === "linux") {
-    const path = join10(homedir2(), ".config", "systemd", "user", "session-source-watcher.service");
+    const path = join11(homedir2(), ".config", "systemd", "user", "session-source-watcher.service");
     mkdirSync6(dirname3(path), { recursive: true });
     writeFileSync5(
       path,
@@ -25332,6 +25726,21 @@ async function main(argv) {
       case "list":
         out(await connection.request("watch.list", { session }), printWatches);
         break;
+      case "sources": {
+        if (!argument || argument === "list") {
+          out(await connection.request("sources.list"), printSources);
+          break;
+        }
+        const id4 = positionals[2];
+        const methods = { enable: "sources.enable", disable: "sources.disable", "accounts-reload": "sources.accountsReload" };
+        const method2 = methods[argument];
+        if (!method2 || !id4 || positionals.length !== 3) throw new Error("Usage: ssw sources [enable|disable|accounts-reload <id>]");
+        out(await connection.request(method2, { id: id4 }), (result) => argument === "accounts-reload" ? console.log(JSON.stringify(result)) : printSources([result]));
+        break;
+      }
+      case "connections":
+        out(await connection.request("connections.list"), printConnections);
+        break;
       case "read": {
         if (!argument || positionals.length !== 2) throw new Error("Usage: ssw read <url> [--json]");
         const evidence2 = await connection.request("source.read", { source: argument }, 185e3);
@@ -25384,6 +25793,37 @@ main(process.argv.slice(2)).catch((error40) => {
   console.error(error40 instanceof Error ? error40.message : String(error40));
   process.exitCode = 1;
 });
+function printSources(sources) {
+  for (const source of sources) {
+    const version2 = source.version ? ` ${source.version}` : "";
+    console.log(`${source.id}${version2}  ${source.kind}  [${source.state}]  ${source.connections} connections  ${source.types.join(", ")}`);
+    if (source.disabledReason) console.log(`      disabled: ${source.disabledReason}`);
+    if (source.error) console.log(`      error: ${source.error}`);
+  }
+}
+function printConnections(connections) {
+  if (!connections.length) {
+    console.log("No connections.");
+    return;
+  }
+  const rows = connections.map((c) => {
+    const totals = { active: 0, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 };
+    for (const counts of Object.values(c.counts.byType)) for (const key of Object.keys(totals)) totals[key] += counts[key];
+    const state = [
+      `${totals.active} active`,
+      `${totals.sleeping} sleeping`,
+      `${totals.idle} idle`,
+      `${totals.done} done`,
+      ...["disabled", "blocked", "degraded", "overdue"].filter((key) => totals[key]).map((key) => `${totals[key]} ${key}`)
+    ].join(", ");
+    const budget = c.budget ? `${c.budget.remaining ?? "?"}/${c.budget.limit ?? "?"}` : "-";
+    return [c.id, c.auth.state, String(c.watches), budget, state];
+  });
+  const header = ["CONNECTION", "AUTH", "WATCHES", "BUDGET", "COLLECTORS"];
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));
+  for (const row of [header, ...rows]) console.log(row.map((cell, i) => i === row.length - 1 ? cell : cell.padEnd(widths[i])).join("  "));
+  for (const c of connections) if (c.auth.message && c.auth.state !== "ready") console.log(`${c.id}: ${c.auth.message}`);
+}
 function printPrune(result) {
   const reasons = Object.entries(result.candidates);
   if (!reasons.length) {
