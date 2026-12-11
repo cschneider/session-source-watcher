@@ -97,8 +97,8 @@ hour.
 A connection is one source read with one account. Every source, GitHub
 included, is a plugin, and its connections are built the same way. A
 connection's `id` is `<source>:<key>`: the key is the part after `<source>:` of
-the budget key the plugin returns from `resolveAccount` when the plugin
-chooses its own (GitHub returns `github:<host>/<login>`, so the same login on
+the budget key the plugin returns from `resolveAccount` when that part
+qualifies the account as `<server>/<account>` (GitHub returns `github:<host>/<login>`, so the same login on
 two servers stays two connections, `github:<host>/<login>`), and otherwise the
 account. Every account with a live (active, paused or suspended) watch is
 listed, and so are accounts without watches that the plugin reports through

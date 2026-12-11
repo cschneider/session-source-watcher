@@ -35,7 +35,12 @@ interface GroupStat {
  * name on two servers stays two connections; otherwise one per account.
  */
 export function connectionKey(source: string, type: string, account: string, budgetKey: string | null): string {
-  if (budgetKey && budgetKey !== `${type}:${account}` && budgetKey.startsWith(`${source}:`)) return budgetKey.slice(source.length + 1);
+  // Only a key that qualifies the account, such as `<server>/<account>`, splits it; a key shared by
+  // several accounts (one identity with an account per service) or the default per type does not.
+  if (budgetKey && budgetKey !== `${type}:${account}` && budgetKey.startsWith(`${source}:`)) {
+    const key = budgetKey.slice(source.length + 1);
+    if (key !== account && key.endsWith(`/${account}`)) return key;
+  }
   return account;
 }
 
