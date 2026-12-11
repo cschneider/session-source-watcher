@@ -15,6 +15,8 @@ import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
 import { pluginCommand, pluginDoctor } from "./plugin.js";
+import { stopRefusal } from "../daemon/supervisor.js";
+import type { ServiceStatus } from "../daemon/service.js";
 
 const USAGE = `Usage: ssw <command> [options]
 
@@ -47,7 +49,8 @@ Commands:
   enable                               Let Copilot sessions use the watcher
   disable                              Stop new Copilot sessions from using the watcher
   doctor                               Check credentials, socket and daemon
-  service install                      Start the daemon at login
+  service install|uninstall|status     Start the daemon at login, go back to on-demand
+                                       starts, or show whether the login service runs
 
 Add --json to print raw results.`;
 
@@ -147,9 +150,11 @@ async function shutdownDaemon(restart: boolean, yes: boolean, json: boolean): Pr
   try {
     const info = await connection.request<DaemonInfo>("daemon.info");
     const supervisor = info.supervisor;
+    const refusal = !restart && supervisor ? stopRefusal(supervisor) : undefined;
+    if (refusal) throw new Error(refusal);
     const how = restart
       ? supervisor?.restart === "supervisor" ? `${supervisor.kind} starts it again` : "it starts its successor detached"
-      : supervisor?.restartsAfterStop ? `${supervisor.kind} starts it again; to stop it for good, unload the service` : "connected adapters start it again when they need it";
+      : "connected adapters start it again when they need it";
     if (!yes) await confirm(`${restart ? "Restart" : "Stop"} the watcher daemon ${info.release} (pid ${info.pid}, ${info.clients - 1} other clients)? ${how[0]!.toUpperCase()}${how.slice(1)}.`);
     result = await connection.request<DaemonShutdown>(restart ? "daemon.restart" : "daemon.stop");
   } finally {
@@ -181,9 +186,15 @@ async function shutdownDaemon(restart: boolean, yes: boolean, json: boolean): Pr
     }
   }
   if (json) console.log(JSON.stringify({ ...result, ...(next ? { next: { pid: next.pid, release: next.release } } : {}) }, null, 2));
-  else if (!restart) console.log(`Stopped the daemon (pid ${result.pid}).${result.supervisor.restartsAfterStop ? ` ${result.supervisor.kind} starts it again.` : ""}`);
+  else if (!restart) console.log(`Stopped the daemon (pid ${result.pid}).`);
   else if (next) console.log(`Restarted the daemon: pid ${result.pid} -> ${next.pid}, release ${next.release}.`);
   if (restart && !next) throw new Error(`The daemon stopped but no new daemon answered; see ${paths.log} and ${join(paths.stateDir, "daemon.stderr.log")}.`);
+}
+
+function describeService(status: ServiceStatus | undefined): string {
+  if (!status) return "Login services are supported on macOS and Linux; the daemon runs on demand.";
+  if (!status.installed && !status.active) return `No login service is installed (${status.path}); the daemon runs on demand.`;
+  return `Login service (${status.manager}): ${status.installed ? `installed at ${status.path}` : "file missing"}, ${status.active ? "active" : "not active"}${status.restartsAfterExit ? `, restarted by ${status.manager} after any exit` : ""}.`;
 }
 
 function check(label: string, ok: boolean, detail: string): boolean {
@@ -264,6 +275,13 @@ async function doctor(): Promise<void> {
     else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests, issues and branches)`);
   }
   healthy &&= await pluginDoctor(check);
+  {
+    const { serviceStatus } = await import("../daemon/service.js");
+    const service = await serviceStatus();
+    // Installed but not loaded means the daemon does not start at login as intended.
+    const ok = !service || !service.installed || service.active;
+    healthy &&= check("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
+  }
   if (status) {
     check("Daemon", true, `release ${status.release ?? "unknown"}, ${status.watches} active watches, ${status.sessions} connected sessions`);
     if (status.overdueCollectors) {
@@ -378,8 +396,20 @@ async function main(argv: string[]): Promise<void> {
       );
       return;
     case "service":
-      if (argument !== "install") throw new Error("Usage: ssw service install");
-      return installService();
+      if (argument === "install") return installService();
+      if (argument === "uninstall") {
+        const { uninstallService } = await import("../daemon/service.js");
+        for (const line of await uninstallService()) console.log(line);
+        return;
+      }
+      if (argument === "status") {
+        const { serviceStatus } = await import("../daemon/service.js");
+        const status = await serviceStatus();
+        if (values.json) console.log(JSON.stringify(status ?? null, null, 2));
+        else console.log(describeService(status));
+        return;
+      }
+      throw new Error("Usage: ssw service install|uninstall|status");
     case "restart":
     case "stop":
       if (argument) throw new Error(`Usage: ssw ${command} [--yes]`);

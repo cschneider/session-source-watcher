@@ -48,16 +48,21 @@ describe("daemon.stop and daemon.restart", () => {
     await h.cleanup();
   });
 
-  it("refuses bound adapters and reports the supervisor in daemon.info", async () => {
+  it("refuses bound adapters, refuses a stop under launchd but restarts, and reports the supervisor in daemon.info", async () => {
     await start({ kind: "launchd", restart: "supervisor", restartsAfterStop: true });
     const adapter = await FakeAdapter.connect(h.paths);
     const cli = await user(h.paths);
     try {
       await assert.rejects(adapter.request("daemon.stop"), { code: -32001 });
       await assert.rejects(adapter.request("daemon.restart"), { code: -32001 });
+      await assert.rejects(cli.request("daemon.stop"), (error: Error) => /login service, which macOS restarts\. To end it for good: ssw service uninstall/.test(error.message));
+      assert.equal(stopped, 0);
       const info = await cli.request<DaemonInfo>("daemon.info");
       assert.deepEqual(info.supervisor, { kind: "launchd", restart: "supervisor", restartsAfterStop: true });
       assert.equal(stopped, 0);
+      assert.equal((await cli.request<DaemonShutdown>("daemon.restart", { drainMs: 0 })).action, "restart", "a restart still works");
+      await waitFor(() => stopped === 1, "restarted");
+      assert.equal(supervisor.restarts.length, 1);
     } finally {
       adapter.close();
       cli.close();

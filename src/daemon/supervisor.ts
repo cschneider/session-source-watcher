@@ -3,8 +3,9 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
 
-/** The launchd label and systemd unit `ssw service install` writes. */
-export const SERVICE_LABEL = "io.github.session-source-watcher";
+import { SERVICE_LABEL, serviceInfo, type ServiceInfo } from "./service.js";
+
+export { SERVICE_LABEL };
 
 /** Set by whatever starts the daemon detached: `client` (an adapter or the CLI on demand), `detach` (`ssw daemon --detach`) or `restart`. */
 export const STARTED_BY_ENV = "SSW_DAEMON_STARTED_BY";
@@ -29,6 +30,8 @@ export interface SupervisorInfo {
   restartsAfterStop: boolean;
   /** `startedBy` of a detached daemon, when its starter said. */
   startedBy?: string;
+  /** The login service file of this platform (`ssw service install`), whether or not it started this daemon. */
+  service?: ServiceInfo;
 }
 
 export interface Supervisor {
@@ -48,14 +51,17 @@ export function detectSupervisor(env: NodeJS.ProcessEnv = process.env, interacti
 }
 
 /** The supervisor of this process: detected from its environment, respawning itself when nothing else restarts it. */
-export function processSupervisor(stateDir: string, env: NodeJS.ProcessEnv = process.env): Supervisor {
+export function processSupervisor(stateDir: string, env: NodeJS.ProcessEnv = process.env, home?: string): Supervisor {
   const kind = detectSupervisor(env);
   const startedBy = env[STARTED_BY_ENV];
+  const service = serviceInfo(home ? { home } : {});
   const info: SupervisorInfo = {
     kind,
     restart: kind === "launchd" || kind === "systemd" ? "supervisor" : "respawn",
-    restartsAfterStop: kind === "launchd",
+    // A plist without KeepAlive would not restart, but launchd is assumed to when the file is unreadable or gone.
+    restartsAfterStop: kind === "launchd" ? (service?.installed ? service.restartsAfterExit : true) : kind === "systemd" ? service?.restartsAfterExit ?? false : false,
     ...(startedBy ? { startedBy } : {}),
+    ...(service ? { service } : {}),
   };
   return {
     info,
@@ -73,4 +79,11 @@ export function processSupervisor(stateDir: string, env: NodeJS.ProcessEnv = pro
       }
     },
   };
+}
+
+/** Why `daemon.stop` is refused: the login service would start the daemon again at once. */
+export function stopRefusal(info: SupervisorInfo): string | undefined {
+  if (!info.restartsAfterStop) return undefined;
+  const who = info.kind === "launchd" ? "macOS" : "systemd";
+  return `The watcher daemon runs as a login service, which ${who} restarts. To end it for good: ssw service uninstall`;
 }
