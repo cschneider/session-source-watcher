@@ -567,7 +567,7 @@ export class Collector {
       }
 
       const statusObservation = this.evaluateStatus(current, adapter, result.status);
-      const observations: Array<DiffObservation & { urgency?: Urgency }> = [...diff.observations, ...(statusObservation ? [statusObservation] : [])];
+      const observations: DiffObservation[] = [...diff.observations, ...(statusObservation ? [statusObservation] : [])];
 
       const subscriptions = captured
         .map((c) => ({ captured: c, row: this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", c.id) }))
@@ -840,6 +840,15 @@ export class Collector {
     if (readGroup.state !== "final-sweep") {
       if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
         this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
+        // Watches whose first read finds the source already finished: the final read reports the finish once.
+        for (const subscription of matching) {
+          if (subscription.delivery !== "chat" || subscription.first_read_at !== null) continue;
+          this.store.run(
+            `INSERT OR IGNORE INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, subscription_id)
+             VALUES (?, ?, ?, ?, 'finished-on-add', '', ?, '{}', ?)`,
+            ulid(now), current.id, `finished:${subscription.id}`, subscription.generation, now, subscription.id,
+          );
+        }
       } else if (complete && !terminal && current.terminal) {
         this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
       }
@@ -854,9 +863,16 @@ export class Collector {
     // The confirmation belongs only to generations captured before the final read started.
     // Store their transitions with completion in the same transaction, before delivery runs.
     for (const subscription of matching) {
-      if (terminalEvent && subscription.delivery === "chat" &&
-          json<string[]>(subscription.changes_json, []).includes(terminalEvent.category)) {
-        const { category, summary } = terminalEvent;
+      if (subscription.delivery !== "chat") continue;
+      const changes = json<string[]>(subscription.changes_json, []);
+      // A watch added to a source that had already finished hears about the finish once, even
+      // when the source sends no terminal event.
+      const finished = !terminalEvent && this.store.get(
+        "SELECT 1 FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'", current.id, `finished:${subscription.id}`)
+        ? finishedEvent(adapter, changes, terminal, current) : undefined;
+      const event = terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
+      if (event) {
+        const { category, summary } = event;
         const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
         const urgency = policy.urgency?.[category] ?? adapter.urgency(category, summary, "transition");
         const observation = ulid(now);
@@ -900,6 +916,15 @@ export function evidenceView(source: SourceEvidence["source"], result: ReadResul
   if (result.error) view.error = { ...result.error, message: result.error.message.slice(0, 500) };
   if (Buffer.byteLength(JSON.stringify(view)) <= MAX_FRAME_BYTES - 1024) return view;
   return { source, snapshot: null, error: { kind: "server", message: "Typed evidence exceeds the IPC size limit" } };
+}
+
+/** The generic report of a finish: the status the source last showed, or the terminal state. */
+function finishedEvent(adapter: SourceAdapter, changes: readonly string[], terminal: string, group: GroupRow):
+  { category: string; summary: Record<string, string | number> } | undefined {
+  const category = changes.includes("state") ? "state" : adapter.units.map((unit) => unit.category).find((candidate) => changes.includes(candidate));
+  if (!category) return undefined;
+  const label = group.status_json ? safeStatus(json<SourceStatus>(group.status_json, undefined as never))?.label : undefined;
+  return { category, summary: { what: "finished", detail: label ?? terminal } };
 }
 
 function deferredEvidence(source: SourceEvidence["source"], kind: "auth" | "rate-limit", message: string, retryAt: number, now: number): SourceEvidence {

@@ -263,6 +263,20 @@ describe("plugin installation and trust", () => {
     assert.deepEqual(Object.keys(readInstalled(paths)), ["sample"]);
   });
 
+  it("namespaces dotted source types by the plugin name and accepts maxExpiryS", () => {
+    const own = copyPlugin(sample, (m) => {
+      m["sources"][0].type = "sample.record";
+      m["sources"][0].maxExpiryS = 86_400;
+    });
+    const loaded = loadManifest(own).manifest.sources[0]!;
+    assert.equal(loaded.type, "sample.record");
+    assert.equal(loaded.maxExpiryS, 86_400);
+    const foreign = copyPlugin(sample, (m) => (m["sources"][0].type = "github.record"));
+    assert.throws(() => loadManifest(foreign), /dotted type must start with the plugin name, as sample\.<name>/);
+    const nested = copyPlugin(sample, (m) => (m["sources"][0].type = "sample.a.b"));
+    assert.throws(() => loadManifest(nested));
+  });
+
   it("requires URL patterns anchored to a declared host and extension schemas the daemon can enforce", () => {
     const unanchored = copyPlugin(sample, (m) => (m["sources"][0].urlPatterns = ["sample://records/.*"]));
     assert.throws(() => loadManifest(unanchored), /must start with \^ and a host listed in hosts/);
@@ -482,7 +496,7 @@ describe("plugin conformance", () => {
       "sample-record sample://records/one: account is described", "sample-record sample://records/one: hints"]) {
       assert.ok(passed.has(name), name);
     }
-    assert.equal(results.find((result) => result.name === "capabilities")?.detail, "accountsDescribe, authorize, hints, changeNotifications");
+    assert.equal(results.find((result) => result.name === "capabilities")?.detail, "accountsDescribe, authorize, hints, changeNotifications, itemContext");
   });
 
   it("reports a plugin whose initialize reply does not match its manifest", async () => {
@@ -677,6 +691,57 @@ describe("plugin sources in the daemon", () => {
     } finally {
       chat.close();
       typed.close();
+    }
+  });
+
+  it("honors per-item urgency and the manifest's maxExpiryS", async () => {
+    installPlugin(h.paths, copyPlugin(scripted, (m) => (m["sources"][0].maxExpiryS = 3_600)), builtIns);
+    const stateDir = pluginStateDir(h.paths, "scripted");
+    writeFileSync(join(stateDir, "entries.json"), JSON.stringify([{ id: "e1", text: "one" }]));
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      const watch = await chat.request<WatchView>("watch.add", { source: "scripted://items/a" });
+      assert.equal(Date.parse(watch.expiresAt!), h.clock.now() + 3_600_000, "agent watches are capped by maxExpiryS");
+      await cycle(chat);
+      writeFileSync(join(stateDir, "entries.json"), JSON.stringify([{ id: "e1", text: "one" }, { id: "e2", text: "two", urgency: "low" }, { id: "e3", text: "three" }]));
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      const urgencies = h.daemon.store.all<{ item_key: string; urgency: string }>(
+        "SELECT o.item_key, e.urgency FROM events e JOIN observations o ON o.id = e.observation_id ORDER BY o.item_key");
+      assert.deepEqual(urgencies.map((row) => [row.item_key, row.urgency]), [["e2", "low"], ["e3", "immediate"]]);
+    } finally {
+      chat.close();
+    }
+  });
+
+  it("sends stored item context to plugins that declare it and applies removedUrgency", async () => {
+    installPlugin(h.paths, copyPlugin(scripted, (m) => (m["sources"][0].removedUrgency = { entries: "passive" })), builtIns);
+    const stateDir = pluginStateDir(h.paths, "scripted");
+    const context = () => JSON.parse(readFileSync(join(stateDir, "context.json"), "utf8")) as { itemContext: Array<{ key: string; summary: Record<string, unknown>; projection: Record<string, unknown> }> | null; complete: boolean | null };
+    writeFileSync(join(stateDir, "behavior.json"), JSON.stringify({ capabilities: { itemContext: true } }));
+    writeFileSync(join(stateDir, "entries.json"), JSON.stringify([{ id: "e1", text: "one" }, { id: "e2", text: "two", projection: { big: "x".repeat(20_000) } }]));
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      await chat.request("watch.add", { source: "scripted://items/a" });
+      await cycle(chat);
+      assert.deepEqual(context(), { itemContext: [], complete: true }, "nothing known before the first read");
+      writeFileSync(join(stateDir, "entries.json"), JSON.stringify([{ id: "e2", text: "two", projection: { big: "x".repeat(20_000) } }]));
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      const sent = context();
+      assert.deepEqual(sent.itemContext, [{ key: "e1", unit: "entries", projection: { text: "one" }, summary: { what: "entry", quote: "one", category: "entries" } }]);
+      assert.equal(sent.complete, false, "an item over the per-item bound is omitted and flagged");
+      for (let i = 0; i < 3; i++) {
+        h.clock.advance(61_000);
+        await h.daemon.collect();
+      }
+      const removed = h.daemon.store.get<{ urgency: string }>(
+        "SELECT e.urgency FROM events e JOIN observations o ON o.id = e.observation_id WHERE o.item_key = 'e1' AND o.kind = 'removed'");
+      assert.equal(removed?.urgency, "passive");
+    } finally {
+      chat.close();
     }
   });
 

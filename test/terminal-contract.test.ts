@@ -143,6 +143,28 @@ describe("source plugin terminal contract (protocol 1)", { timeout: 15_000 }, ()
     assert.equal(reads().length, 2, "no collection after closure");
   });
 
+  it("reports a source that had already finished once when the watch is added, without a terminal event", async () => {
+    await add();
+    await read(false, verified);
+    await quiet();
+    await read(true, verified);
+    assert.equal((await list())[0]?.state, "completed");
+    const events = await pending();
+    assert.equal(events.length, 1, "one finish report");
+    assert.equal(events[0]?.kind, "transition");
+    assert.equal(events[0]?.summary.what, "finished");
+  });
+
+  it("does not report a finish without a terminal event to a watch that saw the source open", async () => {
+    await add();
+    await read(false, {});
+    h.clock.advance(600_000);
+    await read(false, verified);
+    await read(true, verified);
+    assert.equal((await list())[0]?.state, "completed");
+    assert.deepEqual(await pending(), []);
+  });
+
   it("does not give a subscriber joining during the final read its checkedAt, success, or closure", async () => {
     await add();
     await read(false);

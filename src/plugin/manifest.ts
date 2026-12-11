@@ -75,9 +75,13 @@ function anchored(pattern: string, hosts: readonly string[]): boolean {
   return prefix !== undefined && !topLevelAlternation(pattern) && hosts.some((host) => prefix.startsWith(`${host}/`));
 }
 
-function sourceRules(source: ManifestSource, dir: string, schemas: Map<string, Record<string, unknown>>): string[] {
+function sourceRules(plugin: string, source: ManifestSource, dir: string, schemas: Map<string, Record<string, unknown>>): string[] {
   const problems: string[] = [];
   const at = `sources.${source.type}`;
+  // Dotted types are namespaced by their source: <plugin>.<name>.
+  if (source.type.includes(".") && source.type.slice(0, source.type.indexOf(".")) !== plugin) {
+    problems.push(`${at}.type: a dotted type must start with the plugin name, as ${plugin}.<name>`);
+  }
   const units = new Set<string>();
   for (const unit of source.units) {
     if (units.has(unit.name)) problems.push(`${at}.units: duplicate unit ${unit.name}`);
@@ -86,6 +90,9 @@ function sourceRules(source: ManifestSource, dir: string, schemas: Map<string, R
   }
   for (const category of Object.keys(source.urgency)) {
     if (!source.categories.includes(category)) problems.push(`${at}.urgency: unknown category ${category}`);
+  }
+  for (const category of Object.keys(source.removedUrgency ?? {})) {
+    if (!source.categories.includes(category)) problems.push(`${at}.removedUrgency: unknown category ${category}`);
   }
   if (source.defaults.minCadenceS > source.defaults.cadenceS) problems.push(`${at}.defaults: minCadenceS exceeds cadenceS`);
   if (new Set(source.hosts).size !== source.hosts.length) problems.push(`${at}.hosts: duplicate host`);
@@ -160,7 +167,7 @@ export function loadManifest(dir: string): LoadedManifest {
       if (hosts.has(host)) problems.push(`sources.${source.type}.hosts: ${host} is claimed by another type of this plugin`);
       hosts.add(host);
     }
-    problems.push(...sourceRules(source, dir, schemas));
+    problems.push(...sourceRules(manifest.name, source, dir, schemas));
   }
   if (problems.length) throw new ManifestError(problems.join("; "));
   return { manifest, extensionSchemas: schemas };

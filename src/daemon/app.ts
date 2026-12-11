@@ -89,6 +89,8 @@ export class App {
   ) {}
 
   private defaultCadence(type: string, fallback: number): number {
+    const configured = this.settings.pollSeconds[type];
+    if (configured !== undefined) return configured;
     if (type === "github.issue") return this.settings.githubIssuePollSeconds;
     if (type === "github.pull_request") return this.settings.githubPullRequestPollSeconds;
     if (type === "github.workflow_run") return this.settings.githubWorkflowRunPollSeconds;

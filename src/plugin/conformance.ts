@@ -317,6 +317,8 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
         record(`${label}: structured evidence`, result.evidence || outcomes.every((outcome) => outcome === "unchanged") ? "pass" : "fail",
           result.evidence ? undefined : "a structured read that covers the source must return evidence");
       }
+      const urgent = Object.values(result.units).flatMap((outcome) => "items" in outcome ? outcome.items : []).filter((item) => item.urgency);
+      if (urgent.length) record(`${label}: per-item urgency`, "pass", `${urgent.length} item(s) set urgency (capability itemUrgency)`);
       const items = Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome
         ? outcome.items.map((item) => ({ key: item.key, unit, fingerprint: fingerprint(item.projection), ...(item.version ? { version: item.version } : {}) })) : []);
       const checkpoints = Object.fromEntries(Object.entries(result.units).map(([unit, outcome]) => [unit, {
@@ -324,7 +326,13 @@ export async function runConformance(dir: string, options: ConformanceOptions = 
         ...("cursor" in outcome && outcome.cursor ? { cursor: outcome.cursor } : {}),
         ...(outcome.outcome === "full" ? { lastFullAt: Date.now() } : {}),
       }]));
-      const second = await read({ items, checkpoints, cache: result.cache, snapshotRequired: false });
+      // A plugin with itemContext also gets every item of the first read with its projection and summary.
+      const context = capabilities.itemContext ? {
+        itemContext: Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome
+          ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary })) : []),
+        itemContextComplete: true,
+      } : {};
+      const second = await read({ items, ...context, checkpoints, cache: result.cache, snapshotRequired: false });
       const secondProblem = !second || second.error
         ? (second?.error ? `error ${second.error.code}: ${second.error.message}` : "no reply before the deadline")
         : readViolation(loaded, source, dueUnits, second.result, checkpoints as Record<string, { cursor?: string }>);

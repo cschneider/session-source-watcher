@@ -15,7 +15,7 @@ it("loads defaults and validates per-user settings", () => {
   try {
     assert.deepEqual(readSettings(dir), {
       batchSeconds: 30, githubIssuePollSeconds: 300, githubPullRequestPollSeconds: 300, githubWorkflowRunPollSeconds: 60,
-      activePollSeconds: 30, activeWindowSeconds: 600, pluginSyncHours: 6,
+      pollSeconds: {}, activePollSeconds: 30, activeWindowSeconds: 600, pluginSyncHours: 6,
       archivedWatchExpiryDays: 7, disconnectedWatchExpiryDays: 14, finishedWatchRetentionDays: 30,
     });
     writeFileSync(path, JSON.stringify({ batchSeconds: 10, githubIssuePollSeconds: 300 }));
@@ -277,4 +277,26 @@ it("uses the configured batch wait for both batched and low-priority changes", a
     await h.daemon.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("applies pollSeconds per source type", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ssw-settings-"));
+  const clock = new FakeClock();
+  const source = new FakeSource();
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ pollSeconds: { "test.resource": 900 } }));
+  const h = await startHarness({ dir, clock, source });
+  const a = await FakeAdapter.connect(h.paths, "one");
+  try {
+    await a.request("watch.add", { source: "test://x" });
+    assert.equal(h.daemon.store.get<{ cadence_s: number }>("SELECT cadence_s FROM collection_groups")!.cadence_s, 900);
+  } finally {
+    a.close();
+    await h.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.throws(() => {
+    const bad = mkdtempSync(join(tmpdir(), "ssw-settings-"));
+    writeFileSync(join(bad, "settings.json"), JSON.stringify({ pollSeconds: { "test.resource": 10 } }));
+    readSettings(bad);
+  });
 });

@@ -8,6 +8,8 @@ const settingsSchema = z.object({
   githubIssuePollSeconds: z.number().int().min(30).max(86400).default(300),
   githubPullRequestPollSeconds: z.number().int().min(30).max(86400).default(300),
   githubWorkflowRunPollSeconds: z.number().int().min(30).max(86400).default(60),
+  /** Sleeping interval per source type, such as `{"github.issue": 600}`; wins over the github*PollSeconds aliases. */
+  pollSeconds: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,63}(\.[a-z][a-z0-9_-]{0,63})?$/), z.number().int().min(30).max(86400)).default({}),
   activePollSeconds: z.number().int().min(30).max(86400).default(30),
   activeWindowSeconds: z.number().int().min(30).max(86400).default(600),
   /** Absolute path of a plugin list; the daemon keeps each listed plugin at its published release. */

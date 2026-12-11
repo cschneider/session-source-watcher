@@ -42,6 +42,8 @@ export interface ObservedItem {
   actorIsSelf?: boolean | undefined;
   /** An own change that keeps its urgency, per item; complements `SourceAdapter.keepsOwnUrgency`. */
   keepOwnUrgency?: boolean | undefined;
+  /** Urgency of this change, overriding `SourceAdapter.urgency`; a watch's urgency policy still wins. */
+  urgency?: Urgency | undefined;
   occurredAt?: number | undefined;
   /** Bounded fields used to render the change. */
   summary: Record<string, string | number>;
@@ -310,9 +312,9 @@ export function safeStatus(status: SourceStatus | undefined): SourceStatus | und
 }
 
 /**
- * How to name a source to people: built-in keys are readable (`github.com/owner/repo#1`), while
- * plugin keys can be opaque provider IDs, so plugin sources are named by their URL. Built-in
- * source types contain a dot; plugin types cannot.
+ * How to name a source to people: dotted types (`<source>.<name>`, such as `github.issue`) have
+ * readable keys (`github.com/owner/repo#1`); other plugin keys can be opaque provider IDs, so
+ * those sources are named by their URL.
  */
 export function sourceName(source: { type: string; key: string; url: string }): string {
   return source.type.includes(".") ? source.key : readableUrl(source.url);

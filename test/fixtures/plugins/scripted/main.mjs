@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Test fixture: a plugin whose behavior is scripted by behavior.json in its state directory.
 // behavior: { initialize: "ok" | "mismatch", read: "ok" | "hang" | "crash" | "late" | "scan", lateMs, version }
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -31,7 +31,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (behavior.initialize === "exit") process.exit(1);
       const finish = () => {
         initialized = true;
-        reply({ name: behavior.initialize === "mismatch" ? "other" : "scripted", version, sources: ["scripted-item"] });
+        reply({ name: behavior.initialize === "mismatch" ? "other" : "scripted", version, sources: ["scripted-item"],
+          ...(behavior.capabilities ? { capabilities: behavior.capabilities } : {}) });
       };
       return behavior.initialize === "slow" ? setTimeout(finish, 100) : finish();
     }
@@ -48,8 +49,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "read": {
       if (behavior.read === "hang") return;
       if (behavior.read === "crash") process.exit(3);
+      writeFileSync(join(dir, "context.json"), JSON.stringify({ itemContext: message.params.itemContext ?? null, complete: message.params.itemContextComplete ?? null }));
       const entries = json("entries.json", []);
       const items = entries.map((entry) => ({ key: entry.id, category: "entries", ...(entry.version ? { version: entry.version } : {}),
+        ...(entry.urgency ? { urgency: entry.urgency } : {}),
         projection: entry.projection ?? { text: entry.text }, summary: { what: "entry", quote: entry.text } }));
       const evidence = { kind: "thread", kindVersion: 1, observedAt: message.params.now,
         replyCount: { coverage: "complete", value: entries.length }, latestReply: { coverage: "complete", value: null },

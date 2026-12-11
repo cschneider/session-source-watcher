@@ -207,7 +207,9 @@ function fieldItems(record, self) {
       summary: { what: "assignees", detail: (record.assignees ?? []).join(", ") || "none" } },
     { key: "labels", category: "fields", version, projection: { labels: [...(record.labels ?? [])].sort() },
       summary: { what: "labels", detail: (record.labels ?? []).join(", ") || "none" } },
+    // Field changes are low urgency; raising a record to blocker is urgent.
     { key: "priority", category: "fields", version, projection: { priority: record.priority ?? null },
+      ...(itemUrgency && record.priority === "blocker" ? { urgency: "immediate" } : {}),
       summary: { what: "priority", detail: record.priority ?? "none" } },
   ];
 }
@@ -295,6 +297,9 @@ async function read(params, signal) {
     calls += notes.calls;
     units.notes = notes.result;
   }
+  // With itemContext, the status counts every known note, also those this delta read did not return.
+  const known = new Set((params.itemContext ?? []).filter((item) => item.unit === "notes").map((item) => item.key));
+  for (const item of units.notes?.items ?? []) known.add(item.key);
   const result = {
     units,
     cache,
@@ -302,6 +307,7 @@ async function read(params, signal) {
     status: {
       state: record.state === "closed" ? "closed" : "open",
       label: String(record.status ?? record.state).slice(0, 40),
+      ...(params.itemContext ? { summary: `${known.size} note${known.size === 1 ? "" : "s"}` } : {}),
       turn: record.state === "closed" ? "none" : "others",
       tone: record.state === "closed" ? "done" : "active",
       icon: [],
@@ -374,10 +380,13 @@ function watchRecords() {
   });
 }
 
+/** Whether the daemon honors ObservedItem.urgency; older daemons reject the field. */
+let itemUrgency = false;
+
 const handlers = {
-  initialize: () => ({
+  initialize: ({ capabilities }) => (itemUrgency = capabilities?.itemUrgency === true, {
     name: NAME, version: VERSION, sources: [TYPE],
-    capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true },
+    capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, itemContext: true },
   }),
   "accounts.describe": describeAccounts,
   authorize,

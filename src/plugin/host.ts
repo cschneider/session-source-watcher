@@ -11,7 +11,7 @@ import { check, method, PLUGIN_ERR, PLUGIN_PROTOCOL, runtimeReadResult, type Man
 export const MAX_LINE_BYTES = 1024 * 1024;
 export const LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5000, maxProjectionBytes: 64 * 1024 };
 /** Optional features this daemon supports, sent in `initialize`. */
-export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true };
+export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true };
 /** Requests whose `requestId` parameter is their JSON-RPC id, so `cancel` and progress can name them. */
 const WITH_REQUEST_ID = new Set(["read", "authorize"]);
 
