@@ -419,6 +419,10 @@ npx ssw list --session <id>        # a session's watches, with origin and covera
 npx ssw pending --session <id>     # outstanding deliveries and delivery gaps
 npx ssw remove <watch> --session <id>
 npx ssw service install            # run the daemon at login instead of on demand
+npx ssw service status             # whether the login service is installed and active
+npx ssw service uninstall          # remove it; the daemon runs on demand again
+npx ssw restart                    # drain and restart the daemon; watches are kept
+npx ssw stop                       # drain and stop the daemon
 npx ssw accounts set github.com/octo octocat  # gh account for an owner when several are logged in
 npx ssw sources                    # GitHub and installed plugins; enable|disable <id>
 npx ssw connections                # one row per source and account: auth, budget, watches
@@ -441,6 +445,27 @@ packets with confirmed delivery are eligible for removal seven days after
 closure. Uncertain or failed delivery is shown separately from work awaiting
 delivery. The watcher does not track model follow-up or ask users to resolve
 notifications. A message already delivered cannot be recalled.
+
+### Stopping and restarting
+
+By default the daemon runs on demand: the Copilot extension, the OpenCode
+plugin (and so OpenChamber) and `ssw` start it when they need it, and it
+exits after 10 minutes without watches or clients. `ssw service install`
+makes it a login service instead, which launchd or systemd keeps running.
+
+`ssw restart` lets reads and deliveries in progress finish, then restarts
+the daemon; watches and pending updates are kept. `ssw stop` drains and ends
+it; a connected session starts it again when it needs it. A login service
+is restarted by macOS (or by systemd with `Restart=always`), so `ssw stop`
+refuses there: end it for good with `ssw service uninstall`, which returns to
+on-demand starts. `ssw service status` shows whether the service is
+installed and active, and `ssw doctor` reports it too.
+
+To keep the daemon from working rather than stopping it: `ssw disable`
+stops new Copilot sessions from using the watcher, and `ssw sources disable
+<id>` stops reading one source while keeping its watches. See
+[Stopping and restarting](docs/ipc-v1.md#stopping-and-restarting) for the
+behavior per host.
 
 ### Local sandboxing
 

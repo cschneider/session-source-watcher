@@ -10,18 +10,22 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { connectDaemon } from "../protocol/client.js";
 import type { Connection } from "../protocol/connection.js";
-import type { ConnectionAuthorizeProgress, ConnectionAuthorizeStarted, ConnectionView, PendingView, PruneResult, SourceEvidence, SourceView, WatchView } from "../protocol/methods.js";
+import type { ConnectionAuthorizeProgress, ConnectionAuthorizeStarted, ConnectionView, DaemonInfo, DaemonShutdown, PendingView, PruneResult, SourceEvidence, SourceView, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
 import { pluginCommand, pluginDoctor } from "./plugin.js";
+import { stopRefusal } from "../daemon/supervisor.js";
+import type { ServiceStatus } from "../daemon/service.js";
 
 const USAGE = `Usage: ssw <command> [options]
 
 Commands:
   daemon [--detach] [--no-idle-exit]   Run the watcher daemon
   status                               Daemon, collectors and budgets
-  info                                 Daemon release, protocol, pid, uptime and settings
+  info                                 Daemon release, protocol, pid, uptime, settings and supervisor
+  restart [--yes]                      Drain and restart the daemon; watches are kept
+  stop [--yes]                         Drain and stop the daemon; adapters start it again on demand
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
   read <url> [--json]                  Read typed evidence without adding a watch
@@ -45,7 +49,8 @@ Commands:
   enable                               Let Copilot sessions use the watcher
   disable                              Stop new Copilot sessions from using the watcher
   doctor                               Check credentials, socket and daemon
-  service install                      Start the daemon at login
+  service install|uninstall|status     Start the daemon at login, go back to on-demand
+                                       starts, or show whether the login service runs
 
 Add --json to print raw results.`;
 
@@ -94,7 +99,9 @@ function printPending(view: PendingView): void {
 async function runDaemon(detach: boolean, idleExit: boolean): Promise<void> {
   const paths = resolvePaths();
   if (detach) {
-    const child = spawn(process.execPath, [script, "daemon", ...(idleExit ? [] : ["--no-idle-exit"])], { detached: true, stdio: "ignore" });
+    const child = spawn(process.execPath, [script, "daemon", ...(idleExit ? [] : ["--no-idle-exit"])], {
+      detached: true, stdio: "ignore", env: { ...process.env, SSW_DAEMON_STARTED_BY: "detach" },
+    });
     child.unref();
     const deadline = Date.now() + 5000;
     for (;;) {
@@ -123,10 +130,71 @@ async function runDaemon(detach: boolean, idleExit: boolean): Promise<void> {
     }
     throw error;
   }
-  daemon.onStop = () => process.exit(0);
+  daemon.onStop = () => process.exit(daemon.exitCode);
   const stop = () => void daemon.stop();
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
+}
+
+/** `ssw restart` and `ssw stop`: never starts a daemon to stop it. */
+async function shutdownDaemon(restart: boolean, yes: boolean, json: boolean): Promise<void> {
+  const paths = resolvePaths();
+  let connection: Connection;
+  try {
+    connection = (await connectDaemon({ role: "cli", client: "ssw" })).connection;
+  } catch {
+    console.log(`The daemon is not running (socket ${paths.socket}).`);
+    return;
+  }
+  let result: DaemonShutdown;
+  try {
+    const info = await connection.request<DaemonInfo>("daemon.info");
+    const supervisor = info.supervisor;
+    const refusal = !restart && supervisor ? stopRefusal(supervisor) : undefined;
+    if (refusal) throw new Error(refusal);
+    const how = restart
+      ? supervisor?.restart === "supervisor" ? `${supervisor.kind} starts it again` : "it starts its successor detached"
+      : "connected adapters start it again when they need it";
+    if (!yes) await confirm(`${restart ? "Restart" : "Stop"} the watcher daemon ${info.release} (pid ${info.pid}, ${info.clients - 1} other clients)? ${how[0]!.toUpperCase()}${how.slice(1)}.`);
+    result = await connection.request<DaemonShutdown>(restart ? "daemon.restart" : "daemon.stop");
+  } finally {
+    connection.close();
+  }
+  // Wait for the old process to exit, then, on restart, for its successor.
+  const deadline = Date.now() + result.drainMs + 15_000;
+  const alive = () => {
+    try {
+      process.kill(result.pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  };
+  while (alive() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+  if (alive()) throw new Error(`The daemon (pid ${result.pid}) is still running after ${Math.round((result.drainMs + 15_000) / 1000)} s; see ${paths.log}.`);
+  let next: DaemonInfo | undefined;
+  while (restart && !next && Date.now() < deadline) {
+    try {
+      const reconnected = (await connectDaemon({ role: "cli", client: "ssw" })).connection;
+      try {
+        next = await reconnected.request<DaemonInfo>("daemon.info");
+      } finally {
+        reconnected.close();
+      }
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  if (json) console.log(JSON.stringify({ ...result, ...(next ? { next: { pid: next.pid, release: next.release } } : {}) }, null, 2));
+  else if (!restart) console.log(`Stopped the daemon (pid ${result.pid}).`);
+  else if (next) console.log(`Restarted the daemon: pid ${result.pid} -> ${next.pid}, release ${next.release}.`);
+  if (restart && !next) throw new Error(`The daemon stopped but no new daemon answered; see ${paths.log} and ${join(paths.stateDir, "daemon.stderr.log")}.`);
+}
+
+function describeService(status: ServiceStatus | undefined): string {
+  if (!status) return "Login services are supported on macOS and Linux; the daemon runs on demand.";
+  if (!status.installed && !status.active) return `No login service is installed (${status.path}); the daemon runs on demand.`;
+  return `Login service (${status.manager}): ${status.installed ? `installed at ${status.path}` : "file missing"}, ${status.active ? "active" : "not active"}${status.restartsAfterExit ? `, restarted by ${status.manager} after any exit` : ""}.`;
 }
 
 function check(label: string, ok: boolean, detail: string): boolean {
@@ -207,6 +275,13 @@ async function doctor(): Promise<void> {
     else check("GitHub CLI credentials", true, `none for ${host} (only needed to watch its pull requests, issues and branches)`);
   }
   healthy &&= await pluginDoctor(check);
+  {
+    const { serviceStatus } = await import("../daemon/service.js");
+    const service = await serviceStatus();
+    // Installed but not loaded means the daemon does not start at login as intended.
+    const ok = !service || !service.installed || service.active;
+    healthy &&= check("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
+  }
   if (status) {
     check("Daemon", true, `release ${status.release ?? "unknown"}, ${status.watches} active watches, ${status.sessions} connected sessions`);
     if (status.overdueCollectors) {
@@ -292,6 +367,7 @@ async function main(argv: string[]): Promise<void> {
       "older-than": { type: "string" },
       detach: { type: "boolean" },
       "no-idle-exit": { type: "boolean" },
+      yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -320,8 +396,24 @@ async function main(argv: string[]): Promise<void> {
       );
       return;
     case "service":
-      if (argument !== "install") throw new Error("Usage: ssw service install");
-      return installService();
+      if (argument === "install") return installService();
+      if (argument === "uninstall") {
+        const { uninstallService } = await import("../daemon/service.js");
+        for (const line of await uninstallService()) console.log(line);
+        return;
+      }
+      if (argument === "status") {
+        const { serviceStatus } = await import("../daemon/service.js");
+        const status = await serviceStatus();
+        if (values.json) console.log(JSON.stringify(status ?? null, null, 2));
+        else console.log(describeService(status));
+        return;
+      }
+      throw new Error("Usage: ssw service install|uninstall|status");
+    case "restart":
+    case "stop":
+      if (argument) throw new Error(`Usage: ssw ${command} [--yes]`);
+      return shutdownDaemon(command === "restart", !!values.yes, !!values.json);
   }
 
   const connection = await user();

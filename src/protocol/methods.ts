@@ -3,6 +3,7 @@ import type { IconPart, ReadResult, SourceStatus } from "../core/source.js";
 import type { PullRequestEvidence } from "../core/evidence.js";
 import type { KindSnapshot } from "../core/evidenceKinds.js";
 import { z } from "zod";
+import type { SupervisorInfo } from "../daemon/supervisor.js";
 
 const id = z.string().min(1).max(200);
 const urgency = z.enum(["immediate", "batched", "low", "passive"]);
@@ -319,6 +320,21 @@ export interface DaemonInfo {
   clients: number;
   /** Effective settings after defaults (settings.json). */
   settings: Record<string, unknown>;
+  /** How the daemon was started, and so what `daemon.restart` and `daemon.stop` do. */
+  supervisor: SupervisorInfo;
+}
+
+/** `daemon.stop` and `daemon.restart`: how long to let reads and sends in progress finish (default 10 s). */
+export const shutdownParams = z.object({ drainMs: z.number().int().min(0).max(60_000).optional() }).strict();
+
+/** Result of `daemon.stop` and `daemon.restart`, sent before the daemon drains and exits. */
+export interface DaemonShutdown {
+  action: "stop" | "restart";
+  /** False when a stop or restart was already in progress; `action` is the one in progress. */
+  started: boolean;
+  pid: number;
+  drainMs: number;
+  supervisor: SupervisorInfo;
 }
 
 /** `sources.enable`, `sources.disable` and `sources.accountsReload`: `github` or a plugin name (`plugin:github` for a plugin named github). */

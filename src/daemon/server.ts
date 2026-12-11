@@ -27,9 +27,10 @@ import {
   type StructuredSupport,
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
-import { connectionRef, pluginRef, pruneParams, sourceRef, type AuthorizeProgressStep, type ConnectionAuthorizeProgress,
-  type ConnectionAuthorizeStarted, type DaemonInfo } from "../protocol/methods.js";
+import { connectionRef, pluginRef, pruneParams, shutdownParams, sourceRef, type AuthorizeProgressStep, type ConnectionAuthorizeProgress,
+  type ConnectionAuthorizeStarted, type DaemonInfo, type DaemonShutdown } from "../protocol/methods.js";
 import type { AuthorizeStep } from "../plugin/protocol.js";
+import { stopRefusal, type SupervisorInfo } from "./supervisor.js";
 import { z } from "zod";
 
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
@@ -82,6 +83,10 @@ export class IpcServer {
   private readonly startedAt = Date.now();
   /** Running sign-ins by lower-case connection ID: one per connection. */
   private readonly authorizations = new Map<string, Authorization>();
+  supervisor: SupervisorInfo = { kind: "detached", restart: "respawn", restartsAfterStop: false };
+  /** Starts a planned stop; called after the reply is sent. */
+  onShutdown: (restart: boolean, drainMs: number) => void = () => {};
+  private shutdownRequested: DaemonShutdown | undefined;
 
   constructor(
     private readonly app: App,
@@ -356,9 +361,23 @@ export class IpcServer {
         const info: DaemonInfo = {
           release: RELEASE, protocol: PROTOCOL_VERSION, pid: process.pid, node: process.version,
           startedAt: new Date(this.startedAt).toISOString(), uptimeS: Math.round((Date.now() - this.startedAt) / 1000),
-          clients: this.peers.size, settings: this.settings,
+          clients: this.peers.size, settings: this.settings, supervisor: this.supervisor,
         };
         return info;
+      }
+      case "daemon.stop":
+      case "daemon.restart": {
+        this.user(peer);
+        const { drainMs } = parse(shutdownParams, params);
+        if (this.shutdownRequested) return { ...this.shutdownRequested, started: false };
+        const restart = method === "daemon.restart";
+        const refusal = restart ? undefined : stopRefusal(this.supervisor);
+        if (refusal) throw new RemoteError(ERR.refused, refusal);
+        const result: DaemonShutdown = { action: restart ? "restart" : "stop", started: true, pid: process.pid, drainMs: drainMs ?? 10_000, supervisor: this.supervisor };
+        this.shutdownRequested = result;
+        // After the reply has been written.
+        setImmediate(() => this.onShutdown(restart, result.drainMs));
+        return result;
       }
       case "sources.list":
         // Read-only: bound adapters may show it, as the CLI and UIs do.
