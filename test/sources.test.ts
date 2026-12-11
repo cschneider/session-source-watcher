@@ -96,6 +96,35 @@ describe("source registry", () => {
     assert.deepEqual(warnings, ["Plugin other types other-record, other-second all match a URL; using other-record"]);
   });
 
+  it("asks recognize only when several types match and falls back when it is not answered", async () => {
+    const url = "remote://shared";
+    const warnings = [] as string[];
+    const registry = new SourceRegistry();
+    registry.warn = (message) => warnings.push(message);
+    let calls = 0;
+    let slow = true;
+    const add = (type: string) => {
+      const adapter: RemoteSource & Pick<SourceAdapter, "recognize"> = Object.assign(new RemoteSource(), { type });
+      adapter.matches = (candidate) => candidate === url;
+      adapter.recognize = async () => {
+        calls++;
+        if (slow) throw new Error("recognize timed out waiting for a free plugin slot");
+        return "remote-second";
+      };
+      registry.register(adapter);
+      return adapter;
+    };
+    const first = add("remote-first");
+    assert.equal((await registry.resolve(url)).adapter, first);
+    assert.equal(calls, 0);
+    const second = add("remote-second");
+    assert.equal((await registry.resolve(url)).adapter, first);
+    assert.deepEqual(warnings, ["Plugin remote did not answer recognize; using remote-first"]);
+    slow = false;
+    assert.equal((await registry.resolve(url)).adapter, second);
+    assert.equal(calls, 2);
+  });
+
   it("routes Slack URLs only to matching connectors and retains their failures", async () => {
     const registry = new SourceRegistry();
     const builtIn = new FakeSource();
