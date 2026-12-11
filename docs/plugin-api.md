@@ -205,6 +205,8 @@ constraint they state: `type`, `enum`, `const`, `properties`, `required`,
   `log`.
 - Request IDs are strings. Replies may arrive in any order; the daemon matches
   them by `id`. The plugin may process up to `concurrency` requests at once.
+  Reads leave one slot for other requests when `concurrency` is above 1, and
+  wait behind them, so a watch can be added while slow reads are running.
 - The plugin cannot call daemon methods: a request from the plugin is answered
   with `-32601`. It sends only the notifications below.
 - When stdin closes, the plugin finishes or abandons in-flight requests promptly

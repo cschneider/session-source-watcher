@@ -14,6 +14,8 @@ export const LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5000, maxProj
 export const DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true, recognize: true };
 /** Requests whose `requestId` parameter is their JSON-RPC id, so `cancel` and progress can name them. */
 export const WITH_REQUEST_ID = new Set(["read", "authorize"]);
+/** Requests that wait behind the others and leave one slot for them; see `PluginHost.mayStart`. */
+const BACKGROUND = new Set(["read"]);
 
 export interface HostTimings {
   /** Deadline of `initialize`. */
@@ -143,7 +145,7 @@ export class PluginHost implements SourceHost {
   private nextId = 1;
   private crashes: number[] = [];
   private backoffUntil = 0;
-  private waiting: Array<() => void> = [];
+  private waiting: Array<{ background: boolean; wake: () => void }> = [];
   private idleTimer: NodeJS.Timeout | undefined;
   private draining = false;
   private disabledReason: string | undefined;
@@ -321,7 +323,7 @@ export class PluginHost implements SourceHost {
       if (!request.fenced) request.reject(failure);
     }
     running.outstanding.clear();
-    for (const wake of this.waiting.splice(0)) wake();
+    for (const entry of this.waiting.splice(0)) entry.wake();
     this.writeLog("info", `generation ${running.generation} exited (${signal ?? `code ${code}`})`);
     if (running.expectedExit || this.stopped) return;
     this.recordCrash(`exit ${signal ?? `code ${code}`}`);
@@ -467,9 +469,25 @@ export class PluginHost implements SourceHost {
     return running.outstanding.size;
   }
 
+  /**
+   * Whether a request may take a slot now. Reads are background work: they leave one slot free for
+   * canonicalize, recognize and account requests when the plugin has more than one, and queue
+   * behind every waiting request. Other requests queue only behind each other.
+   */
+  private mayStart(running: Running, background: boolean): boolean {
+    if (this.inFlight(running) >= running.concurrency) return false;
+    if (!background) return !this.waiting.some((entry) => !entry.background);
+    if (this.waiting.length) return false;
+    let reads = 0;
+    for (const request of running.outstanding.values()) if (BACKGROUND.has(request.method)) reads++;
+    return reads < Math.max(1, running.concurrency - 1);
+  }
+
+  /** Wake the next waiter, foreground requests first. */
   private release(): void {
-    const next = this.waiting.shift();
-    next?.();
+    const index = this.waiting.findIndex((entry) => !entry.background);
+    const [next] = this.waiting.splice(index < 0 ? 0 : index, 1);
+    next?.wake();
   }
 
   private touch(): void {
@@ -490,9 +508,10 @@ export class PluginHost implements SourceHost {
    * process ends, even after its deadline.
    */
   async request(name: string, params: Record<string, unknown>, deadline: number, onId?: (id: string) => void): Promise<unknown> {
+    const background = BACKGROUND.has(name);
     for (;;) {
       const running = await this.ensure();
-      if (this.inFlight(running) < running.concurrency) {
+      if (this.mayStart(running, background)) {
         const id = `${running.generation}-${this.nextId++}`;
         const body = WITH_REQUEST_ID.has(name) ? { ...params, requestId: id } : params;
         onId?.(id);
@@ -501,15 +520,18 @@ export class PluginHost implements SourceHost {
       if (deadline <= this.now()) throw new HostError("timeout", `${name} timed out waiting for a free plugin slot`);
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
-          this.waiting = this.waiting.filter((entry) => entry !== wake);
+          this.waiting = this.waiting.filter((other) => other !== entry);
           resolve();
         }, Math.max(0, deadline - this.now()));
         timer.unref?.();
-        const wake = () => {
-          clearTimeout(timer);
-          resolve();
+        const entry = {
+          background,
+          wake: () => {
+            clearTimeout(timer);
+            resolve();
+          },
         };
-        this.waiting.push(wake);
+        this.waiting.push(entry);
       });
     }
   }
@@ -563,7 +585,7 @@ export class PluginHost implements SourceHost {
   async stop(): Promise<void> {
     const running = this.running;
     if (running) await this.terminate(running);
-    for (const wake of this.waiting.splice(0)) wake();
+    for (const entry of this.waiting.splice(0)) entry.wake();
   }
 
   /** Stop for good, as on daemon exit. */
