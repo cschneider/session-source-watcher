@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.31" : "dev";
+    RELEASE = true ? "0.6.32" : "dev";
   }
 });
 
@@ -5327,21 +5327,22 @@ var init_turns = __esm({
   "src/adapters/copilot/turns.ts"() {
     "use strict";
     TurnSync = class {
-      constructor(connection) {
+      constructor(connection, now = Date.now) {
         this.connection = connection;
+        this.now = now;
       }
-      busy = false;
-      idle = false;
+      busy;
+      idle;
       chain = Promise.resolve();
       /** A user message started a turn. */
       started() {
-        this.busy = true;
-        this.idle = false;
+        this.busy = this.now();
+        this.idle = void 0;
         return this.flush();
       }
       /** The session became idle. */
       ended() {
-        this.idle = true;
+        this.idle = this.now();
         return this.flush();
       }
       /** Send what is unsent; call after each bind. */
@@ -5353,12 +5354,13 @@ var init_turns = __esm({
         const send = this.connection();
         if (!send) return;
         for (const state of ["busy", "idle"]) {
-          if (!this[state]) continue;
-          this[state] = false;
+          const at = this[state];
+          if (at === void 0) continue;
+          this[state] = void 0;
           try {
-            await send(state);
+            await send(state, at);
           } catch {
-            this[state] = true;
+            this[state] ??= at;
             return;
           }
         }
@@ -5561,7 +5563,7 @@ var init_session = __esm({
     tracker = new PacketTracker();
     turns = new TurnSync(() => {
       const connection = agent;
-      return connection ? (state) => connection.request("session.lifecycle", { state }) : void 0;
+      return connection ? (state, at) => connection.request("session.lifecycle", { state, at }) : void 0;
     });
     epoch = 0;
     bindingId = "";

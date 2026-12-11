@@ -4331,7 +4331,9 @@ var bindParams = external_exports.object({
   }).optional()
 });
 var lifecycleParams = external_exports.object({
-  state: external_exports.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"])
+  state: external_exports.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"]),
+  /** When the adapter observed the transition, epoch ms; a `busy` sent after a reconnect keeps its turn's start. */
+  at: external_exports.number().int().positive().optional()
 });
 var sessionScope = external_exports.object({
   /** User-authority clients name the session; adapters are bound to one. */
