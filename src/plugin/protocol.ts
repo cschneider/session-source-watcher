@@ -66,6 +66,8 @@ const manifestSource = def("ManifestSource", z.object({
     .describe("Longest expiry of an agent-created watch of this type, in seconds; the daemon's maximum still applies"),
   projectionVersion: z.number().int().positive(),
   urgency: z.record(category, urgency),
+  removedUrgency: z.record(category, urgency).optional()
+    .describe("Urgency of an item's removal per category, instead of urgency; such as passive for deleted comments"),
   evidence: z.object({
     kind: z.enum(Object.keys(KINDS) as [string, ...string[]]),
     kindVersion: z.number().int().positive(),
@@ -181,6 +183,16 @@ const knownItem = def("KnownItem", z.object({
   fingerprint: z.string().max(100),
 }).strict(), "An item the daemon already knows; projections are not sent");
 
+/** Bounds of `read.params.itemContext`: per item and in total, as serialized JSON. */
+export const ITEM_CONTEXT_LIMITS = { itemBytes: 16 * 1024, totalBytes: 512 * 1024 };
+
+const itemContext = def("ItemContext", z.object({
+  key: id(500),
+  unit: unitName,
+  projection: z.record(z.string(), z.unknown()),
+  summary: z.record(z.string().max(50), z.union([text(2000), z.number()])),
+}).strict(), "The stored projection and summary of a known item, for plugins that derive status from all items");
+
 export const readResult = def("ReadResult", z.object({
   units: z.record(unitName, unitResult),
   cache: z.record(z.string().max(200), text(4000)),
@@ -211,6 +223,7 @@ export const pluginCapabilities = def("PluginCapabilities", z.object({
   authorize: z.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
   hints: z.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
   changeNotifications: z.boolean().optional().describe("Sends sources.changed notifications"),
+  itemContext: z.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item"),
 }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
 export type PluginCapabilities = z.infer<typeof pluginCapabilities>;
 
@@ -221,6 +234,8 @@ export const daemonCapabilities = def("DaemonCapabilities", z.object({
   changeNotifications: z.boolean().optional(),
   ownChanges: z.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency"),
   itemUrgency: z.boolean().optional().describe("Honors ObservedItem.urgency"),
+  itemContext: z.boolean().optional().describe("Sends read.params.itemContext to plugins that declare the capability"),
+  removedUrgency: z.boolean().optional().describe("Honors the manifest's removedUrgency"),
 }).strict(), "Optional protocol features the daemon supports");
 
 const accountState = z.enum(["ready", "signin_required", "denied", "unknown"]);
@@ -303,7 +318,7 @@ export const METHODS: readonly MethodDefinition[] = [
       name: "sample",
       params: {
         protocol: 1, daemonVersion: "0.4.0", limits: { maxMessageBytes: 1048576, maxItems: 5000, maxProjectionBytes: 65536 },
-        capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true },
+        capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true },
       },
       result: { name: "sample", version: "1.0.0", sources: ["sample-record"], capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true } },
     }],
@@ -346,6 +361,9 @@ export const METHODS: readonly MethodDefinition[] = [
       dueUnits: z.array(unitName).min(1).max(20),
       categories: z.array(category).max(20),
       items: z.array(knownItem).max(50_000),
+      itemContext: z.array(itemContext).max(50_000).optional()
+        .describe("Capability itemContext: every known, not removed item of every unit, within ITEM_CONTEXT_LIMITS"),
+      itemContextComplete: z.boolean().optional().describe("false when itemContext omits items over its size limits"),
       checkpoints: z.record(unitName, checkpoint),
       cache: z.record(z.string().max(200), text(4000)),
       final: z.boolean(),

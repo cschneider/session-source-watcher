@@ -91,6 +91,9 @@ function sourceRules(plugin: string, source: ManifestSource, dir: string, schema
   for (const category of Object.keys(source.urgency)) {
     if (!source.categories.includes(category)) problems.push(`${at}.urgency: unknown category ${category}`);
   }
+  for (const category of Object.keys(source.removedUrgency ?? {})) {
+    if (!source.categories.includes(category)) problems.push(`${at}.removedUrgency: unknown category ${category}`);
+  }
   if (source.defaults.minCadenceS > source.defaults.cadenceS) problems.push(`${at}.defaults: minCadenceS exceeds cadenceS`);
   if (new Set(source.hosts).size !== source.hosts.length) problems.push(`${at}.hosts: duplicate host`);
   for (const pattern of source.urlPatterns) {

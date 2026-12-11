@@ -173,6 +173,7 @@ can move its `release` branch decides what runs.
 | `categories` | Every category the plugin may emit; a read with other categories is rejected. Subscriptions filter by these. |
 | `defaults` | Default and minimum cadence in seconds (at least 10), and terminal states that end collection. A subscription can pass `policy.until: []` to keep reading after a terminal state. |
 | `readDeadlineS` | Read deadline for this type, 10–120 seconds; 30 by default. |
+| `removedUrgency` | Optional `{category: urgency}` for the removal of an item of that category, such as `passive` for deleted comments; without it a removal takes the category's `urgency`. |
 | `maxExpiryS` | Optional longest expiry of a watch an agent creates for this type, 60 seconds to 30 days, such as a few days for a CI run. The daemon's own maximum still applies. |
 | `activePolling` | Optional, `false` by default. Use the watcher's active polling window (30-second checks for ten minutes by default) after enrollment, a subscribed change, or a manual wake. Outside the window, use the normal cadence. The active interval respects `minCadenceS` and backoff. |
 | `batchOwnChanges` | Optional, `true` by default. Set to `false` to preserve the configured urgency of changes by the watching account, including `immediate` when set for a category. |
@@ -269,12 +270,15 @@ its flag.
 | `authorize` | [`authorize`](#authorize) and `authorize.progress` | Users sign in with the manifest's `signIn` command |
 | `hints` | [`hints`](#hints) | Regular polling only |
 | `changeNotifications` | Sends [`sources.changed`](#notifications-from-the-plugin) | Regular polling only |
+| `itemContext` | Reads [`itemContext`](#read) | Known items without projections and summaries |
 
 The daemon additionally sets `ownChanges` when it honors
 `ObservedItem.actorIsSelf` and `keepOwnUrgency` (see [Own changes](#own-changes)).
 These fields are always valid to send; an older daemon ignores them. It sets
 `itemUrgency` when it honors `ObservedItem.urgency`; send that field only then,
-since an older daemon rejects a read that contains it.
+since an older daemon rejects a read that contains it. It sets `removedUrgency`
+when it honors the manifest field of that name, and `itemContext` when it can
+send `read.params.itemContext`.
 
 ### `canonicalize`
 
@@ -311,6 +315,7 @@ result [`ReadResult`](../schemas/plugin/v1/defs.schema.json).
 | `callAllowance` | Provider calls this read may make, present when the manifest declares a `budget`. The daemon reserved them against the budget key before sending the request, so concurrent reads cannot spend the same quota. When the allowance runs out, stop and return `partial` for the remaining units. Report `calls`: unused calls are released; a read that fails without a reply keeps its whole reservation for the hour. |
 | `categories` | Categories at least one subscription wants; the plugin may skip work for others. |
 | `items` | Known items of the due units: `{key, unit, version?, fingerprint}`, so the plugin can deduplicate and resume after a restart. Projections are not sent. |
+| `itemContext` | Only with the plugin capability `itemContext`: every known, not removed item of every unit as stored, `{key, unit, projection, summary}` (the stored summary includes the item's `category`), for a status derived from all items rather than from this read alone. Bounded: an item whose entry exceeds 16 KiB of JSON is left out, and entries stop at 512 KiB in total; `itemContextComplete` is then `false`. Removed items are not included. |
 | `checkpoints` | Per previously read unit: `{coverage, cursor?, lastFullAt?}`. Use `cursor` for `delta` units and `lastFullAt` to schedule full reconciles. |
 | `cache` | String map the plugin returned last time, such as ETags, last `updated` values or a scan position. The returned map replaces it entirely. |
 | `final` | A read nominated a terminal state. Confirm it against a fresh observation; every unit is due. |

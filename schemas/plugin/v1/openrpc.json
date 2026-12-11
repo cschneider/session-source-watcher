@@ -77,7 +77,9 @@
                 "hints": true,
                 "changeNotifications": true,
                 "ownChanges": true,
-                "itemUrgency": true
+                "itemUrgency": true,
+                "itemContext": true,
+                "removedUrgency": true
               }
             }
           ],
@@ -291,6 +293,20 @@
           "required": true,
           "schema": {
             "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/items"
+          }
+        },
+        {
+          "name": "itemContext",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/itemContext"
+          }
+        },
+        {
+          "name": "itemContextComplete",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/read.params.schema.json#/properties/itemContextComplete"
           }
         },
         {

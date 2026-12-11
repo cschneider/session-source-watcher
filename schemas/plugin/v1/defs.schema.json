@@ -183,6 +183,14 @@
         "itemUrgency": {
           "description": "Honors ObservedItem.urgency",
           "type": "boolean"
+        },
+        "itemContext": {
+          "description": "Sends read.params.itemContext to plugins that declare the capability",
+          "type": "boolean"
+        },
+        "removedUrgency": {
+          "description": "Honors the manifest's removedUrgency",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -302,6 +310,52 @@
       "required": [
         "shape",
         "attrs"
+      ],
+      "additionalProperties": false
+    },
+    "ItemContext": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "unit": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,49}$"
+        },
+        "projection": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "summary": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "number"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "key",
+        "unit",
+        "projection",
+        "summary"
       ],
       "additionalProperties": false
     },
@@ -434,6 +488,23 @@
           "maximum": 9007199254740991
         },
         "urgency": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,49}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "immediate",
+              "batched",
+              "low",
+              "passive"
+            ]
+          }
+        },
+        "removedUrgency": {
+          "description": "Urgency of an item's removal per category, instead of urgency; such as passive for deleted comments",
           "type": "object",
           "propertyNames": {
             "type": "string",
@@ -620,6 +691,10 @@
         },
         "changeNotifications": {
           "description": "Sends sources.changed notifications",
+          "type": "boolean"
+        },
+        "itemContext": {
+          "description": "Receives read.params.itemContext: stored projections and summaries of every known item",
           "type": "boolean"
         }
       },

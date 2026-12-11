@@ -49,6 +49,18 @@
         "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/KnownItem"
       }
     },
+    "itemContext": {
+      "description": "Capability itemContext: every known, not removed item of every unit, within ITEM_CONTEXT_LIMITS",
+      "maxItems": 50000,
+      "type": "array",
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/ItemContext"
+      }
+    },
+    "itemContextComplete": {
+      "description": "false when itemContext omits items over its size limits",
+      "type": "boolean"
+    },
     "checkpoints": {
       "type": "object",
       "propertyNames": {

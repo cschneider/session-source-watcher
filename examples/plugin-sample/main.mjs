@@ -297,6 +297,9 @@ async function read(params, signal) {
     calls += notes.calls;
     units.notes = notes.result;
   }
+  // With itemContext, the status counts every known note, also those this delta read did not return.
+  const known = new Set((params.itemContext ?? []).filter((item) => item.unit === "notes").map((item) => item.key));
+  for (const item of units.notes?.items ?? []) known.add(item.key);
   const result = {
     units,
     cache,
@@ -304,6 +307,7 @@ async function read(params, signal) {
     status: {
       state: record.state === "closed" ? "closed" : "open",
       label: String(record.status ?? record.state).slice(0, 40),
+      ...(params.itemContext ? { summary: `${known.size} note${known.size === 1 ? "" : "s"}` } : {}),
       turn: record.state === "closed" ? "none" : "others",
       tone: record.state === "closed" ? "done" : "active",
       icon: [],
@@ -382,7 +386,7 @@ let itemUrgency = false;
 const handlers = {
   initialize: ({ capabilities }) => (itemUrgency = capabilities?.itemUrgency === true, {
     name: NAME, version: VERSION, sources: [TYPE],
-    capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true },
+    capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, itemContext: true },
   }),
   "accounts.describe": describeAccounts,
   authorize,

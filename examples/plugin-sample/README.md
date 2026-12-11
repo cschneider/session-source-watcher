@@ -26,7 +26,9 @@ simulated device code (approved after 200 ms), `hints` from each record's
 marking (`actorIsSelf` on the signed-in account's notes, `keepOwnUrgency` on
 its own close). Raising a record's priority to `blocker` sets per-item
 `urgency: "immediate"` when the daemon announces `itemUrgency`, and the
-manifest caps agent watches at two weeks with `maxExpiryS`.
+manifest caps agent watches at two weeks with `maxExpiryS`. Deleted notes are
+passive (`removedUrgency`), and the status counts every known note from
+`itemContext`, including notes a delta read did not return.
 
 ## Try it in an isolated watcher
 

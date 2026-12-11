@@ -5,7 +5,7 @@ import type { Urgency } from "../core/model.js";
 import type { AccountRef, Canonical, HintGroup, HintResult, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../core/source.js";
 import { RemoteError } from "../protocol/connection.js";
 import { HostError, LIMITS, type PluginHost } from "./host.js";
-import { PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
+import { ITEM_CONTEXT_LIMITS, PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
 
 /** How long canonicalization and account resolution may take inside the plugin. */
 const RESOLVE_MS = 25_000;
@@ -92,8 +92,32 @@ export class PluginSource implements SourceAdapter<unknown> {
     return this.hosts.some((host) => url.startsWith(`${host}/`)) && this.patterns.some((pattern) => pattern.test(url));
   }
 
-  urgency(category: string): Urgency {
+  urgency(category: string, _summary?: Record<string, string | number>, kind?: string): Urgency {
+    if (kind === "removed") {
+      const removed = this.source.removedUrgency?.[category];
+      if (removed) return removed;
+    }
     return this.source.urgency[category] ?? "batched";
+  }
+
+  /** Stored projections and summaries of every known item, within ITEM_CONTEXT_LIMITS. */
+  private itemContext(items: ReadInput<unknown>["items"]): { itemContext: unknown[]; itemContextComplete: boolean } {
+    const context: unknown[] = [];
+    let total = 0;
+    let complete = true;
+    for (const item of items.values()) {
+      const stored = item as typeof item & { summary?: Record<string, string | number>; removed?: boolean };
+      if (stored.removed) continue;
+      const entry = { key: item.key, unit: item.unit, projection: item.projection, summary: stored.summary ?? {} };
+      const bytes = Buffer.byteLength(JSON.stringify(entry));
+      if (bytes > ITEM_CONTEXT_LIMITS.itemBytes || total + bytes > ITEM_CONTEXT_LIMITS.totalBytes) {
+        complete = false;
+        continue;
+      }
+      total += bytes;
+      context.push(entry);
+    }
+    return { itemContext: context, itemContextComplete: complete };
   }
 
   private async call(name: string, params: Record<string, unknown>, deadline: number): Promise<unknown> {
@@ -182,6 +206,11 @@ export class PluginSource implements SourceAdapter<unknown> {
     }));
     let reply: PluginReadResult;
     try {
+      // itemContext depends on the plugin's capabilities, known once it has started.
+      if (this.host.capabilities === undefined && typeof this.host.start === "function") {
+        if (this.switching) await this.switching;
+        await this.host.start().catch(() => undefined);
+      }
       reply = await this.call("read", {
         type: this.type,
         key: input.key ?? JSON.stringify(input.locator).slice(0, 500),
@@ -190,6 +219,7 @@ export class PluginSource implements SourceAdapter<unknown> {
         dueUnits: input.dueUnits,
         categories: input.categories,
         items,
+        ...(this.host.capabilities?.itemContext ? this.itemContext(input.items) : {}),
         checkpoints,
         cache: input.cache,
         final: input.final,
