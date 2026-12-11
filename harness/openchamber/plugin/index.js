@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.27" : "dev";
+var RELEASE = true ? "0.6.28" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4284,7 +4284,7 @@ function startDaemon(command, paths) {
   mkdirSync2(paths.stateDir, { recursive: true, mode: 448 });
   const stderr = openSync(join3(paths.stateDir, "daemon.stderr.log"), "a", 384);
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: process.env });
+    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: { ...process.env, SSW_DAEMON_STARTED_BY: "client" } });
     child.once("error", (error) => reject(Object.assign(new Error(`Could not start "${command.join(" ")}": ${error.message}`), { code: error.code })));
     child.once("spawn", () => resolve());
     child.unref();
@@ -4449,7 +4449,9 @@ var progressParams = external_exports.object({
   reason: external_exports.string().max(500).optional()
 });
 var pluginRef = external_exports.object({ name: external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
+var shutdownParams = external_exports.object({ drainMs: external_exports.number().int().min(0).max(6e4).optional() }).strict();
 var sourceRef = external_exports.object({ id: external_exports.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
+var connectionRef = external_exports.object({ id: external_exports.string().min(1).max(500) }).strict();
 
 // src/adapters/watch-guide.ts
 var ENROLLMENT = `- If the first user message in the session contains watchable links, add each linked resource with watch_add before opening, updating or asking about it. First apply any explicit watch policy in the user's request or locally installed session guidance; pass it on watch_add so it is in effect for the first read. Use source defaults otherwise. This includes built-in source types and source types provided by installed plugins. Give a short reason.

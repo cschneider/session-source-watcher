@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.27" : "dev";
+    RELEASE = true ? "0.6.28" : "dev";
   }
 });
 
@@ -21008,6 +21008,145 @@ var init_sources = __esm({
   }
 });
 
+// src/daemon/service.ts
+var service_exports = {};
+__export(service_exports, {
+  SERVICE_LABEL: () => SERVICE_LABEL,
+  SYSTEMD_UNIT: () => SYSTEMD_UNIT,
+  runCommand: () => runCommand,
+  serviceFile: () => serviceFile,
+  serviceInfo: () => serviceInfo,
+  serviceStatus: () => serviceStatus,
+  uninstallService: () => uninstallService
+});
+import { execFile as execFile4 } from "node:child_process";
+import { existsSync as existsSync5, readFileSync as readFileSync10, rmSync as rmSync5 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join11 } from "node:path";
+function serviceFile(env = {}) {
+  const home = env.home ?? homedir3();
+  const platform2 = env.platform ?? process.platform;
+  if (platform2 === "darwin") return { manager: "launchd", path: join11(home, "Library", "LaunchAgents", `${SERVICE_LABEL}.plist`) };
+  if (platform2 === "linux") return { manager: "systemd", path: join11(home, ".config", "systemd", "user", SYSTEMD_UNIT) };
+  return void 0;
+}
+function serviceInfo(env = {}) {
+  const file2 = serviceFile(env);
+  if (!file2) return void 0;
+  const installed = existsSync5(file2.path);
+  let restartsAfterExit = false;
+  if (installed) {
+    try {
+      const text3 = readFileSync10(file2.path, "utf8");
+      restartsAfterExit = file2.manager === "launchd" ? /<key>KeepAlive<\/key>\s*<true\/>/.test(text3) : /^\s*Restart\s*=\s*always\s*$/m.test(text3);
+    } catch {
+    }
+  }
+  return { ...file2, installed, restartsAfterExit };
+}
+async function serviceStatus(env = {}) {
+  const info = serviceInfo(env);
+  if (!info) return void 0;
+  const run2 = env.run ?? runCommand;
+  const active = info.manager === "launchd" ? (await run2("launchctl", ["print", `gui/${env.uid ?? process.getuid?.() ?? 0}/${SERVICE_LABEL}`])).code === 0 : (await run2("systemctl", ["--user", "is-active", SYSTEMD_UNIT])).stdout.trim() === "active";
+  return { ...info, active };
+}
+async function uninstallService(env = {}) {
+  const status = await serviceStatus(env);
+  if (!status) return ["Login services are supported on macOS and Linux; nothing to uninstall."];
+  if (!status.installed && !status.active) return ["No login service is installed; the daemon runs on demand."];
+  const run2 = env.run ?? runCommand;
+  const done = [];
+  if (status.manager === "launchd") {
+    if (status.active) {
+      const result = await run2("launchctl", ["bootout", `gui/${env.uid ?? process.getuid?.() ?? 0}/${SERVICE_LABEL}`]);
+      if (result.code !== 0) throw new Error(`launchctl bootout failed (${result.code}): ${result.stderr.trim() || result.stdout.trim()}`);
+      done.push(`Unloaded ${SERVICE_LABEL} from launchd.`);
+    }
+  } else {
+    const result = await run2("systemctl", ["--user", "disable", "--now", SYSTEMD_UNIT]);
+    if (result.code !== 0 && status.active) throw new Error(`systemctl --user disable --now failed (${result.code}): ${result.stderr.trim() || result.stdout.trim()}`);
+    if (result.code === 0) done.push(`Disabled and stopped ${SYSTEMD_UNIT}.`);
+  }
+  if (status.installed) {
+    rmSync5(status.path, { force: true });
+    done.push(`Removed ${status.path}.`);
+    if (status.manager === "systemd") await run2("systemctl", ["--user", "daemon-reload"]);
+  }
+  done.push("The daemon now runs on demand: adapters start it when they need it, and it exits after 10 minutes without watches or clients.");
+  return done;
+}
+var SERVICE_LABEL, SYSTEMD_UNIT, runCommand;
+var init_service = __esm({
+  "src/daemon/service.ts"() {
+    "use strict";
+    SERVICE_LABEL = "io.github.session-source-watcher";
+    SYSTEMD_UNIT = "session-source-watcher.service";
+    runCommand = (program, args) => new Promise((resolve2) => {
+      execFile4(program, args, { timeout: 15e3 }, (error40, stdout, stderr) => {
+        const code = error40 ? typeof error40.code === "number" ? error40.code : 1 : 0;
+        resolve2({ code, stdout: String(stdout), stderr: String(stderr) });
+      });
+    });
+  }
+});
+
+// src/daemon/supervisor.ts
+import { spawn as spawn5 } from "node:child_process";
+import { closeSync as closeSync2, openSync as openSync2 } from "node:fs";
+import { join as join12 } from "node:path";
+function detectSupervisor(env = process.env, interactive = process.stdin.isTTY === true) {
+  if (env[STARTED_BY_ENV]) return "detached";
+  if (env["XPC_SERVICE_NAME"] === SERVICE_LABEL) return "launchd";
+  if (env["INVOCATION_ID"] && (env["SYSTEMD_EXEC_PID"] === void 0 || env["SYSTEMD_EXEC_PID"] === String(process.pid))) return "systemd";
+  return interactive ? "foreground" : "detached";
+}
+function processSupervisor(stateDir, env = process.env, home) {
+  const kind = detectSupervisor(env);
+  const startedBy = env[STARTED_BY_ENV];
+  const service = serviceInfo(home ? { home } : {});
+  const info = {
+    kind,
+    restart: kind === "launchd" || kind === "systemd" ? "supervisor" : "respawn",
+    // A plist without KeepAlive would not restart, but launchd is assumed to when the file is unreadable or gone.
+    restartsAfterStop: kind === "launchd" ? service?.installed ? service.restartsAfterExit : true : kind === "systemd" ? service?.restartsAfterExit ?? false : false,
+    ...startedBy ? { startedBy } : {},
+    ...service ? { service } : {}
+  };
+  return {
+    info,
+    exitCode: (restart) => restart && kind === "systemd" ? RESTART_EXIT_CODE : 0,
+    restart: () => {
+      if (info.restart === "supervisor") return;
+      const stderr = openSync2(join12(stateDir, "daemon.stderr.log"), "a", 384);
+      try {
+        const child = spawn5(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+          detached: true,
+          stdio: ["ignore", "ignore", stderr],
+          env: { ...env, [STARTED_BY_ENV]: "restart" }
+        });
+        child.unref();
+      } finally {
+        closeSync2(stderr);
+      }
+    }
+  };
+}
+function stopRefusal(info) {
+  if (!info.restartsAfterStop) return void 0;
+  const who = info.kind === "launchd" ? "macOS" : "systemd";
+  return `The watcher daemon runs as a login service, which ${who} restarts. To end it for good: ssw service uninstall`;
+}
+var STARTED_BY_ENV, RESTART_EXIT_CODE;
+var init_supervisor = __esm({
+  "src/daemon/supervisor.ts"() {
+    "use strict";
+    init_service();
+    STARTED_BY_ENV = "SSW_DAEMON_STARTED_BY";
+    RESTART_EXIT_CODE = 75;
+  }
+});
+
 // src/core/clock.ts
 var systemClock;
 var init_clock = __esm({
@@ -22731,6 +22870,18 @@ function itemPayload(observation, projection) {
     ...truncated ? { projectionTruncated: true } : {}
   };
 }
+async function settleWithin(promises, ms) {
+  if (!promises.length) return;
+  let timer;
+  await Promise.race([
+    Promise.allSettled(promises),
+    new Promise((resolve2) => {
+      timer = setTimeout(resolve2, ms);
+      timer.unref?.();
+    })
+  ]);
+  clearTimeout(timer);
+}
 var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, BUDGET_PROVIDER, STATUS_CONFIRM_MS, Collector;
 var init_collector = __esm({
   "src/daemon/collector.ts"() {
@@ -22764,6 +22915,10 @@ var init_collector = __esm({
         this.log = log;
       }
       inFlight = /* @__PURE__ */ new Map();
+      /** Set while the daemon drains before a stop: no new leases. */
+      draining = false;
+      /** Scheduled reads in progress. */
+      reads = /* @__PURE__ */ new Set();
       directReads = 0;
       directAuthDeferrals = /* @__PURE__ */ new Map();
       evidenceRoutes = /* @__PURE__ */ new Map();
@@ -22914,8 +23069,18 @@ var init_collector = __esm({
         if (running === 1) this.inFlight.delete(account);
         else this.inFlight.set(account, running - 1);
       }
+      /**
+       * Stop taking leases and wait up to `ms` for scheduled reads in progress to commit. Returns how
+       * many are still running; their leases are released when the next daemon starts.
+       */
+      async drain(ms) {
+        this.draining = true;
+        await settleWithin([...this.reads], ms);
+        return this.reads.size;
+      }
       /** Run every due collection group once; resolves when their reads committed. */
       async tick() {
+        if (this.draining) return 0;
         const now = this.clock.now();
         this.expireSubscriptions(now);
         const groups = this.store.all(
@@ -22940,9 +23105,12 @@ var init_collector = __esm({
           );
           if (!leased) continue;
           this.inFlight.set(group.account, running + 1);
-          reads.push(
-            this.read(group).finally(() => this.releaseAccount(group.account))
-          );
+          const read = this.read(group).finally(() => {
+            this.releaseAccount(group.account);
+            this.reads.delete(read);
+          });
+          this.reads.add(read);
+          reads.push(read);
         }
         await Promise.all(reads);
         return reads.length;
@@ -24216,6 +24384,7 @@ var DELIVERY_INTERVAL_MS, BATCH_MAX_EVENTS, ADMISSION_TIMEOUT_MS, RECONCILE_EVER
 var init_delivery = __esm({
   "src/daemon/delivery.ts"() {
     "use strict";
+    init_collector();
     init_ids();
     init_render();
     init_source();
@@ -24241,6 +24410,10 @@ var init_delivery = __esm({
       links = /* @__PURE__ */ new Map();
       reconciledAt = /* @__PURE__ */ new Map();
       running = /* @__PURE__ */ new Set();
+      /** Delivery loops in progress, by lane. */
+      lanes = /* @__PURE__ */ new Map();
+      /** Set while the daemon drains before a stop: no new sends. */
+      draining = false;
       gapRecovery = /* @__PURE__ */ new WeakMap();
       attach(link) {
         this.links.set(link.bindingId, link);
@@ -24261,8 +24434,18 @@ var init_delivery = __esm({
       detach(link) {
         return this.current(link) && this.links.delete(link.bindingId);
       }
+      /**
+       * Start no new sends and wait up to `ms` for sends in progress to record the receiver's answer,
+       * so they are not left unconfirmed. Returns how many are still running.
+       */
+      async drain(ms) {
+        this.draining = true;
+        await settleWithin([...this.lanes.values()], ms);
+        return this.lanes.size;
+      }
       /** Run every binding's delivery loop once; resolves when sends settled. */
       async tick() {
+        if (this.draining) return;
         const now = this.clock.now();
         this.housekeeping(now);
         const bindings = this.store.all("SELECT * FROM bindings WHERE status = 'connected'");
@@ -24322,15 +24505,20 @@ var init_delivery = __esm({
       }
       async runLane(bindingId, mode) {
         const lane = `${bindingId}:${mode}`;
-        if (this.running.has(lane)) return;
+        if (this.draining || this.running.has(lane)) return;
         this.running.add(lane);
-        try {
-          await this.step(bindingId, mode, lane);
-        } catch (error40) {
-          this.log.error(`delivery ${lane}: ${error40 instanceof Error ? error40.message : String(error40)}`);
-        } finally {
-          this.running.delete(lane);
-        }
+        const run2 = (async () => {
+          try {
+            await this.step(bindingId, mode, lane);
+          } catch (error40) {
+            this.log.error(`delivery ${lane}: ${error40 instanceof Error ? error40.message : String(error40)}`);
+          } finally {
+            this.running.delete(lane);
+            this.lanes.delete(lane);
+          }
+        })();
+        this.lanes.set(lane, run2);
+        await run2;
       }
       async step(bindingId, mode, lane) {
         const link = this.links.get(bindingId);
@@ -24862,7 +25050,7 @@ var init_retention = __esm({
 });
 
 // src/protocol/methods.ts
-var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, sourceReadParams, sourceObservationParams, watchAddParams, pruneParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef, sourceRef;
+var id3, urgency2, timestamp2, helloParams, tier, bindParams, lifecycleParams, sessionScope, policyInput, sourceInput, sourceReadParams, sourceObservationParams, watchAddParams, pruneParams, watchRef, watchUpdateParams, ackParams, progressStatus, progressParams, pluginRef, shutdownParams, sourceRef, connectionRef;
 var init_methods = __esm({
   "src/protocol/methods.ts"() {
     "use strict";
@@ -24953,7 +25141,9 @@ var init_methods = __esm({
       reason: external_exports2.string().max(500).optional()
     });
     pluginRef = external_exports2.object({ name: external_exports2.string().regex(/^[a-z][a-z0-9-]{0,39}$/) });
+    shutdownParams = external_exports2.object({ drainMs: external_exports2.number().int().min(0).max(6e4).optional() }).strict();
     sourceRef = external_exports2.object({ id: external_exports2.string().regex(/^(plugin:)?[a-z][a-z0-9-]{0,39}$/) }).strict();
+    connectionRef = external_exports2.object({ id: external_exports2.string().min(1).max(500) }).strict();
   }
 });
 
@@ -24966,6 +25156,17 @@ function parse3(schema, params) {
     throw new RemoteError(ERR.params, `Invalid parameters: ${issue2 ? `${issue2.path.join(".") || "params"} ${issue2.message}` : "invalid"}`);
   }
   return result.data;
+}
+function progressStep(step2) {
+  switch (step2.kind) {
+    case "command":
+      return { kind: "command", argv: step2.argv, ...step2.message ? { label: step2.message } : {} };
+    case "done":
+    case "failed":
+      return void 0;
+    default:
+      return step2;
+  }
 }
 function observationKey(source) {
   return JSON.stringify([source.type, source.key]);
@@ -24992,6 +25193,7 @@ var init_server = __esm({
     init_methods();
     init_evidenceKinds();
     init_methods();
+    init_supervisor();
     init_zod();
     init_collector();
     changedParams = external_exports2.object({ after: external_exports2.number().int().min(-1), timeoutMs: external_exports2.number().int().min(0).max(25e3).optional() }).strict();
@@ -25027,6 +25229,13 @@ var init_server = __esm({
       /** Effective settings reported by daemon.info. */
       settings = {};
       startedAt = Date.now();
+      /** Running sign-ins by lower-case connection ID: one per connection. */
+      authorizations = /* @__PURE__ */ new Map();
+      supervisor = { kind: "detached", restart: "respawn", restartsAfterStop: false };
+      /** Starts a planned stop; called after the reply is sent. */
+      onShutdown = () => {
+      };
+      shutdownRequested;
       /** Forward connection sign-in changes to clients that called `connections.observe`. */
       observeConnections(alerts) {
         alerts.listeners.add((change) => {
@@ -25048,6 +25257,7 @@ var init_server = __esm({
         });
       }
       close() {
+        for (const running of this.authorizations.values()) running.controller.abort();
         for (const peer of this.peers) peer.connection.close();
         return new Promise((resolve2) => this.server ? this.server.close(() => resolve2()) : resolve2());
       }
@@ -25082,6 +25292,7 @@ var init_server = __esm({
         peer.connection.onClose(() => {
           clearTimeout(helloTimer);
           this.peers.delete(peer);
+          for (const running of this.authorizations.values()) if (running.peer === peer) running.controller.abort();
           if (peer.link && this.delivery.detach(peer.link) && peer.bindingId) {
             this.app.lifecycle(peer.bindingId, "disconnected");
           }
@@ -25111,6 +25322,63 @@ var init_server = __esm({
       user(peer) {
         if (peer.role === "adapter") throw new RemoteError(ERR.unauthorized, "This needs user authority");
         return { role: "user" };
+      }
+      /**
+       * Start signing a connection in through its source's `authorize`. Steps go to this peer only, as
+       * `connection.authorize.progress`, and are never logged: a device code is the user's alone.
+       * Commands are shown, not run: they are interactive.
+       */
+      async startAuthorize(peer, requested) {
+        this.user(peer);
+        if (!this.sources || !this.plugins) throw new RemoteError(ERR.notFound, "Sources are not loaded");
+        const sources = this.sources;
+        const plugins = this.plugins;
+        const connection = (await sources.connections()).find((candidate) => candidate.id.toLowerCase() === requested.toLowerCase());
+        if (!connection) throw new RemoteError(ERR.notFound, `No connection ${requested}; see ssw connections.`);
+        const key = connection.id.toLowerCase();
+        if (this.authorizations.has(key)) throw new RemoteError(ERR.refused, `A sign-in of ${connection.id} is already running.`);
+        const name3 = sources.pluginName(connection.source);
+        if (connection.auth.state === "none") throw new RemoteError(ERR.refused, connection.auth.message ?? `The ${sources.label(connection.source)} source is disabled.`);
+        if (connection.signIn?.authorize === false || plugins.canAuthorize(name3) === false) {
+          const fix = sources.fixOf(connection);
+          throw new RemoteError(ERR.refused, `${sources.label(connection.source)} cannot sign ${connection.id} in here${fix ? `; run: ${fix}` : ""}.`);
+        }
+        const running = { id: connection.id, authorization: ulid3(), peer, controller: new AbortController() };
+        this.authorizations.set(key, running);
+        const send = (step2) => {
+          if (!this.peers.has(peer)) return;
+          const progress = { id: running.id, authorization: running.authorization, step: step2 };
+          peer.connection.notify("connection.authorize.progress", progress);
+        };
+        this.log.info(`connections.authorize ${connection.id} started`);
+        setImmediate(() => void (async () => {
+          let outcome = "failed";
+          try {
+            const result = await plugins.authorize(name3, connection.account, (step2) => {
+              const view = progressStep(step2);
+              if (view) send(view);
+            }, { signal: running.controller.signal });
+            if (result.state !== "ready") {
+              send({ kind: "failed", message: result.message ?? "Sign-in did not complete" });
+              return;
+            }
+            outcome = "ready";
+            sources.accountsReload(connection.source);
+            this.collector.clearEvidenceRoutes(connection.source);
+            sources.forgetDescribed();
+            await sources.connections(true).catch((error40) => this.log.warn(`connections after sign-in: ${String(error40)}`));
+            this.app.emit("watches");
+            send({ kind: "done" });
+          } catch (error40) {
+            const cancelled = running.controller.signal.aborted || error40 instanceof RemoteError && error40.code === -32800;
+            if (cancelled) outcome = "cancelled";
+            send({ kind: "failed", message: cancelled ? "Cancelled" : error40 instanceof Error ? error40.message : String(error40) });
+          } finally {
+            this.authorizations.delete(key);
+            this.log.info(`connections.authorize ${connection.id} ${outcome}`);
+          }
+        })());
+        return { id: connection.id, authorization: running.authorization };
       }
       async route(peer, method2, params) {
         switch (method2) {
@@ -25209,9 +25477,23 @@ var init_server = __esm({
               startedAt: new Date(this.startedAt).toISOString(),
               uptimeS: Math.round((Date.now() - this.startedAt) / 1e3),
               clients: this.peers.size,
-              settings: this.settings
+              settings: this.settings,
+              supervisor: this.supervisor
             };
             return info;
+          }
+          case "daemon.stop":
+          case "daemon.restart": {
+            this.user(peer);
+            const { drainMs } = parse3(shutdownParams, params);
+            if (this.shutdownRequested) return { ...this.shutdownRequested, started: false };
+            const restart = method2 === "daemon.restart";
+            const refusal = restart ? void 0 : stopRefusal(this.supervisor);
+            if (refusal) throw new RemoteError(ERR.refused, refusal);
+            const result = { action: restart ? "restart" : "stop", started: true, pid: process.pid, drainMs: drainMs ?? 1e4, supervisor: this.supervisor };
+            this.shutdownRequested = result;
+            setImmediate(() => this.onShutdown(restart, result.drainMs));
+            return result;
           }
           case "sources.list":
             this.actor(peer);
@@ -25228,6 +25510,14 @@ var init_server = __esm({
             const removed = peer.observesConnections === true;
             peer.observesConnections = false;
             return { removed };
+          }
+          case "connections.authorize":
+            return this.startAuthorize(peer, parse3(connectionRef, params).id);
+          case "connections.authorize.cancel": {
+            this.user(peer);
+            const running = this.authorizations.get(parse3(connectionRef, params).id.toLowerCase());
+            running?.controller.abort();
+            return { cancelled: running !== void 0 };
           }
           case "sources.enable":
           case "sources.disable": {
@@ -25933,7 +26223,7 @@ var init_manager = __esm({
       /**
        * Sign one account in through the plugin's `authorize`. Steps for the user (device code, URL,
        * command) go to `onStep` only; they are never logged. On success the account is ready and its
-       * blocked reads run again. Internal API for the daemon's future `connections.authorize`.
+       * blocked reads run again. The daemon's `connections.authorize` IPC method calls it.
        */
       async authorize(name3, account, onStep, options = {}) {
         const entry = this.entries.get(name3);
@@ -26020,10 +26310,11 @@ var daemon_exports = {};
 __export(daemon_exports, {
   AlreadyRunning: () => AlreadyRunning,
   CONNECTION_CHECK_MS: () => CONNECTION_CHECK_MS,
+  DRAIN_MS: () => DRAIN_MS,
   Daemon: () => Daemon,
   FIRST_READ_WAIT_MS: () => FIRST_READ_WAIT_MS
 });
-import { closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync10, unlinkSync, writeSync } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync6, openSync as openSync3, readFileSync as readFileSync11, unlinkSync, writeSync } from "node:fs";
 import { connect as connect2 } from "node:net";
 function pidAlive(pid) {
   try {
@@ -26043,7 +26334,7 @@ function socketInUse(path) {
     socket.once("error", () => resolve2(false));
   });
 }
-var CONNECTION_CHECK_MS, FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
+var DRAIN_MS, CONNECTION_CHECK_MS, FIRST_READ_WAIT_MS, AlreadyRunning, Daemon;
 var init_daemon = __esm({
   "src/daemon/daemon.ts"() {
     "use strict";
@@ -26064,6 +26355,8 @@ var init_daemon = __esm({
     init_manager();
     init_sync();
     init_sources2();
+    init_supervisor();
+    DRAIN_MS = 1e4;
     CONNECTION_CHECK_MS = 3e4;
     FIRST_READ_WAIT_MS = 8e3;
     AlreadyRunning = class extends Error {
@@ -26106,6 +26399,9 @@ var init_daemon = __esm({
         this.hints = new Hints(this.app, this.store, this.clock, this.log);
         this.plugins.onSourcesChanged = (type, keys, account) => this.hints.changed(type, keys, account);
         this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
+        this.supervisor = options.supervisor ?? processSupervisor(options.paths.stateDir);
+        this.server.supervisor = this.supervisor.info;
+        this.server.onShutdown = (restart, drainMs) => this.plannedStop(restart, drainMs);
         this.server.plugins = this.plugins;
         this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
         this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
@@ -26149,6 +26445,12 @@ var init_daemon = __esm({
       collecting = false;
       onStop = () => {
       };
+      supervisor;
+      /** The planned stop in progress, from `daemon.stop` or `daemon.restart`. */
+      shutdown;
+      restarting = false;
+      /** The process exit code once stopped. */
+      exitCode = 0;
       pluginsReady;
       settings;
       syncing = false;
@@ -26156,12 +26458,12 @@ var init_daemon = __esm({
         const path = this.options.paths.lock;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            this.lockFd = openSync2(path, "wx", 384);
+            this.lockFd = openSync3(path, "wx", 384);
             writeSync(this.lockFd, String(process.pid));
             return;
           } catch (error40) {
             if (error40.code !== "EEXIST") throw error40;
-            const pid = Number(readFileSync10(path, "utf8").trim());
+            const pid = Number(readFileSync11(path, "utf8").trim());
             if (Number.isFinite(pid) && pid > 0 && pid !== process.pid && pidAlive(pid)) {
               throw new AlreadyRunning(`A watcher daemon is already running (pid ${pid}); socket ${this.options.paths.socket}`);
             }
@@ -26181,7 +26483,7 @@ var init_daemon = __esm({
         await this.pluginsReady;
         this.server.settings = this.effectiveSettings();
         const socket = this.options.paths.socket;
-        if (process.platform !== "win32" && existsSync5(socket)) {
+        if (process.platform !== "win32" && existsSync6(socket)) {
           if (await socketInUse(socket)) throw new AlreadyRunning(`Another daemon is listening on ${socket}`);
           unlinkSync(socket);
         }
@@ -26244,7 +26546,7 @@ var init_daemon = __esm({
         this.timers.push(timer);
       }
       async collect() {
-        if (this.collecting) return;
+        if (this.collecting || this.shutdown) return;
         this.collecting = true;
         try {
           await this.hints.tick().catch((error40) => this.log.warn(`hints: ${String(error40)}`));
@@ -26272,6 +26574,22 @@ var init_daemon = __esm({
           void this.stop();
         }
       }
+      /**
+       * A planned stop: take no new leases and start no new sends, let reads and sends in progress
+       * finish for up to `drainMs` (the rest are cancelled with their plugins), then stop. A restart
+       * then leaves the next start to the supervisor, or spawns the next daemon itself.
+       */
+      plannedStop(restart, drainMs = DRAIN_MS) {
+        if (this.shutdown || this.stopping) return;
+        this.restarting = restart;
+        this.log.info(`daemon ${restart ? "restart" : "stop"} requested; draining for up to ${drainMs} ms`);
+        this.shutdown = (async () => {
+          for (const timer of this.timers) clearInterval(timer);
+          const [reads, sends] = await Promise.all([this.collector.drain(drainMs), this.delivery.drain(drainMs)]);
+          if (reads || sends) this.log.warn(`daemon ${restart ? "restart" : "stop"}: cancelling ${reads} reads and ${sends} sends still in progress`);
+          await this.stop();
+        })();
+      }
       async stop() {
         if (this.stopping) return;
         this.stopping = true;
@@ -26280,7 +26598,7 @@ var init_daemon = __esm({
         await this.plugins.closeAll();
         this.store.close();
         if (this.lockFd !== void 0) {
-          closeSync2(this.lockFd);
+          closeSync3(this.lockFd);
           try {
             unlinkSync(this.options.paths.lock);
           } catch {
@@ -26292,6 +26610,15 @@ var init_daemon = __esm({
           } catch {
           }
         }
+        this.exitCode = this.supervisor.exitCode(this.restarting);
+        if (this.restarting) {
+          try {
+            this.supervisor.restart();
+            this.log.info(`daemon restarting (${this.supervisor.info.restart === "supervisor" ? this.supervisor.info.kind : "respawned"})`);
+          } catch (error40) {
+            this.log.error(`daemon restart: ${error40 instanceof Error ? error40.message : String(error40)}`);
+          }
+        }
         this.onStop();
       }
     };
@@ -26300,10 +26627,10 @@ var init_daemon = __esm({
 
 // src/cli/main.ts
 init_source();
-import { execFile as execFile4, spawn as spawn5 } from "node:child_process";
-import { mkdirSync as mkdirSync6, readFileSync as readFileSync11, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { dirname as dirname3, join as join11 } from "node:path";
+import { execFile as execFile5, spawn as spawn6 } from "node:child_process";
+import { mkdirSync as mkdirSync6, readFileSync as readFileSync12, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname3, join as join13 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -26351,7 +26678,7 @@ function startDaemon(command, paths) {
   mkdirSync2(paths.stateDir, { recursive: true, mode: 448 });
   const stderr = openSync(join2(paths.stateDir, "daemon.stderr.log"), "a", 384);
   return new Promise((resolve2, reject) => {
-    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: process.env });
+    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: { ...process.env, SSW_DAEMON_STARTED_BY: "client" } });
     child.once("error", (error40) => reject(Object.assign(new Error(`Could not start "${command.join(" ")}": ${error40.message}`), { code: error40.code })));
     child.once("spawn", () => resolve2());
     child.unref();
@@ -27026,12 +27353,15 @@ async function pluginDoctor(check4) {
 }
 
 // src/cli/main.ts
+init_supervisor();
 var USAGE = `Usage: ssw <command> [options]
 
 Commands:
   daemon [--detach] [--no-idle-exit]   Run the watcher daemon
   status                               Daemon, collectors and budgets
-  info                                 Daemon release, protocol, pid, uptime and settings
+  info                                 Daemon release, protocol, pid, uptime, settings and supervisor
+  restart [--yes]                      Drain and restart the daemon; watches are kept
+  stop [--yes]                         Drain and stop the daemon; adapters start it again on demand
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
   read <url> [--json]                  Read typed evidence without adding a watch
@@ -27048,13 +27378,15 @@ Commands:
   sources [enable|disable|accounts-reload <id>]
                                        Sources (github and plugins); enable, disable or
                                        retry reads after a sign-in
-  connections                          One row per source and account: auth, budget, watches
+  connections [authorize <id>]         One row per source and account: auth, budget, watches;
+                                       authorize signs a connection in and waits until done
   plugin <install|enable|disable|remove|list|run|check> ...
                                        Source plugins; see "ssw plugin help"
   enable                               Let Copilot sessions use the watcher
   disable                              Stop new Copilot sessions from using the watcher
   doctor                               Check credentials, socket and daemon
-  service install                      Start the daemon at login
+  service install|uninstall|status     Start the daemon at login, go back to on-demand
+                                       starts, or show whether the login service runs
 
 Add --json to print raw results.`;
 var script = fileURLToPath(import.meta.url);
@@ -27097,7 +27429,11 @@ function printPending(view) {
 async function runDaemon(detach, idleExit) {
   const paths = resolvePaths();
   if (detach) {
-    const child = spawn5(process.execPath, [script, "daemon", ...idleExit ? [] : ["--no-idle-exit"]], { detached: true, stdio: "ignore" });
+    const child = spawn6(process.execPath, [script, "daemon", ...idleExit ? [] : ["--no-idle-exit"]], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, SSW_DAEMON_STARTED_BY: "detach" }
+    });
     child.unref();
     const deadline = Date.now() + 5e3;
     for (; ; ) {
@@ -27125,10 +27461,65 @@ async function runDaemon(detach, idleExit) {
     }
     throw error40;
   }
-  daemon2.onStop = () => process.exit(0);
+  daemon2.onStop = () => process.exit(daemon2.exitCode);
   const stop = () => void daemon2.stop();
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
+}
+async function shutdownDaemon(restart, yes, json4) {
+  const paths = resolvePaths();
+  let connection;
+  try {
+    connection = (await connectDaemon({ role: "cli", client: "ssw" })).connection;
+  } catch {
+    console.log(`The daemon is not running (socket ${paths.socket}).`);
+    return;
+  }
+  let result;
+  try {
+    const info = await connection.request("daemon.info");
+    const supervisor = info.supervisor;
+    const refusal = !restart && supervisor ? stopRefusal(supervisor) : void 0;
+    if (refusal) throw new Error(refusal);
+    const how = restart ? supervisor?.restart === "supervisor" ? `${supervisor.kind} starts it again` : "it starts its successor detached" : "connected adapters start it again when they need it";
+    if (!yes) await confirm(`${restart ? "Restart" : "Stop"} the watcher daemon ${info.release} (pid ${info.pid}, ${info.clients - 1} other clients)? ${how[0].toUpperCase()}${how.slice(1)}.`);
+    result = await connection.request(restart ? "daemon.restart" : "daemon.stop");
+  } finally {
+    connection.close();
+  }
+  const deadline = Date.now() + result.drainMs + 15e3;
+  const alive = () => {
+    try {
+      process.kill(result.pid, 0);
+      return true;
+    } catch (error40) {
+      return error40.code === "EPERM";
+    }
+  };
+  while (alive() && Date.now() < deadline) await new Promise((resolve2) => setTimeout(resolve2, 200));
+  if (alive()) throw new Error(`The daemon (pid ${result.pid}) is still running after ${Math.round((result.drainMs + 15e3) / 1e3)} s; see ${paths.log}.`);
+  let next;
+  while (restart && !next && Date.now() < deadline) {
+    try {
+      const reconnected = (await connectDaemon({ role: "cli", client: "ssw" })).connection;
+      try {
+        next = await reconnected.request("daemon.info");
+      } finally {
+        reconnected.close();
+      }
+    } catch {
+      await new Promise((resolve2) => setTimeout(resolve2, 200));
+    }
+  }
+  if (json4) console.log(JSON.stringify({ ...result, ...next ? { next: { pid: next.pid, release: next.release } } : {} }, null, 2));
+  else if (!restart) console.log(`Stopped the daemon (pid ${result.pid}).`);
+  else if (next) console.log(`Restarted the daemon: pid ${result.pid} -> ${next.pid}, release ${next.release}.`);
+  if (restart && !next) throw new Error(`The daemon stopped but no new daemon answered; see ${paths.log} and ${join13(paths.stateDir, "daemon.stderr.log")}.`);
+}
+function describeService(status) {
+  if (!status) return "Login services are supported on macOS and Linux; the daemon runs on demand.";
+  if (!status.installed && !status.active) return `No login service is installed (${status.path}); the daemon runs on demand.`;
+  return `Login service (${status.manager}): ${status.installed ? `installed at ${status.path}` : "file missing"}, ${status.active ? "active" : "not active"}${status.restartsAfterExit ? `, restarted by ${status.manager} after any exit` : ""}.`;
 }
 function check3(label, ok, detail) {
   console.log(`${ok ? "ok  " : "FAIL"}  ${label}: ${detail}`);
@@ -27136,10 +27527,10 @@ function check3(label, ok, detail) {
 }
 function accounts(args) {
   const paths = resolvePaths();
-  const file2 = join11(paths.stateDir, "github-accounts.json");
+  const file2 = join13(paths.stateDir, "github-accounts.json");
   let map2 = {};
   try {
-    map2 = JSON.parse(readFileSync11(file2, "utf8")).accounts ?? {};
+    map2 = JSON.parse(readFileSync12(file2, "utf8")).accounts ?? {};
   } catch {
     map2 = {};
   }
@@ -27175,7 +27566,7 @@ async function doctor() {
   }
   const targets = /* @__PURE__ */ new Map([["github.com", mappedAccount("github.com", void 0)]]);
   try {
-    const map2 = JSON.parse(readFileSync11(join11(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
+    const map2 = JSON.parse(readFileSync12(join13(paths.stateDir, "github-accounts.json"), "utf8")).accounts ?? {};
     for (const [scope, login3] of Object.entries(map2)) targets.set(`${scope.split("/")[0]}|${login3}`, login3);
   } catch {
   }
@@ -27194,7 +27585,7 @@ async function doctor() {
   for (const [key, login3] of targets) {
     const host2 = key.split("|")[0];
     const ok = !!process.env["SSW_GITHUB_TOKEN"] || await new Promise(
-      (resolve2) => execFile4("gh", ["auth", "token", "--hostname", host2, ...login3 ? ["--user", login3] : []], { timeout: 1e4 }, (error40, stdout) => resolve2(!error40 && !!stdout.trim()))
+      (resolve2) => execFile5("gh", ["auth", "token", "--hostname", host2, ...login3 ? ["--user", login3] : []], { timeout: 1e4 }, (error40, stdout) => resolve2(!error40 && !!stdout.trim()))
     );
     const who = login3 ? `${login3} on ${host2}` : host2;
     const required2 = host2 !== "github.com" || !!login3;
@@ -27203,6 +27594,12 @@ async function doctor() {
     else check3("GitHub CLI credentials", true, `none for ${host2} (only needed to watch its pull requests, issues and branches)`);
   }
   healthy &&= await pluginDoctor(check3);
+  {
+    const { serviceStatus: serviceStatus2 } = await Promise.resolve().then(() => (init_service(), service_exports));
+    const service = await serviceStatus2();
+    const ok = !service || !service.installed || service.active;
+    healthy &&= check3("Login service", ok, `${describeService(service)}${ok ? "" : ` Load it again with "ssw service install", or remove it with "ssw service uninstall".`}`);
+  }
   if (status) {
     check3("Daemon", true, `release ${status.release ?? "unknown"}, ${status.watches} active watches, ${status.sessions} connected sessions`);
     if (status.overdueCollectors) {
@@ -27229,7 +27626,7 @@ async function doctor() {
 function installService() {
   const label = "io.github.session-source-watcher";
   if (process.platform === "darwin") {
-    const path = join11(homedir3(), "Library", "LaunchAgents", `${label}.plist`);
+    const path = join13(homedir4(), "Library", "LaunchAgents", `${label}.plist`);
     mkdirSync6(dirname3(path), { recursive: true });
     const args = [process.execPath, script, "daemon", "--no-idle-exit"].map((arg) => `    <string>${arg}</string>`).join("\n");
     writeFileSync5(
@@ -27254,7 +27651,7 @@ Load it with: launchctl bootstrap gui/$(id -u) ${path}`);
     return;
   }
   if (process.platform === "linux") {
-    const path = join11(homedir3(), ".config", "systemd", "user", "session-source-watcher.service");
+    const path = join13(homedir4(), ".config", "systemd", "user", "session-source-watcher.service");
     mkdirSync6(dirname3(path), { recursive: true });
     writeFileSync5(
       path,
@@ -27290,6 +27687,7 @@ async function main(argv) {
       "older-than": { type: "string" },
       detach: { type: "boolean" },
       "no-idle-exit": { type: "boolean" },
+      yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" }
     }
   });
@@ -27315,8 +27713,24 @@ async function main(argv) {
       );
       return;
     case "service":
-      if (argument !== "install") throw new Error("Usage: ssw service install");
-      return installService();
+      if (argument === "install") return installService();
+      if (argument === "uninstall") {
+        const { uninstallService: uninstallService2 } = await Promise.resolve().then(() => (init_service(), service_exports));
+        for (const line2 of await uninstallService2()) console.log(line2);
+        return;
+      }
+      if (argument === "status") {
+        const { serviceStatus: serviceStatus2 } = await Promise.resolve().then(() => (init_service(), service_exports));
+        const status = await serviceStatus2();
+        if (values.json) console.log(JSON.stringify(status ?? null, null, 2));
+        else console.log(describeService(status));
+        return;
+      }
+      throw new Error("Usage: ssw service install|uninstall|status");
+    case "restart":
+    case "stop":
+      if (argument) throw new Error(`Usage: ssw ${command} [--yes]`);
+      return shutdownDaemon(command === "restart", !!values.yes, !!values.json);
   }
   const connection = await user();
   try {
@@ -27349,6 +27763,13 @@ async function main(argv) {
         break;
       }
       case "connections":
+        if (argument === "authorize") {
+          const id4 = positionals[2];
+          if (!id4 || positionals.length !== 3) throw new Error("Usage: ssw connections authorize <id>");
+          await authorizeConnection(connection, id4, !!values.json);
+          break;
+        }
+        if (argument) throw new Error("Usage: ssw connections [authorize <id>]");
         out(await connection.request("connections.list"), printConnections);
         break;
       case "read": {
@@ -27404,6 +27825,44 @@ main(process.argv.slice(2)).catch((error40) => {
   console.error(error40 instanceof Error ? error40.message : String(error40));
   process.exitCode = 1;
 });
+async function authorizeConnection(connection, id4, json4) {
+  let authorization;
+  const early = [];
+  let finish = () => {
+  };
+  const finished = new Promise((resolve2) => finish = resolve2);
+  const show = (progress) => {
+    const { step: step2 } = progress;
+    if (json4) console.log(JSON.stringify(progress));
+    else if (step2.kind === "device_code") console.log(`Open ${step2.verificationUri} and enter the code ${step2.userCode} (expires ${new Date(step2.expiresAt).toISOString()}).`);
+    else if (step2.kind === "browser") console.log(`Open ${step2.url}`);
+    else if (step2.kind === "command") console.log(`${step2.label ? `${step2.label}
+` : ""}Run in a terminal: ${step2.argv.join(" ")}`);
+    else if (step2.kind === "waiting") console.log(step2.message);
+    else if (step2.kind === "done") console.log(`Signed in: ${progress.id}`);
+    else console.log(`Sign-in failed: ${step2.message}`);
+    if (step2.kind === "done" || step2.kind === "failed") finish(step2);
+  };
+  connection.onNotification = (method2, params) => {
+    if (method2 !== "connection.authorize.progress") return;
+    const progress = params;
+    if (authorization === void 0) early.push(progress);
+    else if (progress.authorization === authorization) show(progress);
+  };
+  const started = await connection.request("connections.authorize", { id: id4 });
+  authorization = started.authorization;
+  for (const progress of early.splice(0)) if (progress.authorization === authorization) show(progress);
+  const cancel = () => void connection.request("connections.authorize.cancel", { id: started.id }).catch(() => {
+  });
+  process.once("SIGINT", cancel);
+  connection.onClose(() => finish({ kind: "failed", message: "The daemon closed the connection" }));
+  try {
+    const last = await finished;
+    if (last.kind === "failed") process.exitCode = 1;
+  } finally {
+    process.off("SIGINT", cancel);
+  }
+}
 function printSources(sources) {
   for (const source of sources) {
     const version2 = source.version ? ` ${source.version}` : "";
