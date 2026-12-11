@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.27" : "dev";
+    RELEASE = true ? "0.6.28" : "dev";
   }
 });
 
@@ -246,7 +246,7 @@ function startDaemon(command, paths2) {
   mkdirSync2(paths2.stateDir, { recursive: true, mode: 448 });
   const stderr = openSync(join3(paths2.stateDir, "daemon.stderr.log"), "a", 384);
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: process.env });
+    const child = spawn(program, args, { detached: true, stdio: ["ignore", "ignore", stderr], env: { ...process.env, SSW_DAEMON_STARTED_BY: "client" } });
     child.once("error", (error) => reject(Object.assign(new Error(`Could not start "${command.join(" ")}": ${error.message}`), { code: error.code })));
     child.once("spawn", () => resolve());
     child.unref();
