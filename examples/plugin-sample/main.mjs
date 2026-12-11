@@ -326,8 +326,9 @@ function describeAccounts() {
       label: `${name} (sample records)`,
       server: "sample://records",
       covers: ["records"],
-      state: account ? "ready" : "signin_required",
-      ...(account ? {} : { message: "not signed in" }),
+      // A stored `state` simulates a provider that revoked access ("denied") or a credential that expired.
+      state: account ? account.state ?? "ready" : "signin_required",
+      ...(account ? account.state ? { message: `credential ${account.state}` } : {} : { message: "not signed in" }),
       signIn: { authorize: true, command: ["ssw", "plugin", "run", NAME, "connect"], help: "Signs in to the local sample provider" },
     }],
   };

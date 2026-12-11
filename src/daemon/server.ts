@@ -32,6 +32,7 @@ import { z } from "zod";
 
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
 import type { PluginManager } from "../plugin/manager.js";
+import type { ConnectionAlerts } from "./connectionAlerts.js";
 import type { Sources } from "./sources.js";
 import type { Actor, App } from "./app.js";
 import { evidenceView, type Collector } from "./collector.js";
@@ -47,6 +48,7 @@ interface Peer {
   epoch?: number;
   link?: AdapterLink;
   observedSources: Set<string>;
+  observesConnections?: boolean;
 }
 
 function parse<T>(schema: ZodType<T>, params: unknown): T {
@@ -91,6 +93,20 @@ export class IpcServer {
         peer.connection.notify("source.evidence", evidence ??= evidenceView(source, result));
       }
     };
+  }
+
+  /** Forward connection sign-in changes to clients that called `connections.observe`. */
+  observeConnections(alerts: ConnectionAlerts): void {
+    alerts.listeners.add((change) => {
+      for (const peer of this.peers) {
+        if (!peer.observesConnections) continue;
+        if (peer.connection.socket.writableLength > MAX_FRAME_BYTES) {
+          peer.connection.socket.destroy();
+          continue;
+        }
+        peer.connection.notify("connection.changed", change);
+      }
+    });
   }
 
   listen(path: string): Promise<void> {
@@ -276,6 +292,16 @@ export class IpcServer {
       case "connections.list":
         this.actor(peer);
         return this.sources?.connections() ?? [];
+      case "connections.observe":
+        this.actor(peer);
+        peer.observesConnections = true;
+        return { ok: true };
+      case "connections.unobserve": {
+        this.actor(peer);
+        const removed = peer.observesConnections === true;
+        peer.observesConnections = false;
+        return { removed };
+      }
       case "sources.enable":
       case "sources.disable": {
         this.user(peer);

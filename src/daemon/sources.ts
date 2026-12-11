@@ -9,6 +9,7 @@ import type { ConnectionView, SourceView } from "../protocol/methods.js";
 import type { Paths } from "../protocol/paths.js";
 import type { Store } from "../store/store.js";
 import type { App } from "./app.js";
+import type { ConnectionAlerts } from "./connectionAlerts.js";
 import type { CallBudgets } from "./budget.js";
 import type { SourceRegistry } from "./registry.js";
 
@@ -64,6 +65,28 @@ export class Sources {
     private readonly paths: Paths,
     private readonly clock: Clock,
   ) {}
+
+  /** Signals sign-in problems; every connections listing updates it. */
+  alerts: ConnectionAlerts | undefined;
+  private lastProbeAt = -Infinity;
+
+  /** The command that fixes a connection's sign-in problem, if known. */
+  fixOf(connection: ConnectionView): string | null {
+    if (connection.signIn?.command?.length) return connection.signIn.command.join(" ");
+    if (connection.source === GITHUB) return `gh auth login --hostname ${connection.server ?? "github.com"}`;
+    return this.plugins.status().find((plugin) => plugin.name === connection.source)?.signIn ?? null;
+  }
+
+  /**
+   * Re-evaluate connection states for the sign-in signal: cheap store reads, plus the local token
+   * checks and plugins' `accounts.describe` at most every `probeEveryMs`.
+   */
+  async check(probeEveryMs = 5 * 60_000): Promise<void> {
+    const now = this.clock.now();
+    const probe = now - this.lastProbeAt >= probeEveryMs;
+    if (probe) this.lastProbeAt = now;
+    await this.connections(probe);
+  }
 
   /** Local token check for a GitHub connection; replaceable in tests. */
   probe: (host: string, login: string) => Promise<boolean> = ghTokenPresent;
@@ -277,7 +300,7 @@ export class Sources {
     for (const plugin of plugins) {
       for (const account of plugin.accounts) {
         const entry = connection(plugin.name, account.account, null, plugin.types);
-        entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "ready" ? "ready" : "unknown";
+        entry.auth.state = account.state === "sign-in-required" ? "signin_required" : account.state === "denied" ? "denied" : account.state === "ready" ? "ready" : "unknown";
         entry.auth.message = account.message;
       }
     }
@@ -293,7 +316,7 @@ export class Sources {
         if (account.server !== undefined) entry.server = account.server;
         if (account.covers) entry.covers.push(...account.covers);
         if (account.signIn) entry.signIn = account.signIn;
-        if (entry.auth.state !== "signin_required") entry.auth = { ...entry.auth, state: account.state, message: account.message ?? null };
+        if (entry.auth.state !== "signin_required" && entry.auth.state !== "denied") entry.auth = { ...entry.auth, state: account.state, message: account.message ?? null };
       }
     }
 
@@ -304,7 +327,7 @@ export class Sources {
     const tokens = probe && githubDisabled === undefined
       ? await this.probeAll([...byId.values()].filter((entry) => entry.source === GITHUB).map((entry) => ({ host: entry.server!, login: entry.account })))
       : new Map<string, boolean>();
-    return [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
+    const list = [...byId.values()].map(({ budgetKeys, errors, ...entry }) => {
       if (entry.source === GITHUB) {
         const token = tokens.get(`${entry.server}/${entry.account}`);
         if (githubDisabled !== undefined) entry.auth = { ...entry.auth, state: "none", message: "The GitHub source is disabled" };
@@ -340,5 +363,8 @@ export class Sources {
       entry.covers = [...new Set(entry.covers)].sort();
       return entry;
     }).sort((a, b) => a.id.localeCompare(b.id));
+    if (!this.alerts) return list;
+    this.alerts.update(list);
+    return this.alerts.decorate(list);
   }
 }

@@ -87,6 +87,10 @@ export interface HostOptions {
   now?: () => number;
   /** Start disabled, as for a plugin the user disabled; not persisted again. */
   disabled?: string;
+  /** Capabilities this plugin version reported before, such as in an earlier daemon. */
+  capabilities?: PluginCapabilities;
+  /** Called with the capabilities of each successful `initialize`. */
+  onCapabilities?: (capabilities: PluginCapabilities) => void;
 }
 
 /** Minimal environment of a plugin process; nothing else from the daemon's environment is inherited. */
@@ -130,6 +134,7 @@ export class PluginHost {
     this.timings = { ...DEFAULT_TIMINGS, ...options.timings };
     this.now = options.now ?? Date.now;
     this.disabledReason = options.disabled;
+    this.capabilitiesSeen = options.capabilities;
   }
 
   get name(): string {
@@ -153,8 +158,8 @@ export class PluginHost {
   }
 
   /**
-   * Capabilities from the last `initialize`, kept while the process is stopped; undefined until the
-   * plugin has started once in this daemon.
+   * Capabilities from the last `initialize`, kept while the process is stopped; undefined until this
+   * plugin version has started once (the owner can pass capabilities cached from an earlier daemon).
    */
   get capabilities(): PluginCapabilities | undefined {
     return this.capabilitiesSeen;
@@ -274,6 +279,7 @@ export class PluginHost {
       }
       running.concurrency = Math.min(this.options.manifest.concurrency, init.concurrency ?? this.options.manifest.concurrency);
       this.capabilitiesSeen = init.capabilities ?? {};
+      this.options.onCapabilities?.(this.capabilitiesSeen);
     } catch (error) {
       if (error instanceof RemoteError) this.disable(`initialize failed: ${error.message}`);
       else if (error instanceof HostError && error.reason === "protocol") this.disable(`initialize: ${error.message}`);

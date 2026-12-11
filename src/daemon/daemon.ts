@@ -7,6 +7,7 @@ import { ensureDirs, type Paths } from "../protocol/paths.js";
 import { Store } from "../store/store.js";
 import { App } from "./app.js";
 import { Collector } from "./collector.js";
+import { ConnectionAlerts } from "./connectionAlerts.js";
 import { DELIVERY_INTERVAL_MS, Delivery } from "./delivery.js";
 import { Hints } from "./hints.js";
 import { fileLogger, type Logger } from "./log.js";
@@ -18,6 +19,9 @@ import { PluginManager } from "../plugin/manager.js";
 import { describeOutcome, readPluginList, syncPlugins } from "../plugin/sync.js";
 import type { HostTimings } from "../plugin/host.js";
 import { Sources } from "./sources.js";
+
+/** How often connection states are re-evaluated for the sign-in signal. */
+export const CONNECTION_CHECK_MS = 30_000;
 
 /** A first read usually takes a second or two; past this, `watch.add` returns without it. */
 export const FIRST_READ_WAIT_MS = 8_000;
@@ -68,6 +72,7 @@ export class Daemon {
   readonly server: IpcServer;
   readonly plugins: PluginManager;
   readonly sources: Sources;
+  readonly alerts: ConnectionAlerts;
   private readonly clock: Clock;
   private readonly log: Logger;
   private readonly timers: NodeJS.Timeout[] = [];
@@ -113,8 +118,15 @@ export class Daemon {
     this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);
     this.app.sourceDisabled = (type) => this.sources.typeDisabled(type);
     this.server.sources = this.sources;
+    this.alerts = new ConnectionAlerts(this.app, this.store, this.clock, this.log, (connection) => this.sources.fixOf(connection));
+    this.sources.alerts = this.alerts;
+    this.server.observeConnections(this.alerts);
+    this.plugins.onAccountState = () => {
+      if (!this.options.manual) setImmediate(() => void this.sources.connections(false).catch((error: unknown) => this.log.warn(`connections: ${String(error)}`)));
+    };
     this.server.settings = { ...settings };
-    this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()) });
+    this.server.extras = () => ({ plugins: this.plugins.status(), callBudgets: this.collector.budgets.snapshot(this.clock.now()),
+      connectionProblems: this.alerts.list() });
     this.idleSince = this.clock.now();
     this.server.onActivity = () => (this.idleSince = this.clock.now());
     this.app.onChange((kind, bindingId) => {
@@ -172,6 +184,7 @@ export class Daemon {
     this.every(DELIVERY_INTERVAL_MS, () => this.deliver());
     this.every(3_600_000, () => runRetention(this.store, this.clock.now(), this.settings.finishedWatchRetentionDays));
     this.every(60_000, () => this.checkIdle());
+    this.every(CONNECTION_CHECK_MS, () => this.sources.check());
     if (this.settings.pluginList && this.options.plugins !== false) {
       setImmediate(() => void this.syncPlugins());
       this.every(this.settings.pluginSyncHours * 3_600_000, () => this.syncPlugins());
