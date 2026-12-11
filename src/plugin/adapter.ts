@@ -5,7 +5,7 @@ import type { Urgency } from "../core/model.js";
 import type { AccountRef, Canonical, HintGroup, HintResult, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../core/source.js";
 import { RemoteError } from "../protocol/connection.js";
 import { HostError, LIMITS, type PluginHost } from "./host.js";
-import { ITEM_CONTEXT_LIMITS, PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
+import { boundItemContext, PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
 
 /** How long canonicalization and account resolution may take inside the plugin. */
 const RESOLVE_MS = 25_000;
@@ -102,22 +102,13 @@ export class PluginSource implements SourceAdapter<unknown> {
 
   /** Stored projections and summaries of every known item, within ITEM_CONTEXT_LIMITS. */
   private itemContext(items: ReadInput<unknown>["items"]): { itemContext: unknown[]; itemContextComplete: boolean } {
-    const context: unknown[] = [];
-    let total = 0;
-    let complete = true;
+    const entries: unknown[] = [];
     for (const item of items.values()) {
       const stored = item as typeof item & { summary?: Record<string, string | number>; removed?: boolean };
       if (stored.removed) continue;
-      const entry = { key: item.key, unit: item.unit, projection: item.projection, summary: stored.summary ?? {} };
-      const bytes = Buffer.byteLength(JSON.stringify(entry));
-      if (bytes > ITEM_CONTEXT_LIMITS.itemBytes || total + bytes > ITEM_CONTEXT_LIMITS.totalBytes) {
-        complete = false;
-        continue;
-      }
-      total += bytes;
-      context.push(entry);
+      entries.push({ key: item.key, unit: item.unit, projection: item.projection, summary: stored.summary ?? {} });
     }
-    return { itemContext: context, itemContextComplete: complete };
+    return boundItemContext(entries);
   }
 
   private async call(name: string, params: Record<string, unknown>, deadline: number): Promise<unknown> {

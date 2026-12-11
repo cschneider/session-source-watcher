@@ -186,6 +186,23 @@ const knownItem = def("KnownItem", z.object({
 /** Bounds of `read.params.itemContext`: per item and in total, as serialized JSON. */
 export const ITEM_CONTEXT_LIMITS = { itemBytes: 16 * 1024, totalBytes: 512 * 1024 };
 
+/** Keeps item context entries within ITEM_CONTEXT_LIMITS; incomplete when any entry was left out. */
+export function boundItemContext<T>(entries: Iterable<T>): { itemContext: T[]; itemContextComplete: boolean } {
+  const itemContext: T[] = [];
+  let total = 0;
+  let itemContextComplete = true;
+  for (const entry of entries) {
+    const bytes = Buffer.byteLength(JSON.stringify(entry));
+    if (bytes > ITEM_CONTEXT_LIMITS.itemBytes || total + bytes > ITEM_CONTEXT_LIMITS.totalBytes) {
+      itemContextComplete = false;
+      continue;
+    }
+    total += bytes;
+    itemContext.push(entry);
+  }
+  return { itemContext, itemContextComplete };
+}
+
 const itemContext = def("ItemContext", z.object({
   key: id(500),
   unit: unitName,
