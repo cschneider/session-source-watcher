@@ -3,6 +3,137 @@
   "$id": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json",
   "title": "Shared definitions of the source plugin protocol",
   "$defs": {
+    "AuthorizeStep": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "device_code"
+            },
+            "verificationUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "userCode": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "expiresAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "kind",
+            "verificationUri",
+            "userCode",
+            "expiresAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "browser"
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "command"
+            },
+            "argv": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "kind",
+            "argv"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waiting"
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "done"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "Checkpoint": {
       "type": "object",
       "properties": {
@@ -27,6 +158,109 @@
       },
       "required": [
         "coverage"
+      ],
+      "additionalProperties": false
+    },
+    "DaemonCapabilities": {
+      "type": "object",
+      "properties": {
+        "accountsDescribe": {
+          "type": "boolean"
+        },
+        "authorize": {
+          "type": "boolean"
+        },
+        "hints": {
+          "type": "boolean"
+        },
+        "changeNotifications": {
+          "type": "boolean"
+        },
+        "ownChanges": {
+          "description": "Honors ObservedItem.actorIsSelf and keepOwnUrgency",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DescribedAccount": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "The account name resolveAccount returns",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "label": {
+          "description": "Display name, such as the user's name and the server",
+          "type": "string",
+          "maxLength": 200
+        },
+        "server": {
+          "description": "Provider server, such as jira.example.com",
+          "type": "string",
+          "maxLength": 200
+        },
+        "covers": {
+          "description": "Scopes this account is used for, such as projects or workspaces",
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "signin_required",
+            "denied",
+            "unknown"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "signIn": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/SignInDescriptor"
+        }
+      },
+      "required": [
+        "account",
+        "label",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "HintGroup": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "locator": {},
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "lastReadAt": {
+          "description": "When the source's state was last read completely; 0 if never",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "key",
+        "locator",
+        "account",
+        "lastReadAt"
       ],
       "additionalProperties": false
     },
@@ -309,6 +543,14 @@
           "minLength": 1,
           "maxLength": 200
         },
+        "actorIsSelf": {
+          "description": "The account the source is read with made this change; batched like the watching account's own changes even when actor differs from the account name",
+          "type": "boolean"
+        },
+        "keepOwnUrgency": {
+          "description": "An own change that keeps its urgency instead of being batched, such as the session's own commit or merge",
+          "type": "boolean"
+        },
         "occurredAt": {
           "type": "integer",
           "minimum": 0,
@@ -339,6 +581,28 @@
         "projection",
         "summary"
       ],
+      "additionalProperties": false
+    },
+    "PluginCapabilities": {
+      "type": "object",
+      "properties": {
+        "accountsDescribe": {
+          "description": "Answers accounts.describe",
+          "type": "boolean"
+        },
+        "authorize": {
+          "description": "Answers authorize: an interactive sign-in the daemon drives",
+          "type": "boolean"
+        },
+        "hints": {
+          "description": "Answers hints: a cheap check which watched sources changed",
+          "type": "boolean"
+        },
+        "changeNotifications": {
+          "description": "Sends sources.changed notifications",
+          "type": "boolean"
+        }
+      },
       "additionalProperties": false
     },
     "ReadResult": {
@@ -521,6 +785,35 @@
         "name",
         "category",
         "model"
+      ],
+      "additionalProperties": false
+    },
+    "SignInDescriptor": {
+      "type": "object",
+      "properties": {
+        "authorize": {
+          "description": "The daemon can sign this account in with authorize",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "Command the user runs instead, such as [\"ssw\", \"plugin\", \"run\", \"jira\", \"connect\"]",
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "help": {
+          "description": "One line for people, such as where to create a token",
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "authorize"
       ],
       "additionalProperties": false
     },

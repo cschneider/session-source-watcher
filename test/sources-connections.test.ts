@@ -240,7 +240,10 @@ describe("sources and connections", () => {
 
       const connections = await cli.request<ConnectionView[]>("connections.list");
       const tester = find(connections, "sample:tester");
-      assert.equal(tester.server, null);
+      // The sample implements accounts.describe; plugins without it keep server null and label = account.
+      assert.equal(tester.server, "sample://records");
+      assert.equal(tester.label, "tester (sample records)");
+      assert.deepEqual(tester.signIn, { authorize: true, command: ["ssw", "plugin", "run", "sample", "connect"], help: "Signs in to the local sample provider" });
       assert.equal(tester.watches, 1);
       assert.equal(tester.auth.state, "ready");
       assert.deepEqual(tester.counts.byType["sample-record"], { active: 1, sleeping: 0, idle: 0, done: 0, disabled: 0, blocked: 0, degraded: 0, overdue: 0 });

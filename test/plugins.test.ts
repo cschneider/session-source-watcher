@@ -18,6 +18,8 @@ import { HostError, PluginHost, type HostTimings } from "../src/plugin/host.js";
 import { installPlugin, pluginStateDir, readInstalled, removePlugin, setEnabled, verifyFiles } from "../src/plugin/install.js";
 import { loadManifest } from "../src/plugin/manifest.js";
 import type { PluginStatus } from "../src/plugin/manager.js";
+import { ownChange } from "../src/daemon/collector.js";
+import type { AuthorizeStep } from "../src/plugin/protocol.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
 
 const root = process.cwd();
@@ -409,6 +411,57 @@ describe("plugin source adapter", () => {
   });
 });
 
+describe("optional plugin protocol features", () => {
+  const { manifest, extensionSchemas } = loadManifest(sample);
+  const source = manifest.sources[0]!;
+
+  function hostWith(capabilities: Record<string, boolean> | undefined, reply: unknown) {
+    const calls: Array<{ name: string; params: Record<string, unknown> }> = [];
+    const host = {
+      disabled: undefined,
+      capabilities,
+      log: () => {},
+      request: async (name: string, params: Record<string, unknown>) => {
+        calls.push({ name, params });
+        return reply;
+      },
+    } as unknown as PluginHost;
+    return { host, calls };
+  }
+  const group = (key: string, account = "me") => ({ key, locator: { id: key }, account, lastReadAt: 5 });
+
+  it("asks a plugin for hints only when it declared the capability, and keeps only asked, signed-in keys", async () => {
+    const accounts = new MemoryAccounts();
+    const unknown = hostWith(undefined, undefined);
+    const never = await new PluginSource(unknown.host, manifest, source, extensionSchemas.get(source.type), accounts).hints([group("a")], AbortSignal.timeout(1000), 1000);
+    assert.deepEqual(never, { due: [], nextAt: 61_000 }, "a plugin that has not started is not started for hints");
+    assert.equal(unknown.calls.length, 0);
+    const without = hostWith({}, undefined);
+    const off = await new PluginSource(without.host, manifest, source, extensionSchemas.get(source.type), accounts).hints([group("a")], AbortSignal.timeout(1000), 1000);
+    assert.equal(off.nextAt, 3_601_000);
+    assert.equal(without.calls.length, 0);
+
+    accounts.set("sample", "blocked", "sign-in-required");
+    const capable = hostWith({ hints: true }, { due: ["a", "a", "z", "b"], nextAt: 40_000 });
+    const adapter = new PluginSource(capable.host, manifest, source, extensionSchemas.get(source.type), accounts);
+    const result = await adapter.hints([group("a"), group("b", "blocked")], AbortSignal.timeout(1000), 1000);
+    assert.deepEqual(result, { due: ["a"], nextAt: 40_000 });
+    assert.equal(capable.calls[0]?.name, "hints");
+    assert.deepEqual(capable.calls[0]?.params["groups"], [group("a")]);
+  });
+
+  it("batches changes the plugin marks as the account's own, unless they keep their urgency", () => {
+    const adapter = {};
+    const base = { category: "comments", summary: {} };
+    assert.equal(ownChange({ ...base, actor: "Ada Lovelace" }, "ada@example.com", "immediate", adapter), "immediate");
+    assert.equal(ownChange({ ...base, actor: "Ada Lovelace", actorIsSelf: true }, "ada@example.com", "immediate", adapter), "low");
+    assert.equal(ownChange({ ...base, actorIsSelf: true }, "ada@example.com", "immediate", adapter), "low", "no actor name needed");
+    assert.equal(ownChange({ ...base, actorIsSelf: true, keepOwnUrgency: true }, "ada@example.com", "immediate", adapter), "immediate");
+    assert.equal(ownChange({ ...base, actor: "ADA@example.com" }, "ada@example.com", "batched", adapter), "low", "GitHub-style actor match still applies");
+    assert.equal(ownChange({ ...base, actorIsSelf: true }, "ada@example.com", "passive", adapter), "passive");
+  });
+});
+
 describe("plugin conformance", () => {
   function seeded(): string {
     const stateDir = tempDir();
@@ -424,6 +477,12 @@ describe("plugin conformance", () => {
     const results = await runConformance(sample, { urls: ["sample://records/one"], stateDir: seeded() });
     assert.deepEqual(results.filter((result) => result.status === "fail"), []);
     assert.ok(results.filter((result) => result.status === "pass").length >= 10);
+    const passed = new Set(results.filter((result) => result.status === "pass").map((result) => result.name));
+    for (const name of ["capabilities", "accounts.describe", "authorize: refuses an unknown account", "sample-record: hints without groups",
+      "sample-record sample://records/one: account is described", "sample-record sample://records/one: hints"]) {
+      assert.ok(passed.has(name), name);
+    }
+    assert.equal(results.find((result) => result.name === "capabilities")?.detail, "accountsDescribe, authorize, hints, changeNotifications");
   });
 
   it("reports a plugin whose initialize reply does not match its manifest", async () => {
@@ -663,6 +722,93 @@ describe("plugin sources in the daemon", () => {
       const observed = h.daemon.store.all<{ item_key: string; summary_json: string }>("SELECT item_key, summary_json FROM observations WHERE item_key LIKE 'e%' ORDER BY item_key");
       assert.deepEqual(observed.map((row) => row.item_key), ["e2", "e3"], "an unchanged provider version produces no event");
       assert.equal(JSON.parse(observed[0]!.summary_json).reason, "plugin-upgrade");
+    } finally {
+      chat.close();
+    }
+  });
+
+  it("describes plugin accounts in connections.list and signs an account in with authorize", async () => {
+    const stateDir = installSample();
+    await h.daemon.plugins.reload();
+    const connections = await h.daemon.sources.connections();
+    const row = connections.find((connection) => connection.source === "sample");
+    assert.equal(row?.id, "sample:tester");
+    assert.equal(row?.label, "tester (sample records)");
+    assert.equal(row?.server, "sample://records");
+    assert.deepEqual(row?.covers, ["records"]);
+    assert.equal(row?.auth.state, "ready");
+    assert.equal(row?.signIn?.authorize, true);
+    assert.equal(h.daemon.plugins.canAuthorize("sample"), true);
+
+    rmSync(join(stateDir, "account.json"));
+    const steps: AuthorizeStep[] = [];
+    const result = await h.daemon.plugins.authorize("sample", "carol", (step) => steps.push(step));
+    assert.deepEqual(result, { account: "carol", state: "ready" });
+    assert.deepEqual(steps.map((step) => step.kind), ["device_code", "done"]);
+    const code = steps[0]!.kind === "device_code" ? steps[0]!.userCode : "";
+    assert.match(code, /^[0-9A-F]{4}-[0-9A-F]{4}$/);
+    assert.equal(JSON.parse(readFileSync(join(stateDir, "account.json"), "utf8")).account, "carol");
+    const logs = [join(h.paths.stateDir, "plugins", "sample.log"), h.paths.log].filter((file) => existsSync(file)).map((file) => readFileSync(file, "utf8")).join("\n");
+    assert.ok(!logs.includes(code), "the user code is never logged");
+
+    const cancelled = new AbortController();
+    rmSync(join(stateDir, "account.json"));
+    const pending = h.daemon.plugins.authorize("sample", "dave", (step) => {
+      if (step.kind === "device_code") cancelled.abort();
+    }, { signal: cancelled.signal });
+    await assert.rejects(pending, (error: Error) => error instanceof RemoteError && error.code === -32800);
+    assert.equal(existsSync(join(stateDir, "account.json")), false);
+  });
+
+  it("reads a plugin source early on hints and pushed changes, rate-limited", async () => {
+    const stateDir = installSample();
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    const next = () => h.daemon.store.get<{ next_run_at: number }>("SELECT next_run_at FROM collection_groups")!.next_run_at;
+    try {
+      await chat.request<WatchView>("watch.add", { source: "sample://records/one" });
+      await cycle(chat);
+      assert.ok(next() > h.clock.now());
+      assert.equal(await h.daemon.hints.tick(), 0, "nothing changed since the last read");
+
+      editRecord(stateDir, (record) => (record.updated = h.clock.now() + 1));
+      h.clock.advance(60_000);
+      assert.equal(await h.daemon.hints.tick(), 1);
+      assert.equal(next(), h.clock.now());
+      await cycle(chat);
+
+      // The plugin watches its records and pushes sources.changed.
+      assert.ok(next() > h.clock.now());
+      editRecord(stateDir, (record) => (record.updated = h.clock.now() + 2));
+      await until(() => next() === h.clock.now(), "sources.changed brings the read forward", 8000);
+      await cycle(chat);
+      assert.ok(next() > h.clock.now());
+      assert.equal(h.daemon.hints.changed("sample-record", ["sample-record:one"]), 0, "one early read per key and 30 seconds");
+      h.clock.advance(30_000);
+      assert.equal(h.daemon.hints.changed("sample-record", ["sample-record:one"], "someone-else"), 0, "only groups of the named account");
+      h.clock.advance(30_000);
+      assert.equal(h.daemon.hints.changed("sample-record", ["sample-record:one"]), 1);
+    } finally {
+      chat.close();
+    }
+  });
+
+  it("batches the signed-in account's own notes but keeps the urgency of its own close", async () => {
+    const stateDir = installSample();
+    await h.daemon.plugins.reload();
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      await chat.request<WatchView>("watch.add", { source: "sample://records/one", changes: ["state", "comments"] });
+      await cycle(chat);
+      editRecord(stateDir, (record) => {
+        record.notes.push({ id: "n2", author: "tester", text: "My note", updated: 2000 });
+        Object.assign(record, { state: "closed", status: "Done", resolution: "completed", closedBy: "tester", updated: 2000 });
+      });
+      h.clock.advance(301_000);
+      await h.daemon.collect();
+      const urgencies = h.daemon.store.all<{ item_key: string; urgency: string }>(
+        "SELECT o.item_key, e.urgency FROM events e JOIN observations o ON o.id = e.observation_id ORDER BY o.item_key");
+      assert.deepEqual(urgencies.map((row) => [row.item_key, row.urgency]), [["note:n2", "low"], ["state", "immediate"]]);
     } finally {
       chat.close();
     }

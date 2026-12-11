@@ -7,6 +7,19 @@ import { PluginSource, type AccountGap, type AccountStates } from "./adapter.js"
 import { PluginHost, type HostState, type HostTimings } from "./host.js";
 import { pluginLog, pluginStateDir, readInstalled, setEnabled, verifyFiles, type InstalledPlugin } from "./install.js";
 import { loadManifest } from "./manifest.js";
+import type { AuthorizeStep, DescribedAccount } from "./protocol.js";
+
+/** Deadline of `accounts.describe`; results are cached for DESCRIBE_TTL_MS. */
+const DESCRIBE_MS = 5_000;
+const DESCRIBE_TTL_MS = 60_000;
+/** Longest interactive sign-in the daemon waits for. */
+export const AUTHORIZE_MS = 15 * 60_000;
+
+export interface AuthorizeResult {
+  account: string;
+  state: "ready" | "failed";
+  message?: string;
+}
 
 export interface PluginStatus {
   name: string;
@@ -36,6 +49,10 @@ interface Entry {
 export class PluginManager implements AccountStates {
   private readonly entries = new Map<string, Entry>();
   private reloading: Promise<void> = Promise.resolve();
+  private readonly described = new Map<string, { at: number; accounts: Promise<DescribedAccount[] | undefined> }>();
+  private readonly progress = new Map<string, (step: AuthorizeStep) => void>();
+  /** A plugin pushed `sources.changed` for one of its own types; set by the daemon. */
+  onSourcesChanged: ((type: string, keys: string[], account?: string) => void) | undefined;
 
   constructor(
     private readonly paths: Paths,
@@ -97,6 +114,18 @@ export class PluginManager implements AccountStates {
         if (method === "account.state") {
           const state = params as { account: string; state: "ready" | "sign-in-required"; message?: string };
           this.set(plugin.name, state.account, state.state, state.message);
+          this.described.delete(plugin.name);
+        } else if (method === "sources.changed") {
+          const changed = params as { type: string; keys: string[]; account?: string };
+          if (!manifest.sources.some((source) => source.type === changed.type)) {
+            this.log.warn(`plugin ${plugin.name}: sources.changed for ${changed.type}, which it does not provide; ignored`);
+            return;
+          }
+          this.onSourcesChanged?.(changed.type, changed.keys, changed.account);
+        } else if (method === "authorize.progress") {
+          // Steps can carry a short-lived user code: hand them to the caller, never to a log.
+          const { requestId, step } = params as { requestId: string; step: AuthorizeStep };
+          this.progress.get(requestId)?.(step);
         }
       },
       ...(!plugin.enabled ? { disabled: plugin.disabledReason ?? "disabled with ssw plugin disable" } : {}),
@@ -186,6 +215,76 @@ export class PluginManager implements AccountStates {
     this.store.run("DELETE FROM plugin_accounts WHERE plugin = ? AND state = 'sign-in-required'", name);
     for (const row of blocked) this.onAccountReady(this.types(name), row.account);
     return { notified: entry.host?.state === "running", accounts: blocked.length };
+  }
+
+  /**
+   * The plugin's own description of its accounts, when it implements `accounts.describe`; undefined
+   * otherwise or when it fails, and callers fall back to the reported account states. Starts the
+   * plugin once if its capabilities are not known yet. Cached briefly.
+   */
+  describeAccounts(name: string): Promise<DescribedAccount[] | undefined> {
+    const entry = this.entries.get(name);
+    if (!entry?.host || entry.host.disabled !== undefined || !entry.plugin.enabled) return Promise.resolve(undefined);
+    const now = this.now();
+    const cached = this.described.get(name);
+    if (cached && now - cached.at < DESCRIBE_TTL_MS) return cached.accounts;
+    const host = entry.host;
+    const accounts = (async () => {
+      try {
+        if (!host.capabilities) await host.start();
+        if (!host.capabilities?.accountsDescribe) return undefined;
+        const deadline = this.now() + DESCRIBE_MS;
+        return (await host.request("accounts.describe", { deadline }, deadline) as { accounts: DescribedAccount[] }).accounts;
+      } catch (error) {
+        this.log.warn(`plugin ${name}: accounts.describe failed: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+      }
+    })();
+    this.described.set(name, { at: now, accounts });
+    return accounts;
+  }
+
+  /** Whether a plugin implements `authorize`, as far as known without starting it. */
+  canAuthorize(name: string): boolean | undefined {
+    const capabilities = this.entries.get(name)?.host?.capabilities;
+    return capabilities ? capabilities.authorize === true : undefined;
+  }
+
+  /**
+   * Sign one account in through the plugin's `authorize`. Steps for the user (device code, URL,
+   * command) go to `onStep` only; they are never logged. On success the account is ready and its
+   * blocked reads run again. Internal API for the daemon's future `connections.authorize`.
+   */
+  async authorize(name: string, account: string, onStep: (step: AuthorizeStep) => void,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<AuthorizeResult> {
+    const entry = this.entries.get(name);
+    if (!entry?.host) throw new Error(`No plugin named ${name}`);
+    const host = entry.host;
+    if (!host.capabilities) await host.start();
+    if (!host.capabilities?.authorize) throw new Error(`Plugin ${name} does not support authorize; ${entry.adapters[0]?.signInHint() ?? "see its documentation"}`);
+    let requestId: string | undefined;
+    const abort = () => {
+      if (requestId) host.notify("cancel", { requestId });
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    const deadline = this.now() + (options.timeoutMs ?? AUTHORIZE_MS);
+    this.log.info(`plugin ${name}: authorize ${account} started`);
+    try {
+      const result = await host.request("authorize", { account, deadline }, deadline, (id) => {
+        requestId = id;
+        this.progress.set(id, onStep);
+        if (options.signal?.aborted) abort();
+      }) as AuthorizeResult;
+      this.log.info(`plugin ${name}: authorize ${account} ${result.state}`);
+      if (result.state === "ready") {
+        this.described.delete(name);
+        this.set(name, result.account, "ready");
+      }
+      return result;
+    } finally {
+      options.signal?.removeEventListener("abort", abort);
+      if (requestId) this.progress.delete(requestId);
+    }
   }
 
   status(): PluginStatus[] {

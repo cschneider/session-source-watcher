@@ -28,6 +28,9 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 8
+    },
+    "capabilities": {
+      "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/defs.schema.json#/$defs/PluginCapabilities"
     }
   },
   "required": [

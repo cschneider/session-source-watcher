@@ -19,6 +19,13 @@ extension (`schemas/sample-record.extension.json`). The plugin also answers
 `cancel`, reports `account.state` and implements interactive commands with a
 credential lock.
 
+It implements every optional feature, declared in `initialize`'s
+`capabilities`: `accounts.describe`, a daemon-driven `authorize` with a
+simulated device code (approved after 200 ms), `hints` from each record's
+`updated` time, `sources.changed` when `records.json` changes, and own-change
+marking (`actorIsSelf` on the signed-in account's notes, `keepOwnUrgency` on
+its own close).
+
 ## Try it in an isolated watcher
 
 Use a dedicated state directory, never your normal one:

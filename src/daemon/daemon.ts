@@ -107,6 +107,7 @@ export class Daemon {
     this.collector = new Collector(this.app, this.store, this.clock, this.log);
     this.delivery = new Delivery(this.app, this.store, this.clock, this.log, settings);
     this.hints = new Hints(this.app, this.store, this.clock, this.log);
+    this.plugins.onSourcesChanged = (type, keys, account) => this.hints.changed(type, keys, account);
     this.server = new IpcServer(this.app, this.collector, this.delivery, secret, this.log);
     this.server.plugins = this.plugins;
     this.sources = new Sources(this.app, this.store, options.sources, this.plugins, this.collector.budgets, options.paths, this.clock);

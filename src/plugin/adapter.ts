@@ -2,13 +2,15 @@
 import { coreFields, unavailableSnapshot, validateSnapshot, type KindSnapshot } from "../core/evidenceKinds.js";
 import { validateJson } from "../core/jsonSchema.js";
 import type { Urgency } from "../core/model.js";
-import type { AccountRef, Canonical, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../core/source.js";
+import type { AccountRef, Canonical, HintGroup, HintResult, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, UnitResult } from "../core/source.js";
 import { RemoteError } from "../protocol/connection.js";
 import { HostError, LIMITS, type PluginHost } from "./host.js";
 import { PLUGIN_ERR, type Manifest, type ManifestSource, type PluginReadResult, type PluginUnitResult } from "./protocol.js";
 
 /** How long canonicalization and account resolution may take inside the plugin. */
 const RESOLVE_MS = 25_000;
+/** How long a `hints` request may take; the daemon's hint loop aborts after 15 seconds. */
+const HINTS_MS = 14_000;
 
 export interface AccountGap {
   state: "sign-in-required";
@@ -92,6 +94,27 @@ export class PluginSource implements SourceAdapter<unknown> {
   private async call(name: string, params: Record<string, unknown>, deadline: number): Promise<unknown> {
     if (this.switching) await this.switching;
     return this.host.request(name, params, deadline);
+  }
+
+  /**
+   * Hints through the plugin when it declared the capability. A plugin that has not started yet
+   * is not started for hints; its first read reveals its capabilities.
+   */
+  async hints(groups: readonly HintGroup[], _signal: AbortSignal, now: number): Promise<HintResult> {
+    const capabilities = this.host.capabilities;
+    if (this.host.disabled !== undefined || !capabilities) return { due: [], nextAt: now + 60_000 };
+    if (!capabilities.hints) return { due: [], nextAt: now + 3_600_000 };
+    const ready = groups.filter((group) => !this.accounts.get(this.plugin, group.account));
+    if (!ready.length) return { due: [], nextAt: now + 60_000 };
+    const deadline = now + HINTS_MS;
+    const reply = await this.call("hints", {
+      type: this.type,
+      groups: ready.map((group) => ({ key: group.key, locator: group.locator, account: group.account, lastReadAt: group.lastReadAt })),
+      now,
+      deadline,
+    }, deadline) as HintResult;
+    const keys = new Set(ready.map((group) => group.key));
+    return { due: [...new Set(reply.due)].filter((key) => keys.has(key)), nextAt: reply.nextAt };
   }
 
   async canonicalize(input: unknown): Promise<Canonical> {

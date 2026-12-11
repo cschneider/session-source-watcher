@@ -38,6 +38,10 @@ export interface ObservedItem {
   /** A change of one of these projection fields is a state transition. */
   transitionFields?: readonly string[];
   actor?: string | undefined;
+  /** The account the source is read with made the change, whatever `actor` says. */
+  actorIsSelf?: boolean | undefined;
+  /** An own change that keeps its urgency, per item; complements `SourceAdapter.keepsOwnUrgency`. */
+  keepOwnUrgency?: boolean | undefined;
   occurredAt?: number | undefined;
   /** Bounded fields used to render the change. */
   summary: Record<string, string | number>;

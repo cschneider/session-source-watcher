@@ -281,6 +281,21 @@ export class Sources {
         entry.auth.message = account.message;
       }
     }
+    // Plugins that implement accounts.describe name their configured accounts, even unused ones,
+    // and their credential state. A reported sign-in gap stays: reads are blocked until it clears.
+    const described = probe
+      ? await Promise.all(plugins.map(async (plugin) => [plugin, await this.plugins.describeAccounts(plugin.name)] as const))
+      : [];
+    for (const [plugin, accounts] of described) {
+      for (const account of accounts ?? []) {
+        const entry = connection(plugin.name, account.account, null, plugin.types);
+        entry.label = account.label;
+        if (account.server !== undefined) entry.server = account.server;
+        if (account.covers) entry.covers.push(...account.covers);
+        if (account.signIn) entry.signIn = account.signIn;
+        if (entry.auth.state !== "signin_required") entry.auth = { ...entry.auth, state: account.state, message: account.message ?? null };
+      }
+    }
 
     const budgetRows = this.store.all<{ account: string; remaining: number | null; rate_limit: number | null; reset_at: number | null }>(
       "SELECT account, remaining, rate_limit, reset_at FROM budgets WHERE provider = 'github'");

@@ -106,6 +106,10 @@ export const observedItem = def("ObservedItem", z.object({
   projection: z.record(z.string(), json).describe("Normalized state compared across reads, without volatile fields"),
   transitionFields: z.array(z.string().max(100)).max(20).optional(),
   actor: id().optional().describe("Who caused the change, from provider-attributed data only"),
+  actorIsSelf: z.boolean().optional()
+    .describe("The account the source is read with made this change; batched like the watching account's own changes even when actor differs from the account name"),
+  keepOwnUrgency: z.boolean().optional()
+    .describe("An own change that keeps its urgency instead of being batched, such as the session's own commit or merge"),
   occurredAt: epochMs.optional(),
   summary,
 }).strict(), "An item read from a source");
@@ -195,6 +199,62 @@ export type PluginReadResult = z.infer<typeof readResult>;
 export const runtimeReadResult = readResult.extend({ evidence: z.unknown().optional() });
 export type PluginUnitResult = z.infer<typeof unitResult>;
 
+// ---- capabilities and accounts --------------------------------------------
+
+export const pluginCapabilities = def("PluginCapabilities", z.object({
+  accountsDescribe: z.boolean().optional().describe("Answers accounts.describe"),
+  authorize: z.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
+  hints: z.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
+  changeNotifications: z.boolean().optional().describe("Sends sources.changed notifications"),
+}).strict(), "Optional protocol features a plugin implements; absent means not implemented");
+export type PluginCapabilities = z.infer<typeof pluginCapabilities>;
+
+export const daemonCapabilities = def("DaemonCapabilities", z.object({
+  accountsDescribe: z.boolean().optional(),
+  authorize: z.boolean().optional(),
+  hints: z.boolean().optional(),
+  changeNotifications: z.boolean().optional(),
+  ownChanges: z.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency"),
+}).strict(), "Optional protocol features the daemon supports");
+
+const accountState = z.enum(["ready", "signin_required", "denied", "unknown"]);
+
+export const signInDescriptor = def("SignInDescriptor", z.object({
+  authorize: z.boolean().describe("The daemon can sign this account in with authorize"),
+  command: z.array(z.string().min(1).max(500)).min(1).max(20).optional()
+    .describe("Command the user runs instead, such as [\"ssw\", \"plugin\", \"run\", \"jira\", \"connect\"]"),
+  help: text(500).optional().describe("One line for people, such as where to create a token"),
+}).strict(), "How an account signs in");
+export type SignInDescriptor = z.infer<typeof signInDescriptor>;
+
+export const describedAccount = def("DescribedAccount", z.object({
+  account: id().describe("The account name resolveAccount returns"),
+  label: text(200).describe("Display name, such as the user's name and the server"),
+  server: text(200).optional().describe("Provider server, such as jira.example.com"),
+  covers: z.array(text(200)).max(100).optional().describe("Scopes this account is used for, such as projects or workspaces"),
+  state: accountState,
+  message: text(500).optional(),
+  signIn: signInDescriptor.optional(),
+}).strict(), "One configured account and its credential state");
+export type DescribedAccount = z.infer<typeof describedAccount>;
+
+export const authorizeStep = def("AuthorizeStep", z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("device_code"), verificationUri: id(2000), userCode: id(100), expiresAt: epochMs }).strict(),
+  z.object({ kind: z.literal("browser"), url: id(2000) }).strict(),
+  z.object({ kind: z.literal("command"), argv: z.array(z.string().min(1).max(500)).min(1).max(20), message: text(500).optional() }).strict(),
+  z.object({ kind: z.literal("waiting"), message: text(500) }).strict(),
+  z.object({ kind: z.literal("done") }).strict(),
+  z.object({ kind: z.literal("failed"), message: text(500) }).strict(),
+]), "A step of an interactive sign-in for the user to act on; never carries a token");
+export type AuthorizeStep = z.infer<typeof authorizeStep>;
+
+export const hintGroup = def("HintGroup", z.object({
+  key: id(500),
+  locator: json,
+  account: id(),
+  lastReadAt: epochMs.describe("When the source's state was last read completely; 0 if never"),
+}).strict(), "A watched source the daemon asks hints about");
+
 // ---- messages ------------------------------------------------------------
 
 export interface MethodDefinition {
@@ -224,17 +284,22 @@ export const METHODS: readonly MethodDefinition[] = [
         maxItems: z.number().int().positive(),
         maxProjectionBytes: z.number().int().positive(),
       }).strict(),
+      capabilities: daemonCapabilities.optional(),
     }).strict(),
     result: z.object({
       name,
       version: semver,
       sources: z.array(sourceType).min(1).max(10),
       concurrency: z.number().int().min(1).max(8).optional(),
+      capabilities: pluginCapabilities.optional(),
     }).strict(),
     examples: [{
       name: "sample",
-      params: { protocol: 1, daemonVersion: "0.4.0", limits: { maxMessageBytes: 1048576, maxItems: 5000, maxProjectionBytes: 65536 } },
-      result: { name: "sample", version: "1.0.0", sources: ["sample-record"] },
+      params: {
+        protocol: 1, daemonVersion: "0.4.0", limits: { maxMessageBytes: 1048576, maxItems: 5000, maxProjectionBytes: 65536 },
+        capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true },
+      },
+      result: { name: "sample", version: "1.0.0", sources: ["sample-record"], capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true } },
     }],
   },
   {
@@ -312,6 +377,52 @@ export const METHODS: readonly MethodDefinition[] = [
     }],
   },
   {
+    name: "accounts.describe",
+    direction: "daemon-to-plugin",
+    notification: false,
+    summary: "The configured accounts and their credential state. Capability accountsDescribe.",
+    params: z.object({ deadline: epochMs }).strict(),
+    result: z.object({ accounts: z.array(describedAccount).max(100) }).strict(),
+    examples: [{
+      name: "one account",
+      params: { deadline: 1764496722000 },
+      result: { accounts: [{ account: "local-user", label: "local-user (sample)", server: "sample://records", state: "ready", signIn: { authorize: true, command: ["ssw", "plugin", "run", "sample", "connect"] } }] },
+    }],
+  },
+  {
+    name: "authorize",
+    direction: "daemon-to-plugin",
+    notification: false,
+    summary: "Sign one account in interactively; steps for the user arrive as authorize.progress. Capability authorize.",
+    params: z.object({ requestId: id(100), account: id(), deadline: epochMs }).strict(),
+    result: z.object({ account: id(), state: z.enum(["ready", "failed"]), message: text(500).optional() }).strict(),
+    errors: [
+      { code: PLUGIN_ERR.params, message: "Unknown account or no interactive sign-in" },
+      { code: PLUGIN_ERR.cancelled, message: "Request cancelled" },
+    ],
+    examples: [{
+      name: "device code",
+      params: { requestId: "1-7", account: "local-user", deadline: 1764497592000 },
+      result: { account: "local-user", state: "ready" },
+    }],
+  },
+  {
+    name: "hints",
+    direction: "daemon-to-plugin",
+    notification: false,
+    summary: "Which watched sources changed since their last complete read, from a cheap provider feed. Capability hints.",
+    params: z.object({ type: sourceType, groups: z.array(hintGroup).max(5000), now: epochMs, deadline: epochMs }).strict(),
+    result: z.object({
+      due: z.array(id(500)).max(5000).describe("Keys of groups with changes newer than lastReadAt"),
+      nextAt: epochMs.describe("When to ask again; the daemon waits at least 10 seconds"),
+    }).strict(),
+    examples: [{
+      name: "one changed",
+      params: { type: "sample-record", groups: [{ key: "sample-record:one", locator: { id: "one" }, account: "local-user", lastReadAt: 1764496692000 }], now: 1764496752000, deadline: 1764496767000 },
+      result: { due: ["sample-record:one"], nextAt: 1764496812000 },
+    }],
+  },
+  {
     name: "cancel",
     direction: "daemon-to-plugin",
     notification: true,
@@ -339,6 +450,24 @@ export const METHODS: readonly MethodDefinition[] = [
     notification: true,
     summary: "An account became ready or needs sign-in.",
     params: z.object({ account: id(), state: z.enum(["ready", "sign-in-required"]), message: text(500).optional() }).strict(),
+  },
+  {
+    name: "authorize.progress",
+    direction: "plugin-to-daemon",
+    notification: true,
+    summary: "A step of a running authorize request. Never include a token; a user code is shown, not logged.",
+    params: z.object({ requestId: id(100), step: authorizeStep }).strict(),
+  },
+  {
+    name: "sources.changed",
+    direction: "plugin-to-daemon",
+    notification: true,
+    summary: "Watched sources probably changed; the daemon reads them earlier, rate-limited. Capability changeNotifications.",
+    params: z.object({
+      type: sourceType,
+      keys: z.array(id(500)).min(1).max(100),
+      account: id().optional().describe("Only groups read with this account"),
+    }).strict(),
   },
   {
     name: "log",

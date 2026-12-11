@@ -107,7 +107,11 @@ a token the state is `signin_required` with the `gh auth login` command; with
 one, auth errors of the account's collectors give `signin_required` or
 `denied`, a completed read gives `ready`, and otherwise the state stays
 `unknown` with the message "GitHub CLI token present; not read yet". For
-plugins it is the account state the plugin reports. `auth.lastOkAt` is the
+plugins it is the account state the plugin reports. A plugin that implements
+`accounts.describe` (see the [plugin API](plugin-api.md#accountsdescribe))
+also lists its configured accounts without watches and sets `label`,
+`server`, `covers` and `signIn: {authorize, command?, help?}`; its `id` stays
+`<plugin>:<account>`. `auth.lastOkAt` is the
 latest complete read. `budget` is GitHub's last rate-limit snapshot for the
 server and login, or the calls a plugin account used and reserved this hour
 against its budget keys, with the manifest's `callsPerHour` as `limit`;

@@ -34,6 +34,13 @@
           "schema": {
             "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/initialize.params.schema.json#/properties/limits"
           }
+        },
+        {
+          "name": "capabilities",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/initialize.params.schema.json#/properties/capabilities"
+          }
         }
       ],
       "result": {
@@ -61,6 +68,16 @@
                 "maxItems": 5000,
                 "maxProjectionBytes": 65536
               }
+            },
+            {
+              "name": "capabilities",
+              "value": {
+                "accountsDescribe": true,
+                "authorize": true,
+                "hints": true,
+                "changeNotifications": true,
+                "ownChanges": true
+              }
             }
           ],
           "result": {
@@ -70,7 +87,13 @@
               "version": "1.0.0",
               "sources": [
                 "sample-record"
-              ]
+              ],
+              "capabilities": {
+                "accountsDescribe": true,
+                "authorize": true,
+                "hints": true,
+                "changeNotifications": true
+              }
             }
           }
         }
@@ -489,6 +512,218 @@
       "x-notification": false
     },
     {
+      "name": "accounts.describe",
+      "summary": "The configured accounts and their credential state. Capability accountsDescribe.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "deadline",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/accounts.describe.params.schema.json#/properties/deadline"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/accounts.describe.result.schema.json"
+        }
+      },
+      "examples": [
+        {
+          "name": "one account",
+          "params": [
+            {
+              "name": "deadline",
+              "value": 1764496722000
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "accounts": [
+                {
+                  "account": "local-user",
+                  "label": "local-user (sample)",
+                  "server": "sample://records",
+                  "state": "ready",
+                  "signIn": {
+                    "authorize": true,
+                    "command": [
+                      "ssw",
+                      "plugin",
+                      "run",
+                      "sample",
+                      "connect"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "authorize",
+      "summary": "Sign one account in interactively; steps for the user arrive as authorize.progress. Capability authorize.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "requestId",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.params.schema.json#/properties/requestId"
+          }
+        },
+        {
+          "name": "account",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.params.schema.json#/properties/account"
+          }
+        },
+        {
+          "name": "deadline",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.params.schema.json#/properties/deadline"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.result.schema.json"
+        }
+      },
+      "errors": [
+        {
+          "code": -32602,
+          "message": "Unknown account or no interactive sign-in"
+        },
+        {
+          "code": -32800,
+          "message": "Request cancelled"
+        }
+      ],
+      "examples": [
+        {
+          "name": "device code",
+          "params": [
+            {
+              "name": "requestId",
+              "value": "1-7"
+            },
+            {
+              "name": "account",
+              "value": "local-user"
+            },
+            {
+              "name": "deadline",
+              "value": 1764497592000
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "account": "local-user",
+              "state": "ready"
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
+      "name": "hints",
+      "summary": "Which watched sources changed since their last complete read, from a cheap provider feed. Capability hints.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/hints.params.schema.json#/properties/type"
+          }
+        },
+        {
+          "name": "groups",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/hints.params.schema.json#/properties/groups"
+          }
+        },
+        {
+          "name": "now",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/hints.params.schema.json#/properties/now"
+          }
+        },
+        {
+          "name": "deadline",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/hints.params.schema.json#/properties/deadline"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/hints.result.schema.json"
+        }
+      },
+      "examples": [
+        {
+          "name": "one changed",
+          "params": [
+            {
+              "name": "type",
+              "value": "sample-record"
+            },
+            {
+              "name": "groups",
+              "value": [
+                {
+                  "key": "sample-record:one",
+                  "locator": {
+                    "id": "one"
+                  },
+                  "account": "local-user",
+                  "lastReadAt": 1764496692000
+                }
+              ]
+            },
+            {
+              "name": "now",
+              "value": 1764496752000
+            },
+            {
+              "name": "deadline",
+              "value": 1764496767000
+            }
+          ],
+          "result": {
+            "name": "result",
+            "value": {
+              "due": [
+                "sample-record:one"
+              ],
+              "nextAt": 1764496812000
+            }
+          }
+        }
+      ],
+      "x-direction": "daemon-to-plugin",
+      "x-notification": false
+    },
+    {
       "name": "cancel",
       "summary": "Abandon a request; answer it promptly with its result or error -32800.",
       "paramStructure": "by-name",
@@ -550,6 +785,59 @@
           "required": false,
           "schema": {
             "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/account.state.params.schema.json#/properties/message"
+          }
+        }
+      ],
+      "x-direction": "plugin-to-daemon",
+      "x-notification": true
+    },
+    {
+      "name": "authorize.progress",
+      "summary": "A step of a running authorize request. Never include a token; a user code is shown, not logged.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "requestId",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.progress.params.schema.json#/properties/requestId"
+          }
+        },
+        {
+          "name": "step",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/authorize.progress.params.schema.json#/properties/step"
+          }
+        }
+      ],
+      "x-direction": "plugin-to-daemon",
+      "x-notification": true
+    },
+    {
+      "name": "sources.changed",
+      "summary": "Watched sources probably changed; the daemon reads them earlier, rate-limited. Capability changeNotifications.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/sources.changed.params.schema.json#/properties/type"
+          }
+        },
+        {
+          "name": "keys",
+          "required": true,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/sources.changed.params.schema.json#/properties/keys"
+          }
+        },
+        {
+          "name": "account",
+          "required": false,
+          "schema": {
+            "$ref": "https://raw.githubusercontent.com/cschneider/session-source-watcher/main/schemas/plugin/v1/messages/sources.changed.params.schema.json#/properties/account"
           }
         }
       ],
