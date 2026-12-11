@@ -27,7 +27,7 @@ import {
   type StructuredSupport,
 } from "../protocol/methods.js";
 import { SUPPORTED_KINDS } from "../core/evidenceKinds.js";
-import { pluginRef, type DaemonInfo } from "../protocol/methods.js";
+import { pluginRef, pruneParams, type DaemonInfo } from "../protocol/methods.js";
 import { z } from "zod";
 
 const changedParams = z.object({ after: z.number().int().min(-1), timeoutMs: z.number().int().min(0).max(25_000).optional() }).strict();
@@ -233,6 +233,9 @@ export class IpcServer {
         return this.app.wake(this.user(peer), parse(watchRef, params));
       case "watch.remove":
         return this.app.remove(this.actor(peer), parse(watchRef, params));
+      case "watch.prune":
+        // Adapters may list their own session's candidates; removing them needs user authority.
+        return this.app.prune(this.actor(peer), parse(pruneParams, params));
       case "watch.restore":
         return this.app.restore(this.actor(peer), parse(watchRef, params));
       case "watch.refresh":

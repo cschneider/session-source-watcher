@@ -12,6 +12,7 @@ export interface BindingRow {
   busy: number;
   connection_epoch: number;
   last_seen_at: number;
+  status_since: number | null;
   revision: number;
 }
 
@@ -35,6 +36,7 @@ export interface GroupRow {
   status_json: string | null;
   status_candidate: string | null;
   budget_key: string | null;
+  completed_at: number | null;
 }
 
 export interface SubscriptionRow {
@@ -60,6 +62,8 @@ export interface SubscriptionRow {
   evidence_revision: number;
   evidence_clock_json: string | null;
   structured_version: number | null;
+  end_reason: string | null;
+  ended_at: number | null;
 }
 
 export interface EventRow {

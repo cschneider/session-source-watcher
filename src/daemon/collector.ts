@@ -249,10 +249,14 @@ export class Collector {
       "SELECT * FROM subscriptions WHERE state IN ('active', 'paused') AND expires_at IS NOT NULL AND expires_at <= ?",
       now,
     );
+    for (const bindingId of this.app.sweepLifecycle(now)) this.app.emit("watches", bindingId);
     if (!expired.length) return;
     this.store.tx(() => {
       for (const subscription of expired) {
-        this.store.run("UPDATE subscriptions SET state = 'expired', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
+        this.store.run(
+          "UPDATE subscriptions SET state = 'expired', end_reason = 'expires-at', ended_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?",
+          now, subscription.id,
+        );
         this.store.run(
           "UPDATE events SET state = 'invalidated' WHERE subscription_id = ? AND state = 'pending' AND packet_id IS NULL",
           subscription.id,
@@ -848,13 +852,16 @@ export class Collector {
 
   private completeTerminal(groupId: string, subscriptions: SubscriptionRow[], affected: Set<string>): void {
     for (const subscription of subscriptions) {
-      this.store.run("UPDATE subscriptions SET state = 'completed', revision = revision + 1 WHERE id = ?", subscription.id);
+      this.store.run(
+        "UPDATE subscriptions SET state = 'completed', end_reason = 'source-finished', ended_at = ?, revision = revision + 1 WHERE id = ?",
+        this.clock.now(), subscription.id,
+      );
       affected.add(subscription.binding_id);
     }
     const remaining = this.store.get<{ n: number }>(
       "SELECT count(*) AS n FROM subscriptions WHERE group_id = ? AND state IN ('active', 'paused', 'suspended')", groupId,
     )!.n;
-    this.store.run("UPDATE collection_groups SET state = ? WHERE id = ?", remaining ? "active" : "completed", groupId);
+    this.store.run("UPDATE collection_groups SET state = ?, completed_at = ? WHERE id = ?", remaining ? "active" : "completed", remaining ? null : this.clock.now(), groupId);
     this.app.refreshCadence(groupId);
   }
 }

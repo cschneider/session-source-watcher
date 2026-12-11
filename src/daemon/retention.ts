@@ -5,8 +5,9 @@ import { RESTORE_WINDOW_MS } from "./app.js";
 const DAY = 24 * 3_600_000;
 
 /** Delete old records in dependency order. */
-export function runRetention(store: Store, now: number): void {
+export function runRetention(store: Store, now: number, finishedRetentionDays = 30): void {
   store.tx(() => {
+    deleteFinished(store, now - finishedRetentionDays * DAY);
     // 1. Closed packets whose events need nothing more, with those events.
     const packets = store.all<{ id: string }>(
       `SELECT p.id FROM packets p WHERE p.state = 'closed' AND p.closed_at < ?
@@ -53,4 +54,45 @@ export function runRetention(store: Store, now: number): void {
     store.run("DELETE FROM expected_writes WHERE expires_at < ?", now);
     store.run("DELETE FROM audit WHERE at < ?", now - 30 * DAY);
   });
+}
+
+/**
+ * Delete watches that ended (removed, expired, completed) before the cutoff, and completed
+ * collection groups no watch refers to any more. A watch whose events are still in an open
+ * packet or awaiting acknowledgment stays until delivery has finished. A group with a user
+ * tombstone keeps its row (without items, checkpoints or observations), because the tombstone
+ * names the group and stops agents from watching that source again.
+ */
+function deleteFinished(store: Store, cutoff: number): void {
+  const done = "('acknowledged', 'suppressed', 'superseded', 'invalidated')";
+  const subscriptions = store.all<{ id: string }>(
+    `SELECT s.id FROM subscriptions s
+     WHERE s.state IN ('removed', 'expired', 'completed') AND COALESCE(s.ended_at, s.created_at) < ?
+       AND NOT EXISTS (SELECT 1 FROM events e LEFT JOIN packets p ON p.id = e.packet_id
+         WHERE e.subscription_id = s.id AND (e.state NOT IN ${done} OR (p.id IS NOT NULL AND p.state <> 'closed')))`,
+    cutoff,
+  );
+  for (const { id } of subscriptions) {
+    store.run("DELETE FROM events WHERE subscription_id = ?", id);
+    // Observations scoped to this watch; one another watch's event still points at stays, unscoped.
+    store.run("DELETE FROM observations WHERE subscription_id = ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.observation_id = observations.id)", id);
+    store.run("UPDATE observations SET subscription_id = NULL WHERE subscription_id = ?", id);
+    store.run("DELETE FROM subscriptions WHERE id = ?", id);
+  }
+  // Agent tombstones enforce nothing once their undo window has passed; user tombstones stay.
+  store.run("DELETE FROM tombstones WHERE removed_by <> 'user' AND removed_at < ?", cutoff);
+  const groups = store.all<{ id: string; kept: number }>(
+    `SELECT g.id, EXISTS (SELECT 1 FROM tombstones t WHERE t.group_id = g.id) AS kept FROM collection_groups g
+     WHERE g.state = 'completed' AND COALESCE(g.completed_at, 0) < ?
+       AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id)`,
+    cutoff,
+  );
+  for (const group of groups) {
+    store.run("DELETE FROM events WHERE observation_id IN (SELECT id FROM observations WHERE group_id = ?)", group.id);
+    store.run("DELETE FROM observations WHERE group_id = ?", group.id);
+    store.run("DELETE FROM items WHERE group_id = ?", group.id);
+    store.run("DELETE FROM checkpoints WHERE group_id = ?", group.id);
+    store.run("DELETE FROM expected_writes WHERE group_id = ?", group.id);
+    if (!group.kept) store.run("DELETE FROM collection_groups WHERE id = ?", group.id);
+  }
 }

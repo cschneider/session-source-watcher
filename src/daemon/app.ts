@@ -8,6 +8,8 @@ import type {
   AckParams,
   BindParams,
   PendingView,
+  PruneParams,
+  PruneResult,
   WatchAddParams,
   WatchRef,
   WatchUpdateParams,
@@ -162,9 +164,11 @@ export class App {
       );
       if (existing) {
         this.store.run(
-          `UPDATE bindings SET status = CASE WHEN status = 'archived' THEN 'archived' ELSE 'connected' END,
+          `UPDATE bindings SET status = CASE WHEN status IN ('archived', 'done') THEN status ELSE 'connected' END,
+             status_since = CASE WHEN status IN ('archived', 'done', 'connected') THEN status_since ELSE ? END,
              tier = ?, label = COALESCE(?, label), connection_epoch = connection_epoch + 1, last_seen_at = ?, revision = revision + 1
            WHERE id = ?`,
+          now,
           params.tier,
           params.label,
           now,
@@ -174,8 +178,8 @@ export class App {
       }
       const id = ulid(now);
       this.store.run(
-        `INSERT INTO bindings (id, harness, host_id, native_session_id, label, tier, status, busy, connection_epoch, last_seen_at, revision)
-         VALUES (?, ?, ?, ?, ?, ?, 'connected', 0, 1, ?, 1)`,
+        `INSERT INTO bindings (id, harness, host_id, native_session_id, label, tier, status, busy, connection_epoch, last_seen_at, revision, status_since)
+         VALUES (?, ?, ?, ?, ?, ?, 'connected', 0, 1, ?, 1, ?)`,
         id,
         params.harness,
         params.hostId,
@@ -183,41 +187,61 @@ export class App {
         params.label,
         params.tier,
         now,
+        now,
       );
       return { bindingId: id, epoch: 1 };
     });
   }
 
-  lifecycle(bindingId: string, state: "connected" | "busy" | "idle" | "disconnected" | "archived" | "resumed"): void {
+  lifecycle(bindingId: string, state: "connected" | "busy" | "idle" | "disconnected" | "archived" | "done" | "resumed"): void {
     const now = this.clock.now();
+    // Archived and done sessions keep their watches suspended; both share the archived expiry clock.
+    const resume = () => {
+      this.store.run("UPDATE bindings SET status = 'connected', status_since = CASE WHEN status = 'connected' THEN status_since ELSE ? END, last_seen_at = ? WHERE id = ?", now, now, bindingId);
+      this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE binding_id = ? AND state = 'suspended'", bindingId);
+    };
+    let watchesChanged = state === "archived" || state === "done" || state === "resumed";
     this.store.tx(() => {
       switch (state) {
         case "busy":
+          // A new turn in a done session means it continues.
+          if (this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done") {
+            resume();
+            watchesChanged = true;
+          }
+          this.store.run("UPDATE bindings SET busy = 1, last_seen_at = ? WHERE id = ?", now, bindingId);
+          break;
         case "idle":
-          this.store.run("UPDATE bindings SET busy = ?, last_seen_at = ? WHERE id = ?", state === "busy" ? 1 : 0, now, bindingId);
+          this.store.run("UPDATE bindings SET busy = 0, last_seen_at = ? WHERE id = ?", now, bindingId);
           break;
         case "connected":
-          this.store.run("UPDATE bindings SET status = 'connected', last_seen_at = ? WHERE id = ? AND status <> 'archived'", now, bindingId);
+          this.store.run("UPDATE bindings SET status = 'connected', status_since = CASE WHEN status = 'connected' THEN status_since ELSE ? END, last_seen_at = ? WHERE id = ? AND status NOT IN ('archived', 'done')", now, now, bindingId);
           break;
         case "disconnected":
           this.store.run(
-            "UPDATE bindings SET status = CASE WHEN status = 'archived' THEN 'archived' ELSE 'disconnected' END, busy = 0, last_seen_at = ? WHERE id = ?",
+            `UPDATE bindings SET status = CASE WHEN status IN ('archived', 'done') THEN status ELSE 'disconnected' END,
+               status_since = CASE WHEN status IN ('archived', 'done', 'disconnected') THEN status_since ELSE ? END, busy = 0, last_seen_at = ? WHERE id = ?`,
+            now,
             now,
             bindingId,
           );
           break;
         case "archived":
-          this.store.run("UPDATE bindings SET status = 'archived', busy = 0, last_seen_at = ? WHERE id = ?", now, bindingId);
+        case "done":
+          // Archiving a done session keeps the expiry clock it started when it was marked done.
+          this.store.run(
+            "UPDATE bindings SET status = ?, status_since = CASE WHEN status IN ('archived', 'done') THEN status_since ELSE ? END, busy = 0, last_seen_at = ? WHERE id = ?",
+            state, now, now, bindingId,
+          );
           this.store.run("UPDATE subscriptions SET state = 'suspended', revision = revision + 1 WHERE binding_id = ? AND state = 'active'", bindingId);
           break;
         case "resumed":
-          this.store.run("UPDATE bindings SET status = 'connected', last_seen_at = ? WHERE id = ?", now, bindingId);
-          this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE binding_id = ? AND state = 'suspended'", bindingId);
+          resume();
           break;
       }
     });
     this.emit("binding", bindingId);
-    if (state === "archived" || state === "resumed") this.emit("watches", bindingId);
+    if (watchesChanged) this.emit("watches", bindingId);
   }
 
   resolveBinding(actor: Actor, session: string | undefined): BindingRow {
@@ -369,7 +393,7 @@ export class App {
       }
       if (group.state === "completed" || group.health === "blocked") {
         this.store.run(
-          "UPDATE collection_groups SET state = 'active', terminal = NULL, health = 'stale', failures = 0, next_run_at = ? WHERE id = ?",
+          "UPDATE collection_groups SET state = 'active', terminal = NULL, completed_at = NULL, health = 'stale', failures = 0, next_run_at = ? WHERE id = ?",
           now,
           group.id,
         );
@@ -388,7 +412,7 @@ export class App {
       if (existing && !expired && (delivery === "structured" || existing.state !== "completed")) {
         return { subscription: existing, created: false };
       }
-      if (existing) this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1 WHERE id = ?", existing.id);
+      if (existing) this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1, end_reason = 'replaced', ended_at = ? WHERE id = ?", now, existing.id);
 
       const tombstone = this.store.get<{ removed_by: string }>(
         "SELECT removed_by FROM tombstones WHERE binding_id = ? AND group_id = ?",
@@ -524,6 +548,102 @@ export class App {
       }
     }
     this.store.run("UPDATE subscriptions SET baselined_at = ? WHERE id = ?", now, subscription.id);
+  }
+
+  /** A completed group polls again once one of its watches is live again. */
+  reopenGroup(groupId: string, now: number): void {
+    this.store.run(
+      "UPDATE collection_groups SET state = 'active', terminal = NULL, completed_at = NULL, health = 'stale', failures = 0, next_run_at = ? WHERE id = ? AND state = 'completed'",
+      now, groupId,
+    );
+  }
+
+  /**
+   * Expire watches of sessions archived or disconnected for too long, and complete groups no
+   * watch needs once removals can no longer be undone. Returns the bindings whose watches changed.
+   */
+  sweepLifecycle(now: number): Set<string> {
+    const day = 86_400_000;
+    const affected = new Set<string>();
+    const rules: Array<[string, string, string, number]> = [
+      ["archived", "'suspended'", "session-archived", this.settings.archivedWatchExpiryDays],
+      ["done", "'suspended'", "session-done", this.settings.archivedWatchExpiryDays],
+      ["disconnected", "'active', 'paused'", "session-gone", this.settings.disconnectedWatchExpiryDays],
+    ];
+    this.store.tx(() => {
+      for (const [status, states, reason, days] of rules) {
+        const rows = this.store.all<SubscriptionRow>(
+          `SELECT s.* FROM subscriptions s JOIN bindings b ON b.id = s.binding_id
+           WHERE b.status = ? AND COALESCE(b.status_since, b.last_seen_at) <= ? AND s.state IN (${states})`,
+          status, now - days * day,
+        );
+        for (const subscription of rows) {
+          this.store.run(
+            "UPDATE subscriptions SET state = 'expired', end_reason = ?, ended_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?",
+            reason, now, subscription.id,
+          );
+          this.invalidateUnsent(subscription.id);
+          this.audit({ role: "user" }, "watch.expire", subscription.id, { reason });
+          this.refreshCadence(subscription.group_id);
+          affected.add(subscription.binding_id);
+        }
+      }
+      this.store.run(
+        `UPDATE collection_groups SET state = 'completed', completed_at = ?, lease_owner = NULL, lease_until = NULL
+         WHERE state <> 'completed'
+           AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = collection_groups.id
+             AND (s.state IN ('active', 'paused', 'suspended') OR COALESCE(s.ended_at, s.created_at) > ?))`,
+        now, now - RESTORE_WINDOW_MS,
+      );
+    });
+    return affected;
+  }
+
+  /** Watches no longer needed: of long-archived or disconnected sessions, or already finished. */
+  prune(actor: Actor, params: PruneParams): PruneResult {
+    const dryRun = params.dryRun ?? true;
+    if (!dryRun && actor.role !== "user") throw refuse("Only the user can prune watches.", ERR.unauthorized);
+    const binding = actor.role === "agent" || params.session !== undefined ? this.resolveBinding(actor, params.session) : undefined;
+    const now = this.clock.now();
+    const before = now - (params.olderThan ? parseDuration(params.olderThan) : 0);
+    const rows = this.store.all<SubscriptionRow & { b_status: string; since: number; source_key: string; source_url: string; source_type: string }>(
+      `SELECT s.*, b.status AS b_status, COALESCE(b.status_since, b.last_seen_at) AS since, g.source_key, g.source_url, g.source_type
+       FROM subscriptions s JOIN bindings b ON b.id = s.binding_id JOIN collection_groups g ON g.id = s.group_id
+       WHERE s.state <> 'removed' AND (? IS NULL OR s.binding_id = ?)
+         AND (? IS NULL OR g.source_key = ? OR g.source_url = ? OR s.id = ? OR s.id LIKE '%' || upper(?))
+       ORDER BY s.created_at`,
+      binding?.id ?? null, binding?.id ?? null,
+      params.source ?? null, params.source ?? null, params.source ?? null, params.source ?? null,
+      (params.source ?? "").replace(/^w-/, ""),
+    );
+    const candidates: PruneResult["candidates"] = {};
+    const chosen: Array<[typeof rows[number], string]> = [];
+    for (const row of rows) {
+      let reason: string | undefined;
+      let since = row.since;
+      if (row.state === "expired" || row.state === "completed") {
+        reason = "finished";
+        since = row.ended_at ?? row.created_at;
+      } else if (row.b_status === "archived") reason = "session-archived";
+      else if (row.b_status === "done") reason = "session-done";
+      else if (row.b_status === "disconnected") reason = "session-gone";
+      if (!reason || since > before) continue;
+      (candidates[reason] ??= []).push({
+        watch: watchLabel(row.id), session: row.binding_id, source: sourceLabel(row.source_key, row.source_url, row.source_type),
+        state: row.state, ...(row.end_reason ? { endReason: row.end_reason } : {}), since: iso(since)!,
+      });
+      chosen.push([row, reason]);
+    }
+    if (dryRun) return { dryRun, candidates, removed: 0 };
+    const bindings = new Set<string>();
+    this.store.tx(() => {
+      for (const [row, reason] of chosen) {
+        this.removeSubscription(actor, row.binding_id, row, `pruned:${reason}`);
+        bindings.add(row.binding_id);
+      }
+    });
+    for (const id of bindings) this.emit("watches", id);
+    return { dryRun, candidates, removed: chosen.length };
   }
 
   refreshCadence(groupId: string): void {
@@ -663,7 +783,19 @@ export class App {
     const label = this.store.tx(() => {
       const subscription = this.findSubscription(binding, params.watch);
       this.checkRevision(subscription, params.expectedRevision);
-      this.store.run("UPDATE subscriptions SET state = 'removed', generation = generation + 1, revision = revision + 1 WHERE id = ?", subscription.id);
+      return this.removeSubscription(actor, binding.id, subscription, "removed");
+    });
+    this.emit("watches", binding.id);
+    return { removed: label };
+  }
+
+  /** Remove a watch so that the same kind of actor can restore it within the undo window. */
+  private removeSubscription(actor: Actor, bindingId: string, subscription: SubscriptionRow, reason: string): string {
+    {
+      this.store.run(
+        "UPDATE subscriptions SET state = 'removed', generation = generation + 1, revision = revision + 1, end_reason = ?, ended_at = ? WHERE id = ?",
+        reason, this.clock.now(), subscription.id,
+      );
       // Unsent changes are held, not discarded, so Undo can bring all of them back; retention
       // discards them once the undo window has passed.
       this.store.run(
@@ -673,17 +805,15 @@ export class App {
       this.store.run(
         `INSERT INTO tombstones (binding_id, group_id, removed_by, removed_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (binding_id, group_id) DO UPDATE SET removed_by = excluded.removed_by, removed_at = excluded.removed_at`,
-        binding.id,
+        bindingId,
         subscription.group_id,
         actor.role,
         this.clock.now(),
       );
       this.refreshCadence(subscription.group_id);
-      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state });
+      this.audit(actor, "watch.remove", subscription.id, { previous: subscription.state, previousReason: subscription.end_reason, reason });
       return watchLabel(subscription.id);
-    });
-    this.emit("watches", binding.id);
-    return { removed: label };
+    }
   }
 
   /**
@@ -710,9 +840,14 @@ export class App {
       if (!removal || removal.at < now - RESTORE_WINDOW_MS || removal.actor !== name) {
         throw refuse(`The removal of ${watchLabel(subscription.id)} can no longer be undone.`, ERR.refused);
       }
-      const detail = json<{ previous?: string }>(removal.detail_json, {});
-      const previous = ["active", "paused", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
-      this.store.run("UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?", previous, subscription.id);
+      const detail = json<{ previous?: string; previousReason?: string | null }>(removal.detail_json, {});
+      const previous = ["active", "paused", "suspended", "completed", "expired"].includes(detail.previous ?? "") ? detail.previous! : "active";
+      const live = ["active", "paused", "suspended"].includes(previous);
+      this.store.run(
+        "UPDATE subscriptions SET state = ?, generation = generation + 1, revision = revision + 1, end_reason = ?, ended_at = ? WHERE id = ?",
+        previous, live ? null : detail.previousReason ?? null, live ? null : subscription.ended_at, subscription.id,
+      );
+      if (live) this.reopenGroup(subscription.group_id, now);
       const generation = this.store.get<{ generation: number }>("SELECT generation FROM subscriptions WHERE id = ?", subscription.id)!.generation;
       this.store.run(
         `UPDATE events SET state = 'superseded'
@@ -873,6 +1008,7 @@ export class App {
       } : {}),
       origin: subscription.origin as "user" | "agent",
       reason: subscription.reason,
+      ...(subscription.end_reason ? { endReason: subscription.end_reason } : {}),
       state: subscription.state,
       health: group.health,
       revision: subscription.revision,
@@ -926,8 +1062,9 @@ export class App {
            (SELECT a.actor FROM audit a WHERE a.subscription_id = w.id AND a.action = 'watch.remove' ORDER BY a.at DESC, a.id DESC LIMIT 1) AS removal_actor
          FROM tombstones t JOIN collection_groups g ON g.id = t.group_id
          LEFT JOIN subscriptions w ON w.id = (SELECT s.id FROM subscriptions s WHERE s.binding_id = t.binding_id AND s.group_id = t.group_id AND s.state = 'removed' ORDER BY s.id DESC LIMIT 1)
-         WHERE t.binding_id = ? ORDER BY t.removed_at DESC LIMIT 20`,
+         WHERE t.binding_id = ? AND t.removed_at >= ? ORDER BY t.removed_at DESC LIMIT 20`,
         binding.id,
+        this.clock.now() - RESTORE_WINDOW_MS,
       )
       .map((row) => ({
         source: sourceLabel(row.source_key, row.source_url, row.source_type),
@@ -1099,6 +1236,9 @@ export class App {
     return {
       sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
       watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
+      expiredWatches: Object.fromEntries(this.store.all<{ reason: string; n: number }>(
+        "SELECT COALESCE(end_reason, 'unknown') AS reason, count(*) AS n FROM subscriptions WHERE state = 'expired' GROUP BY 1",
+      ).map((row) => [row.reason, row.n])),
       // The collector polls only groups with an active watch; any other group is idle until one resumes.
       collectors,
       overdueCollectors: collectors.filter((c) => c.overdue).length,
@@ -1142,3 +1282,11 @@ export function coverageText(checkpoints: CheckpointRow[]): string {
 }
 
 export type { ItemWrite };
+
+/** Parse a duration such as 90s, 30m, 12h or 7d into milliseconds. */
+export function parseDuration(text: string): number {
+  const match = /^(\d+)\s*([smhdw])$/.exec(text.trim());
+  if (!match) throw refuse(`Invalid duration "${text}"; use a number with s, m, h, d or w.`);
+  const unit = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[match[2] as "s" | "m" | "h" | "d" | "w"];
+  return Number(match[1]) * unit;
+}

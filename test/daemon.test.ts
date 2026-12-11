@@ -1119,3 +1119,145 @@ it("wakes a watch-list client waiting in watch.changed when a read is committed"
     await h.cleanup();
   }
 });
+
+describe("watch lifecycle cleanup", () => {
+  const DAY = 86_400_000;
+  type Listed = { watches: WatchView[]; removed: Array<{ watch?: string }> };
+  async function userWatch(cli: Connection, source = "test://pr"): Promise<WatchView> {
+    return cli.request<WatchView>("watch.add", { session: adapter.bindingId, source });
+  }
+  const listed = async (cli: Connection) => cli.request<Listed>("watch.list", { session: adapter.bindingId });
+  const groupState = () => h.daemon.store.get<{ state: string }>("SELECT state FROM collection_groups")?.state;
+
+  it("expires an archived session's watches after 7 days, and resuming before that reactivates them", async () => {
+    const cli = await user(h.paths);
+    try {
+      await userWatch(cli);
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(6 * DAY);
+      await h.daemon.collect();
+      assert.equal((await listed(cli)).watches[0]?.state, "suspended");
+      await adapter.request("session.lifecycle", { state: "resumed" });
+      assert.equal((await listed(cli)).watches[0]?.state, "active");
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(7 * DAY + 1000);
+      await h.daemon.collect();
+      const watch = (await listed(cli)).watches[0]!;
+      assert.equal(watch.state, "expired");
+      assert.equal(watch.endReason, "session-archived");
+      const status = await cli.request<{ expiredWatches: Record<string, number> }>("status");
+      assert.equal(status.expiredWatches["session-archived"], 1);
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("suspends a done session's watches, reactivates them on a new turn, and expires them on the archived clock", async () => {
+    const cli = await user(h.paths);
+    try {
+      await userWatch(cli);
+      await adapter.request("session.lifecycle", { state: "done" });
+      assert.equal((await listed(cli)).watches[0]?.state, "suspended");
+      h.clock.advance(3 * DAY);
+      await adapter.request("session.lifecycle", { state: "busy" });
+      assert.equal((await listed(cli)).watches[0]?.state, "active");
+      await adapter.request("session.lifecycle", { state: "done" });
+      h.clock.advance(5 * DAY);
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(2 * DAY + 1000);
+      await h.daemon.collect();
+      const watch = (await listed(cli)).watches[0]!;
+      assert.equal(watch.state, "expired", "archiving a done session keeps its expiry clock");
+      assert.equal(watch.endReason, "session-archived");
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("expires the watches of a session disconnected for 14 days", async () => {
+    const cli = await user(h.paths);
+    try {
+      await userWatch(cli);
+      await adapter.request("session.lifecycle", { state: "disconnected" });
+      h.clock.advance(13 * DAY);
+      await h.daemon.collect();
+      assert.equal((await listed(cli)).watches[0]?.state, "active");
+      h.clock.advance(DAY + 1000);
+      await h.daemon.collect();
+      const watch = (await listed(cli)).watches[0]!;
+      assert.equal(watch.state, "expired");
+      assert.equal(watch.endReason, "session-gone");
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("completes a group no watch needs once the undo window passed, and reopens it when a watch returns", async () => {
+    const watch = await addWatch();
+    await cycle();
+    await adapter.request("watch.remove", { watch: watch.label });
+    await h.daemon.collect();
+    assert.equal(groupState(), "active", "a removal that can be undone keeps the group");
+    assert.equal((await adapter.request<Listed>("watch.list")).removed.length, 1);
+    h.clock.advance(61_000);
+    await h.daemon.collect();
+    assert.equal(groupState(), "completed");
+    assert.equal((await adapter.request<Listed>("watch.list")).removed.length, 0, "a removal that can no longer be undone is hidden");
+    const again = await addWatch();
+    assert.equal(again.state, "active");
+    assert.equal(groupState(), "active");
+    h.source.items = [h.source.comment("9", "new")];
+    h.clock.advance(61_000);
+    await cycle();
+    assert.ok(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM checkpoints")!.n > 0, "the reopened group is read again");
+  });
+
+  it("restores a watch removed by prune within the undo window, reopening its group", async () => {
+    const cli = await user(h.paths);
+    try {
+      await userWatch(cli);
+      await adapter.request("session.lifecycle", { state: "archived" });
+      h.clock.advance(2 * DAY);
+      const preview = await adapter.request<{ candidates: Record<string, unknown[]> }>("watch.prune", {});
+      assert.equal(preview.candidates["session-archived"]?.length, 1);
+      await assert.rejects(adapter.request("watch.prune", { dryRun: false }), /Only the user/);
+      assert.equal((await cli.request<{ candidates: Record<string, unknown[]> }>("watch.prune", { olderThan: "3d" })).candidates["session-archived"], undefined);
+      const applied = await cli.request<{ removed: number }>("watch.prune", { dryRun: false, olderThan: "1d" });
+      assert.equal(applied.removed, 1);
+      const removed = (await listed(cli)).removed[0]!;
+      const restored = await cli.request<WatchView>("watch.restore", { session: adapter.bindingId, watch: removed.watch });
+      assert.equal(restored.state, "suspended");
+      assert.equal(restored.endReason, undefined);
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("deletes finished watches and completed groups after 30 days but keeps a user tombstone's group", async () => {
+    const cli = await user(h.paths);
+    try {
+      await addWatch("test://a");
+      await userWatch(cli, "test://b");
+      await cycle();
+      const watches = (await listed(cli)).watches;
+      const a = watches.find((w) => w.source.key === "test/a");
+      const b = watches.find((w) => w.source.key === "test/b");
+      await adapter.request("watch.remove", { watch: a!.label });
+      await cli.request("watch.remove", { session: adapter.bindingId, watch: b!.label });
+      h.clock.advance(61_000);
+      await h.daemon.collect();
+      runRetention(h.daemon.store, h.clock.now());
+      assert.equal(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM subscriptions")!.n, 2, "kept within 30 days");
+      h.clock.advance(31 * DAY);
+      runRetention(h.daemon.store, h.clock.now());
+      const store = h.daemon.store;
+      assert.equal(store.get<{ n: number }>("SELECT count(*) AS n FROM subscriptions")!.n, 0);
+      assert.deepEqual(store.all<{ source_key: string }>("SELECT source_key FROM collection_groups").map((g) => g.source_key), ["test/b"]);
+      assert.equal(store.get<{ n: number }>("SELECT count(*) AS n FROM tombstones")!.n, 1);
+      assert.equal(store.get<{ n: number }>("SELECT count(*) AS n FROM observations")!.n, 0);
+      await assert.rejects(addWatch("test://b"), /user removed/, "agents still cannot re-add a source the user removed");
+    } finally {
+      cli.close();
+    }
+  });
+});

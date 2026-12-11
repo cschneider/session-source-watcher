@@ -13,6 +13,12 @@ const settingsSchema = z.object({
   /** Absolute path of a plugin list; the daemon keeps each listed plugin at its published release. */
   pluginList: z.string().regex(/^\//, "pluginList must be an absolute path").optional(),
   pluginSyncHours: z.number().int().min(1).max(168).default(6),
+  /** Days a watch of an archived session stays suspended before it expires. */
+  archivedWatchExpiryDays: z.number().int().min(1).max(365).default(7),
+  /** Days without reconnect after which the watches of a disconnected session expire. */
+  disconnectedWatchExpiryDays: z.number().int().min(1).max(365).default(14),
+  /** Days removed, expired and completed watches and completed collectors are kept before deletion. */
+  finishedWatchRetentionDays: z.number().int().min(1).max(3650).default(30),
 }).strict();
 
 export type Settings = z.infer<typeof settingsSchema>;

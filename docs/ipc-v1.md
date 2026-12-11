@@ -43,10 +43,10 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | --- | --- | --- | --- |
 | `hello` | Any before authentication | See handshake | Protocol, connection ID, release |
 | `session.bind` | Adapter | `{harness, hostId, nativeSessionId, label?, tier, capabilities?}`; tier is `message`, `next-turn` or `pull` | `{bindingId, epoch, capabilities?}` |
-| `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived` or `resumed` | `{ok: true}` |
+| `session.lifecycle` | Bound adapter | `{state}`: `connected`, `busy`, `idle`, `disconnected`, `archived`, `done` or `resumed`. `archived` and `done` suspend the session's watches and start one shared expiry clock (`archivedWatchExpiryDays`); `resumed` reactivates them, and so does `busy` for a done session. An adapter reports `done` only from a host signal and does not send `resumed` while the host still considers the session done | `{ok: true}` |
 | `sessions.list` | CLI/UI | None | Array of `{id, harness, session, label, status, lastSeen, watches}` |
 | `daemon.info` | Authenticated | None | `DaemonInfo` in `methods.ts`: `{release, protocol, pid, node, startedAt, uptimeS, clients, settings}`; `settings` are the effective values of `settings.json` after defaults |
-| `status` | Authenticated | None | `{release, sessions, watches, collectors, overdueCollectors, budgets, callBudgets, plugins, openPackets, clients}`; a polled collector has `overdue: true` when `nextRun` is older than max(cadence, 60 s) and no read lease is live; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled |
+| `status` | Authenticated | None | `{release, sessions, watches, expiredWatches, collectors, overdueCollectors, budgets, callBudgets, plugins, openPackets, clients}`; a polled collector has `overdue: true` when `nextRun` is older than max(cadence, 60 s) and no read lease is live; a collector with no active watch has `state: "idle"` and `nextRun: null`, since only groups with an active watch are polled. `expiredWatches` counts expired watches by `endReason` |
 | `source.read` | CLI/UI | `{source}` | `SourceEvidence` (see below) |
 | `source.observe` | CLI/UI | `{type, key}` | `{ok: true}` |
 | `source.unobserve` | CLI/UI | `{type, key}` | `{removed: boolean}` |
@@ -57,8 +57,9 @@ by the daemon; abbreviated IDs must resolve uniquely in that binding.
 | `watch.wake` | CLI/UI | `ref`; restarts the polling window for an active watch whose source supports active polling; permits a throttled retry of GitHub auth failures with current credentials | Watch view |
 | `watch.remove` | Bound adapter or CLI/UI | `ref` | `{removed}` |
 | `watch.restore` | Original remover | `ref`; undo a recent removal | Watch view |
+| `watch.prune` | Bound adapter (dry run, own session) or CLI/UI | `{dryRun?, session?, source?, olderThan?}`; `dryRun` defaults to `true`, only CLI/UI may pass `false`. `source` is a source key or URL, or a watch ID; `olderThan` a duration such as `12h` or `7d`, measured from the archive, done mark or disconnect, or for finished watches from their end | `PruneResult` in `methods.ts`: `{dryRun, candidates, removed}`; candidates grouped by `session-archived`, `session-done`, `session-gone` and `finished`. Applied removals are undoable with `watch.restore` like `watch.remove` |
 | `watch.refresh` | Bound adapter or CLI/UI | `scope`; brings eligible collectors forward, throttled per binding and authority (10 s). CLI/UI can retry GitHub auth failures; adapters preserve auth backoff. Rate-limit backoff is always preserved | `{refreshed}`; number scheduled, not a read result |
-| `watch.list` | Bound adapter or CLI/UI | `scope` | `{watches, removed}`; see `WatchView` in `methods.ts`; at most 20 tombstones shown |
+| `watch.list` | Bound adapter or CLI/UI | `scope` | `{watches, removed}`; see `WatchView` in `methods.ts`. A stopped watch carries `endReason` (`session-archived`, `session-done`, `session-gone`, `expires-at`, `source-finished`, `removed`, `pruned:<reason>`, `replaced`). `removed` lists only removals still within the one-minute undo window, at most 20 |
 | `watch.pending` | Bound adapter or CLI/UI | `scope` | `{events, packets, history}`; see `PendingView` in `methods.ts` |
 | `watch.ack` | Bound structured adapter | `{packet, events, outcome: "handled"}`; all packet event IDs required | `{assessed, packetClosed}` (legacy wire field names) |
 | `packet.progress` | Bound adapter | `{packet, epoch, status, receipt?, reason?}` | `{ok: true}`; stale epochs and closed packets may be ignored |

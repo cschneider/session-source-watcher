@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { connectDaemon } from "../protocol/client.js";
 import type { Connection } from "../protocol/connection.js";
-import type { PendingView, SourceEvidence, WatchView } from "../protocol/methods.js";
+import type { PendingView, PruneResult, SourceEvidence, WatchView } from "../protocol/methods.js";
 import { activation, setActivation } from "../protocol/activation.js";
 import { resolvePaths } from "../protocol/paths.js";
 import { mappedAccount } from "../sources/github/api.js";
@@ -30,6 +30,9 @@ Commands:
   resume <watch> [--session <id>]      Resume a watch
   remove <watch> [--session <id>]      Remove a watch; agents cannot re-add it
   pending [--session <id>]             Updates awaiting delivery and delivery gaps
+  prune [--apply] [--session <id>] [--source <url|watch>] [--older-than <7d>]
+                                       List (or with --apply remove, undoable) watches of
+                                       archived, done or gone sessions and finished watches
   accounts [set <scope> <login> | clear <scope>]
                                        GitHub CLI account per host or host/owner
   plugin <install|enable|disable|remove|list|run|check> ...
@@ -273,6 +276,9 @@ async function main(argv: string[]): Promise<void> {
       changes: { type: "string" },
       reason: { type: "string" },
       json: { type: "boolean" },
+      apply: { type: "boolean" },
+      source: { type: "string" },
+      "older-than": { type: "string" },
       detach: { type: "boolean" },
       "no-idle-exit": { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -352,6 +358,20 @@ async function main(argv: string[]): Promise<void> {
         out(await connection.request(`watch.${command}`, { session, watch: argument }), (result: unknown) => console.log(JSON.stringify(result)));
         break;
       }
+      case "prune": {
+        const params = { session, source: values.source, olderThan: values["older-than"] };
+        const preview = await connection.request<PruneResult>("watch.prune", { ...params, dryRun: true });
+        const total = Object.values(preview.candidates).reduce((n, list) => n + list.length, 0);
+        if (!values.apply || !total) {
+          out(preview, printPrune);
+          break;
+        }
+        printPrune(preview);
+        await confirm(`Remove these ${total} watches?`);
+        out(await connection.request<PruneResult>("watch.prune", { ...params, dryRun: false }), (result: PruneResult) =>
+          console.log(`Removed ${result.removed} watches; each can be restored for a minute.`));
+        break;
+      }
       default:
         throw new Error(`Unknown command "${command}".\n\n${USAGE}`);
     }
@@ -364,3 +384,16 @@ main(process.argv.slice(2)).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });
+
+function printPrune(result: PruneResult): void {
+  const reasons = Object.entries(result.candidates);
+  if (!reasons.length) {
+    console.log("Nothing to prune.");
+    return;
+  }
+  for (const [reason, list] of reasons) {
+    console.log(`${reason} (${list.length})`);
+    for (const c of list) console.log(`  ${c.watch}  ${c.state}${c.endReason ? ` (${c.endReason})` : ""}  since ${c.since}  ${c.source}  session ${c.session}`);
+  }
+  if (result.dryRun) console.log("Dry run; add --apply to remove them.");
+}

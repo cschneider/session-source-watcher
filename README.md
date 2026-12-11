@@ -236,6 +236,28 @@ Two optional keys keep plugins current. `pluginList` is the absolute path of a p
 list, and `pluginSyncHours` (1–168, default 6) is how often the daemon syncs it; see
 [published releases and plugin lists](docs/plugin-api.md#published-releases-and-plugin-lists).
 
+### Watch lifecycle settings
+
+Three optional keys, in whole days, decide when watches stop and when finished
+records are deleted:
+
+- `archivedWatchExpiryDays` (1–365, default 7): watches of an archived session, or
+  of a session marked done, stay suspended this long and then expire with reason
+  `session-archived` or `session-done`. Resuming the session, or a new turn in a done
+  session, reactivates them before that. Archiving a done session keeps its clock.
+- `disconnectedWatchExpiryDays` (1–365, default 14): watches of a session that has
+  not reconnected for this long expire with reason `session-gone`.
+- `finishedWatchRetentionDays` (1–3,650, default 30): removed, expired and completed
+  watches, and collectors no watch needs any more, are deleted after this long,
+  once their pending deliveries have finished.
+
+A collector stops polling and completes once none of its watches is active, paused
+or suspended and no removal can still be undone; adding or restoring a watch reopens
+it. The record that the user removed a watch is kept, with its collector's row but
+without its data, so agents still cannot watch that source again. `ssw prune` lists
+watches no longer needed and, with `--apply`, removes them; each removal can be
+undone for a minute like any other.
+
 Omitted values use the defaults shown. Invalid JSON, unknown keys and out-of-range
 values prevent the daemon from starting; the startup error identifies the file.
 Settings are read on daemon startup, so restart the daemon to apply changes.
