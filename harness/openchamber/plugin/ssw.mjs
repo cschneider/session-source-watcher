@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.30" : "dev";
+    RELEASE = true ? "0.6.31" : "dev";
   }
 });
 
@@ -18397,9 +18397,9 @@ var init_registry = __esm({
         throw new Error(failure ?? `Unsupported source: ${input}`);
       }
       /**
-       * Of the plugin types whose URL patterns match, the one to canonicalize with. Each plugin with
-       * matching types chooses among them through `recognize`; a plugin that does not answer it gets
-       * its first matching type. When several plugins, or several types without a choice, claim the
+       * Of the plugin types whose URL patterns match, the one to canonicalize with. A plugin with
+       * several matching types chooses among them through `recognize`; a plugin that does not answer
+       * it, or does not answer in time, gets its first matching type. When several plugins, or several types without a choice, claim the
        * URL, the first wins and a warning names them.
        */
       async claim(matching, url2, signal) {
@@ -18407,7 +18407,18 @@ var init_registry = __esm({
         for (const adapter of matching) byPlugin.set(adapter.plugin, [...byPlugin.get(adapter.plugin) ?? [], adapter]);
         const claimed = [];
         for (const [plugin, types] of byPlugin) {
-          const answer = await types[0].recognize?.(url2, signal);
+          if (types.length === 1) {
+            claimed.push(types[0]);
+            continue;
+          }
+          let answer;
+          try {
+            answer = await types[0].recognize?.(url2, signal);
+          } catch {
+            this.warn(`Plugin ${plugin} did not answer recognize; using ${types[0].type}`);
+            claimed.push(types[0]);
+            continue;
+          }
           if (answer === null) continue;
           if (answer === void 0) {
             if (types.length > 1) this.warn(`Plugin ${plugin} types ${types.map((adapter) => adapter.type).join(", ")} all match a URL; using ${types[0].type}`);
@@ -21208,22 +21219,22 @@ function completionDatabase(env = process.env, platform2 = process.platform, hom
   }
   return join13(directory, "completion.sqlite");
 }
-function outcomeKey(db, binding) {
-  const session = db.prepare("SELECT harness FROM sessions WHERE session = ?").get(binding.native_session_id);
-  if (session?.harness && session.harness !== binding.harness) return void 0;
-  const row = db.prepare("SELECT body FROM records WHERE session = ?").get(binding.native_session_id);
-  if (!row?.body) return "";
+function outcomeOf2(body2) {
+  if (!body2) return { key: "" };
   try {
-    const outcome = JSON.parse(row.body).outcome;
-    return outcome ? `${String(outcome.kind)}@${String(outcome.at)}` : "";
+    const outcome = JSON.parse(body2).outcome;
+    if (!outcome) return { key: "" };
+    const at = typeof outcome.at === "number" ? outcome.at : Date.parse(String(outcome.at));
+    return { key: `${String(outcome.kind)}@${String(outcome.at)}`, ...Number.isFinite(at) ? { at } : {} };
   } catch {
-    return void 0;
+    return { key: void 0 };
   }
 }
-var CompletionSignal;
+var BATCH, CompletionSignal;
 var init_completion = __esm({
   "src/daemon/completion.ts"() {
     "use strict";
+    BATCH = 500;
     CompletionSignal = class {
       constructor(app, store, path, log) {
         this.app = app;
@@ -21233,6 +21244,8 @@ var init_completion = __esm({
       }
       db;
       warned = false;
+      /** The completion store's data version and the bound sessions at the last complete pass. */
+      seen;
       /**
        * Applies outcome changes to the sessions bound to the watcher. The first read of a binding only
        * records the current outcome, so a session that already had one when it started watching, or
@@ -21241,30 +21254,59 @@ var init_completion = __esm({
       tick() {
         if (!this.open()) return;
         const bindings = this.store.all("SELECT * FROM bindings WHERE status <> 'ended'");
-        for (const binding of bindings) {
-          let key;
+        let seen;
+        try {
+          const version2 = this.db.prepare("PRAGMA data_version").get().data_version;
+          seen = `${version2}:${bindings.length}:${bindings.at(-1)?.id ?? ""}`;
+        } catch (error40) {
+          this.fail(error40);
+          return;
+        }
+        if (seen === this.seen) return;
+        for (let i = 0; i < bindings.length; i += BATCH) {
+          const batch = bindings.slice(i, i + BATCH);
+          let records;
+          let harnesses;
           try {
-            key = outcomeKey(this.db, binding);
+            ({ records, harnesses } = this.read(batch.map((binding) => binding.native_session_id)));
           } catch (error40) {
             this.fail(error40);
             return;
           }
-          const previous = binding.completion_outcome ?? null;
-          if (key === void 0 || key === previous) continue;
-          this.store.run("UPDATE bindings SET completion_outcome = ? WHERE id = ?", key, binding.id);
-          if (previous === null) continue;
-          if (key && !["archived", "done"].includes(binding.status)) {
-            this.log.info(`session ${binding.id} is done: its completion record has an outcome`);
-            this.app.lifecycle(binding.id, "done", "completion");
-          } else if (!key && binding.status === "done") {
-            this.log.info(`session ${binding.id} resumed: its completion record was reopened`);
-            this.app.lifecycle(binding.id, "resumed", "completion");
+          for (const binding of batch) this.apply(binding, records, harnesses);
+        }
+        this.seen = seen;
+      }
+      read(sessions) {
+        const marks = sessions.map(() => "?").join(", ");
+        const records = new Map(this.db.prepare(`SELECT session, body FROM records WHERE session IN (${marks})`).all(...sessions).map((row) => [row.session, row.body]));
+        const harnesses = new Map(this.db.prepare(`SELECT session, harness FROM sessions WHERE session IN (${marks})`).all(...sessions).map((row) => [row.session, row.harness]));
+        return { records, harnesses };
+      }
+      apply(binding, records, harnesses) {
+        const harness = harnesses.get(binding.native_session_id);
+        if (harness && harness !== binding.harness) return;
+        const { key, at } = outcomeOf2(records.get(binding.native_session_id));
+        const previous = binding.completion_outcome ?? null;
+        if (key === void 0 || key === previous) return;
+        this.store.run("UPDATE bindings SET completion_outcome = ? WHERE id = ?", key, binding.id);
+        if (previous === null) return;
+        if (key && !["archived", "done"].includes(binding.status)) {
+          if (at !== void 0 && binding.turn_started_at && at < binding.turn_started_at) {
+            this.log.info(`session ${binding.id} continues: its completion outcome predates the current turn`);
+            return;
           }
+          this.log.info(`session ${binding.id} is done: its completion record has an outcome`);
+          this.app.lifecycle(binding.id, "done", "completion");
+        } else if (!key && binding.status === "done") {
+          this.log.info(`session ${binding.id} resumed: its completion record was reopened`);
+          this.app.lifecycle(binding.id, "resumed", "completion");
         }
       }
       close() {
         this.db?.close();
         this.db = void 0;
+        this.seen = void 0;
       }
       open() {
         if (this.db) return true;
@@ -21588,6 +21630,10 @@ UPDATE meta SET value = (SELECT coalesce(json_group_object(key, json(value)), '{
       `
 -- The completion outcome the watcher last applied to a session: NULL until first seen, '' without an outcome.
 ALTER TABLE bindings ADD COLUMN completion_outcome TEXT;
+`,
+      `
+-- When the session's current turn started; a completion outcome recorded before it belongs to an earlier turn.
+ALTER TABLE bindings ADD COLUMN turn_started_at INTEGER;
 `
     ];
   }
@@ -21900,7 +21946,7 @@ var init_app = __esm({
                 resume();
                 watchesChanged = true;
               }
-              this.store.run("UPDATE bindings SET busy = 1, last_seen_at = ? WHERE id = ?", now, bindingId);
+              this.store.run("UPDATE bindings SET busy = 1, turn_started_at = ?, last_seen_at = ? WHERE id = ?", now, now, bindingId);
               break;
             case "idle":
               this.store.run("UPDATE bindings SET busy = 0, last_seen_at = ? WHERE id = ?", now, bindingId);

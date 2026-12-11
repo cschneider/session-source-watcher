@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.30" : "dev";
+    RELEASE = true ? "0.6.31" : "dev";
   }
 });
 
@@ -5321,6 +5321,52 @@ var init_tracker = __esm({
   }
 });
 
+// src/adapters/copilot/turns.ts
+var TurnSync;
+var init_turns = __esm({
+  "src/adapters/copilot/turns.ts"() {
+    "use strict";
+    TurnSync = class {
+      constructor(connection) {
+        this.connection = connection;
+      }
+      busy = false;
+      idle = false;
+      chain = Promise.resolve();
+      /** A user message started a turn. */
+      started() {
+        this.busy = true;
+        this.idle = false;
+        return this.flush();
+      }
+      /** The session became idle. */
+      ended() {
+        this.idle = true;
+        return this.flush();
+      }
+      /** Send what is unsent; call after each bind. */
+      flush() {
+        this.chain = this.chain.then(() => this.send());
+        return this.chain;
+      }
+      async send() {
+        const send = this.connection();
+        if (!send) return;
+        for (const state of ["busy", "idle"]) {
+          if (!this[state]) continue;
+          this[state] = false;
+          try {
+            await send(state);
+          } catch {
+            this[state] = true;
+            return;
+          }
+        }
+      }
+    };
+  }
+});
+
 // src/adapters/copilot/session.ts
 var session_exports = {};
 import { createCanvas, joinSession } from "@github/copilot-sdk/extension";
@@ -5460,6 +5506,7 @@ async function connect2() {
           structured = false;
           scheduleReconnect();
         });
+        void turns.flush();
         return connection;
       } catch (error) {
         connection.close();
@@ -5495,7 +5542,7 @@ async function uiConnection() {
   })();
   return uiConnecting;
 }
-var paths, here, tracker, session, agent, epoch, bindingId, connecting, stopping, receiverRevision, structured, structuredVersion, receiver, replacedDaemon, reconnectTimer, reconnectDelay, tools, ui, uiConnecting, canvasServer, panelSuggested, PANEL_HINT, canvases, shutdown;
+var paths, here, tracker, session, agent, turns, epoch, bindingId, connecting, stopping, receiverRevision, structured, structuredVersion, receiver, replacedDaemon, reconnectTimer, reconnectDelay, tools, ui, uiConnecting, canvasServer, panelSuggested, PANEL_HINT, canvases, shutdown;
 var init_session = __esm({
   async "src/adapters/copilot/session.ts"() {
     "use strict";
@@ -5508,9 +5555,14 @@ var init_session = __esm({
     init_receiver();
     init_tools();
     init_tracker();
+    init_turns();
     paths = resolvePaths();
     here = dirname(fileURLToPath(import.meta.url));
     tracker = new PacketTracker();
+    turns = new TurnSync(() => {
+      const connection = agent;
+      return connection ? (state) => connection.request("session.lifecycle", { state }) : void 0;
+    });
     epoch = 0;
     bindingId = "";
     stopping = false;
@@ -5629,10 +5681,8 @@ ${PANEL_HINT}`;
     });
     session.on((event) => {
       tracker.observe(event);
-      if (event.type === "session.idle") void agent?.request("session.lifecycle", { state: "idle" }).catch(() => {
-      });
-      if (event.type === "user.message") void agent?.request("session.lifecycle", { state: "busy" }).catch(() => {
-      });
+      if (event.type === "session.idle") void turns.ended();
+      if (event.type === "user.message") void turns.started();
       const traced = event;
       if (/^(session\.idle|assistant\.idle|user\.message|abort|session\.mode_changed|session\.resume)$/.test(traced.type)) {
         debug("event", { type: traced.type, agentId: traced.agentId, source: traced.data?.["source"], clientTurnId: traced.data?.["clientTurnId"] });
