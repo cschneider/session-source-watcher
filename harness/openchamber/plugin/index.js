@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.26" : "dev";
+var RELEASE = true ? "0.6.27" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
