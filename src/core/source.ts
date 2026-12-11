@@ -60,6 +60,8 @@ export type UnitResult =
 export interface ReadInput<L> {
   /** Canonical key of the source. */
   key?: string;
+  /** The budget key the account was resolved with, when known. */
+  budgetKey?: string;
   locator: L;
   account: string;
   dueUnits: readonly string[];
@@ -93,6 +95,17 @@ export interface ReadInput<L> {
  * `denied`: the provider refuses this one resource to an otherwise working account, such as a
  * repository the account cannot see or an organization that allows only some networks.
  */
+/**
+ * The account as a source's connections and sign-in state know it: `<server>/<account>` when the
+ * source's budget key qualifies the account by server (`<source>:<server>/<account>`, as GitHub's
+ * does), so one login on two servers keeps two sign-in states; otherwise the account.
+ */
+export function qualifiedAccount(source: string, account: string, budgetKey: string | null | undefined): string {
+  if (!budgetKey?.startsWith(`${source}:`)) return account;
+  const key = budgetKey.slice(source.length + 1);
+  return key !== account && key.endsWith(`/${account}`) ? key : account;
+}
+
 export type ReadErrorKind = "auth" | "denied" | "not-found" | "rate-limit" | "network" | "server";
 
 export interface ReadResult {
@@ -192,6 +205,8 @@ export interface HintGroup<L = unknown> {
   key: string;
   locator: L;
   account: string;
+  /** The group's budget key, when known. */
+  budgetKey?: string;
   /** When the source's state was last read completely, epoch ms; 0 if never. */
   lastReadAt: number;
 }

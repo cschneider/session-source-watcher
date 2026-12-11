@@ -51,6 +51,9 @@ function updateUrl(value: string | number | undefined, source: string): string {
   return url && (url.protocol === "https:" || url.protocol === "http:") ? value : source;
 }
 
+/** A group of an account, named plainly or qualified by server (`<server>/<account>`, see qualifiedAccount). */
+const ACCOUNT_MATCH = "(account = ? OR substr(budget_key, instr(budget_key, ':') + 1) = ?)";
+
 export function watchLabel(id: string): string {
   return `w-${shortId(id)}`;
 }
@@ -683,16 +686,16 @@ export class App {
   }
 
   /** A user retries a source that failed authentication: its account's sign-in gap is cleared once. */
-  retryAccount: (type: string, account: string) => void = () => {};
+  retryAccount: (type: string, account: string, budgetKey: string | null) => void = () => {};
 
   private retryAuth(groupId: string, now: number): number {
     if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
-    const group = this.store.get<{ source_type: string; account: string }>(
-      `SELECT source_type, account FROM collection_groups WHERE id = ? AND state <> 'completed'
+    const group = this.store.get<{ source_type: string; account: string; budget_key: string | null }>(
+      `SELECT source_type, account, budget_key FROM collection_groups WHERE id = ? AND state <> 'completed'
          AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`, groupId);
     const scheduled = group ? this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ?", now, groupId) : 0;
     if (scheduled && group) {
-      this.retryAccount(group.source_type, group.account);
+      this.retryAccount(group.source_type, group.account, group.budget_key);
       this.lastAuthRetry.set(groupId, now);
       this.store.run("UPDATE checkpoints SET next_due_at = ? WHERE group_id = ?", now, groupId);
     }
@@ -908,7 +911,7 @@ export class App {
   /** The sign-in gap of an account read by a plugin source; set by the plugin manager. */
   /** Why a source type's reads and new watches are refused, or undefined when it is enabled. */
   sourceDisabled: (type: string) => string | undefined = () => undefined;
-  accountGap: (type: string, account: string) => { plugin: string; hint: string; message?: string } | undefined = () => undefined;
+  accountGap: (type: string, account: string, budgetKey?: string | null) => { plugin: string; hint: string; message?: string } | undefined = () => undefined;
 
   /** Read watches of source types that were missing, such as a reinstalled plugin's, right away. */
   wakeInstalled(types: readonly string[]): void {
@@ -935,12 +938,12 @@ export class App {
     this.store.tx(() => {
       this.store.run(
         `UPDATE collection_groups SET next_run_at = ?, failures = 0, health = CASE WHEN health = 'blocked' THEN 'stale' ELSE health END
-         WHERE source_type IN (${marks}) AND account = ? AND state <> 'completed'`,
-        now, ...types, account,
+         WHERE source_type IN (${marks}) AND ${ACCOUNT_MATCH} AND state <> 'completed'`,
+        now, ...types, account, account,
       );
       this.store.run(
-        `UPDATE checkpoints SET next_due_at = ? WHERE group_id IN (SELECT id FROM collection_groups WHERE source_type IN (${marks}) AND account = ?)`,
-        now, ...types, account,
+        `UPDATE checkpoints SET next_due_at = ? WHERE group_id IN (SELECT id FROM collection_groups WHERE source_type IN (${marks}) AND ${ACCOUNT_MATCH})`,
+        now, ...types, account, account,
       );
     });
     this.emit("watches");
@@ -992,7 +995,7 @@ export class App {
       icon = [];
     }
     const status = stored;
-    const signIn = this.accountGap(group.source_type, group.account);
+    const signIn = this.accountGap(group.source_type, group.account, group.budget_key);
     const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : undefined;
     let coverage = coverageText(checkpoints);
     if (disabled) coverage = `source disabled: ${disabled}`;

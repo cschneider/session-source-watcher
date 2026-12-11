@@ -232,6 +232,26 @@ it("reports a commit whose checks had already failed when the watch is added at 
   }
 });
 
+it("reports an already-failed commit at once to a watch that keeps following it with until: []", async () => {
+  const commit = new FakeCommit();
+  commit.statuses = [{ context: "ci/jenkins", state: "failure" }];
+  const { h, client, pending, poll, watch } = await setup(commit);
+  try {
+    const added = await client.request<WatchView>("watch.add", { source: url, policy: { until: [] } });
+    await h.daemon.collect();
+    await poll();
+    await poll();
+    const events = await pending();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.urgency, "immediate");
+    assert.match(String(events[0]?.summary.quote), /ci\/jenkins/);
+    assert.equal((await watch(added.id)).state, "active");
+  } finally {
+    client.close();
+    await h.cleanup();
+  }
+});
+
 it("keeps same-named check runs of different check suites apart", async () => {
   const commit = new FakeCommit();
   commit.checks = [

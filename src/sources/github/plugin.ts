@@ -324,6 +324,14 @@ export class GitHubPlugin implements InProcessPlugin {
     const after = new Map<string, StatusItem>([...known].map(([key, item]) => [key, { projection: item.projection, summary: item.summary }]));
     const categoryOf = new Map<string, string>([...known].map(([key, item]) => [key, String(item.summary["category"] ?? "")]));
     for (const [unit, outcome] of Object.entries(result.units)) {
+      // GitHub reads some units early, such as a pull request's comments when a notification
+      // wakes it; the protocol takes due units only, and the others are read when they are due.
+      if (!input.dueUnits.includes(unit)) continue;
+      if (outcome.outcome === "failed") {
+        // The protocol's failed outcome carries no items; the read's own error keeps its kind.
+        units[unit] = { outcome: "failed", error: outcome.error.slice(0, 2000) };
+        continue;
+      }
       if (!("items" in outcome)) {
         units[unit] = outcome;
         continue;

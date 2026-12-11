@@ -443,7 +443,9 @@ can check `initialize.daemonVersion` and refuse older versions.
   watch how the source finished (a failed run naming its failing jobs, at
   `immediate`); otherwise as a generic `finished` transition in its `state`
   category (or the first unit category it subscribes to), with the source's
-  last status label or the terminal state as detail. A watch that saw the source open gets no generic
+  last status label or the terminal state as detail. A watch with `until: []`
+  that was added after the finish gets the `finishedReport` (or the generic
+  report) once and keeps following the source. A watch that saw the source open gets no generic
   transition; its item changes report the finish.
 - A committed completion stays queued if the adapter is disconnected. The
   daemon persists the nomination and the committed event across restart and
@@ -477,7 +479,7 @@ provider. Each [`DescribedAccount`](../schemas/plugin/v1/defs.schema.json) is
 | `account` | The name `resolveAccount` returns for it |
 | `label` | Display name, such as `Ada Lovelace (jira.example.com)` |
 | `server` | Provider server; shown as the connection's `server` |
-| `budgetKey` | Optional: the `budgetKey` `resolveAccount` returns for this account. When it is `<plugin>:<server>/<account>`, the daemon keeps one connection per server and account, `<plugin>:<server>/<account>`, so one account name on two servers stays two connections; the described account is matched by it. Other budget keys, such as one shared by an identity's accounts, leave one connection per account |
+| `budgetKey` | Optional: the `budgetKey` `resolveAccount` returns for this account. When it is `<plugin>:<server>/<account>`, the daemon keeps one connection per server and account, `<plugin>:<server>/<account>`, so one account name on two servers stays two connections with separate sign-in states (a read's auth error or a described sign-in gap holds only that server's reads); the described account is matched by it. Other budget keys, such as one shared by an identity's accounts, leave one connection per account |
 | `covers` | Scopes the account is used for, such as projects or workspaces |
 | `state` | `ready`, `signin_required`, `denied` (credential valid but refused) or `unknown` |
 | `signIn` | `{authorize, command?, help?}`: whether the daemon can run [`authorize`](#authorize) for it, and the command a user runs instead |
