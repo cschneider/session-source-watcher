@@ -280,7 +280,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.24" : "dev";
+    RELEASE = true ? "0.6.25" : "dev";
   }
 });
 
@@ -568,6 +568,7 @@ function diffRead(units, known, baselineUnits, rebaselineUnits = /* @__PURE__ */
         actor: item.actor,
         ...item.actorIsSelf ? { actorIsSelf: true } : {},
         ...item.keepOwnUrgency ? { keepOwnUrgency: true } : {},
+        ...item.urgency ? { urgency: item.urgency } : {},
         occurredAt: item.occurredAt,
         summary: upgraded ? { ...item.summary, reason: "plugin-upgrade" } : item.summary,
         previous: prior && !prior.removed ? prior.summary : void 0
@@ -12522,7 +12523,7 @@ function check2(schema, value, label) {
   const path = issue2?.path.length ? `.${issue2.path.join(".")}` : "";
   return { ok: false, error: `${label}${path}: ${issue2?.message ?? "invalid"}` };
 }
-var PLUGIN_PROTOCOL, SUPPORTED_PLUGIN_PROTOCOLS, PLUGIN_ERR, text, id, epochMs2, name2, sourceType, category, unitName, urgency, semver, host, relativePath, registry2, readUnit, manifestSource, manifest, json2, summary, observedItem, items, cursor, unitResult, iconPart, sourceStatus, evidenceSchemas, evidence, checkpoint, knownItem, readResult, runtimeReadResult, pluginCapabilities, daemonCapabilities, accountState, signInDescriptor, describedAccount, authorizeStep, hintGroup, empty, METHODS;
+var PLUGIN_PROTOCOL, SUPPORTED_PLUGIN_PROTOCOLS, PLUGIN_ERR, text, id, epochMs2, name2, sourceType, category, unitName, urgency, semver, host, relativePath, registry2, readUnit, manifestSource, manifest, json2, summary, observedItem, items, cursor, unitResult, iconPart, sourceStatus, evidenceSchemas, evidence, checkpoint, knownItem, ITEM_CONTEXT_LIMITS, itemContext, readResult, runtimeReadResult, pluginCapabilities, daemonCapabilities, accountState, signInDescriptor, describedAccount, authorizeStep, hintGroup, empty, METHODS;
 var init_protocol = __esm({
   "src/plugin/protocol.ts"() {
     "use strict";
@@ -12542,7 +12543,7 @@ var init_protocol = __esm({
     id = (max = 200) => external_exports.string().min(1).max(max);
     epochMs2 = external_exports.number().int().nonnegative();
     name2 = external_exports.string().regex(/^[a-z][a-z0-9-]{0,39}$/).describe("Lowercase plugin name");
-    sourceType = external_exports.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("Lowercase source type; dots are reserved for built-in types");
+    sourceType = external_exports.string().regex(/^[a-z][a-z0-9-]{0,63}(\.[a-z][a-z0-9_-]{0,63})?$/).describe("Lowercase source type; a dotted type <source>.<name> must start with the plugin's own name");
     category = external_exports.string().regex(/^[a-z][a-z0-9_-]{0,49}$/);
     unitName = external_exports.string().regex(/^[a-z][a-z0-9_.-]{0,49}$/);
     urgency = external_exports.enum(["immediate", "batched", "low", "passive"]);
@@ -12569,8 +12570,10 @@ var init_protocol = __esm({
       activePolling: external_exports.boolean().optional(),
       batchOwnChanges: external_exports.boolean().optional(),
       readDeadlineS: external_exports.number().int().min(10).max(120).optional(),
+      maxExpiryS: external_exports.number().int().min(60).max(30 * 86400).optional().describe("Longest expiry of an agent-created watch of this type, in seconds; the daemon's maximum still applies"),
       projectionVersion: external_exports.number().int().positive(),
       urgency: external_exports.record(category, urgency),
+      removedUrgency: external_exports.record(category, urgency).optional().describe("Urgency of an item's removal per category, instead of urgency; such as passive for deleted comments"),
       evidence: external_exports.object({
         kind: external_exports.enum(Object.keys(KINDS)),
         kindVersion: external_exports.number().int().positive(),
@@ -12607,6 +12610,7 @@ var init_protocol = __esm({
       actorIsSelf: external_exports.boolean().optional().describe("The account the source is read with made this change; batched like the watching account's own changes even when actor differs from the account name"),
       keepOwnUrgency: external_exports.boolean().optional().describe("An own change that keeps its urgency instead of being batched, such as the session's own commit or merge"),
       occurredAt: epochMs2.optional(),
+      urgency: urgency.optional().describe("Urgency of this change, overriding the manifest's urgency for its category; capability itemUrgency. A watch's own urgency policy still wins"),
       summary
     }).strict(), "An item read from a source");
     items = external_exports.array(observedItem).max(5e3);
@@ -12663,6 +12667,13 @@ var init_protocol = __esm({
       version: id().optional(),
       fingerprint: external_exports.string().max(100)
     }).strict(), "An item the daemon already knows; projections are not sent");
+    ITEM_CONTEXT_LIMITS = { itemBytes: 16 * 1024, totalBytes: 512 * 1024 };
+    itemContext = def("ItemContext", external_exports.object({
+      key: id(500),
+      unit: unitName,
+      projection: external_exports.record(external_exports.string(), external_exports.unknown()),
+      summary: external_exports.record(external_exports.string().max(50), external_exports.union([text(2e3), external_exports.number()]))
+    }).strict(), "The stored projection and summary of a known item, for plugins that derive status from all items");
     readResult = def("ReadResult", external_exports.object({
       units: external_exports.record(unitName, unitResult),
       cache: external_exports.record(external_exports.string().max(200), text(4e3)),
@@ -12684,14 +12695,18 @@ var init_protocol = __esm({
       accountsDescribe: external_exports.boolean().optional().describe("Answers accounts.describe"),
       authorize: external_exports.boolean().optional().describe("Answers authorize: an interactive sign-in the daemon drives"),
       hints: external_exports.boolean().optional().describe("Answers hints: a cheap check which watched sources changed"),
-      changeNotifications: external_exports.boolean().optional().describe("Sends sources.changed notifications")
+      changeNotifications: external_exports.boolean().optional().describe("Sends sources.changed notifications"),
+      itemContext: external_exports.boolean().optional().describe("Receives read.params.itemContext: stored projections and summaries of every known item")
     }).strict(), "Optional protocol features a plugin implements; absent means not implemented");
     daemonCapabilities = def("DaemonCapabilities", external_exports.object({
       accountsDescribe: external_exports.boolean().optional(),
       authorize: external_exports.boolean().optional(),
       hints: external_exports.boolean().optional(),
       changeNotifications: external_exports.boolean().optional(),
-      ownChanges: external_exports.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency")
+      ownChanges: external_exports.boolean().optional().describe("Honors ObservedItem.actorIsSelf and keepOwnUrgency"),
+      itemUrgency: external_exports.boolean().optional().describe("Honors ObservedItem.urgency"),
+      itemContext: external_exports.boolean().optional().describe("Sends read.params.itemContext to plugins that declare the capability"),
+      removedUrgency: external_exports.boolean().optional().describe("Honors the manifest's removedUrgency")
     }).strict(), "Optional protocol features the daemon supports");
     accountState = external_exports.enum(["ready", "signin_required", "denied", "unknown"]);
     signInDescriptor = def("SignInDescriptor", external_exports.object({
@@ -12752,7 +12767,7 @@ var init_protocol = __esm({
             protocol: 1,
             daemonVersion: "0.4.0",
             limits: { maxMessageBytes: 1048576, maxItems: 5e3, maxProjectionBytes: 65536 },
-            capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true }
+            capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true }
           },
           result: { name: "sample", version: "1.0.0", sources: ["sample-record"], capabilities: { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true } }
         }]
@@ -12795,6 +12810,8 @@ var init_protocol = __esm({
           dueUnits: external_exports.array(unitName).min(1).max(20),
           categories: external_exports.array(category).max(20),
           items: external_exports.array(knownItem).max(5e4),
+          itemContext: external_exports.array(itemContext).max(5e4).optional().describe("Capability itemContext: every known, not removed item of every unit, within ITEM_CONTEXT_LIMITS"),
+          itemContextComplete: external_exports.boolean().optional().describe("false when itemContext omits items over its size limits"),
           checkpoints: external_exports.record(unitName, checkpoint),
           cache: external_exports.record(external_exports.string().max(200), text(4e3)),
           final: external_exports.boolean(),
@@ -13006,9 +13023,12 @@ function anchored(pattern, hosts) {
   const prefix = literalPrefix(pattern);
   return prefix !== void 0 && !topLevelAlternation(pattern) && hosts.some((host2) => prefix.startsWith(`${host2}/`));
 }
-function sourceRules(source, dir, schemas) {
+function sourceRules(plugin, source, dir, schemas) {
   const problems = [];
   const at = `sources.${source.type}`;
+  if (source.type.includes(".") && source.type.slice(0, source.type.indexOf(".")) !== plugin) {
+    problems.push(`${at}.type: a dotted type must start with the plugin name, as ${plugin}.<name>`);
+  }
   const units = /* @__PURE__ */ new Set();
   for (const unit of source.units) {
     if (units.has(unit.name)) problems.push(`${at}.units: duplicate unit ${unit.name}`);
@@ -13017,6 +13037,9 @@ function sourceRules(source, dir, schemas) {
   }
   for (const category2 of Object.keys(source.urgency)) {
     if (!source.categories.includes(category2)) problems.push(`${at}.urgency: unknown category ${category2}`);
+  }
+  for (const category2 of Object.keys(source.removedUrgency ?? {})) {
+    if (!source.categories.includes(category2)) problems.push(`${at}.removedUrgency: unknown category ${category2}`);
   }
   if (source.defaults.minCadenceS > source.defaults.cadenceS) problems.push(`${at}.defaults: minCadenceS exceeds cadenceS`);
   if (new Set(source.hosts).size !== source.hosts.length) problems.push(`${at}.hosts: duplicate host`);
@@ -13088,7 +13111,7 @@ function loadManifest(dir) {
       if (hosts.has(host2)) problems.push(`sources.${source.type}.hosts: ${host2} is claimed by another type of this plugin`);
       hosts.add(host2);
     }
-    problems.push(...sourceRules(source, dir, schemas));
+    problems.push(...sourceRules(manifest2.name, source, dir, schemas));
   }
   if (problems.length) throw new ManifestError(problems.join("; "));
   return { manifest: manifest2, extensionSchemas: schemas };
@@ -13144,7 +13167,7 @@ var init_host = __esm({
     init_protocol();
     MAX_LINE_BYTES = 1024 * 1024;
     LIMITS = { maxMessageBytes: MAX_LINE_BYTES, maxItems: 5e3, maxProjectionBytes: 64 * 1024 };
-    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true };
+    DAEMON_CAPABILITIES = { accountsDescribe: true, authorize: true, hints: true, changeNotifications: true, ownChanges: true, itemUrgency: true, itemContext: true, removedUrgency: true };
     WITH_REQUEST_ID = /* @__PURE__ */ new Set(["read", "authorize"]);
     DEFAULT_TIMINGS = {
       initializeMs: 1e4,
@@ -17967,6 +17990,8 @@ var init_settings = __esm({
       githubIssuePollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
       githubPullRequestPollSeconds: external_exports2.number().int().min(30).max(86400).default(300),
       githubWorkflowRunPollSeconds: external_exports2.number().int().min(30).max(86400).default(60),
+      /** Sleeping interval per source type, such as `{"github.issue": 600}`; wins over the github*PollSeconds aliases. */
+      pollSeconds: external_exports2.record(external_exports2.string().regex(/^[a-z][a-z0-9-]{0,63}(\.[a-z][a-z0-9_-]{0,63})?$/), external_exports2.number().int().min(30).max(86400)).default({}),
       activePollSeconds: external_exports2.number().int().min(30).max(86400).default(30),
       activeWindowSeconds: external_exports2.number().int().min(30).max(86400).default(600),
       /** Absolute path of a plugin list; the daemon keeps each listed plugin at its published release. */
@@ -18321,7 +18346,6 @@ var init_pullRequest = __esm({
         const result = { units, cache, nextDueS };
         const signal = input.signal;
         let stop;
-        let denied;
         let pr;
         let updatedHint = false;
         let headChanged = false;
@@ -18384,7 +18408,6 @@ var init_pullRequest = __esm({
             const gh = error40 instanceof GitHubError ? error40 : new GitHubError("server", String(error40));
             units[unit] = { outcome: "failed", error: gh.message };
             if (gh.kind === "rate-limit" || gh.kind === "auth") stop = gh;
-            else if (gh.kind === "denied") denied ??= gh;
           }
           nextDueS[unit] = nextS;
         };
@@ -18425,7 +18448,6 @@ var init_pullRequest = __esm({
           }
         }
         if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
-        stop ??= denied;
         if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
         return result;
       }
@@ -20514,6 +20536,12 @@ UPDATE collection_groups SET completed_at = CAST(strftime('%s', 'now') AS INTEGE
 -- collectors held by one are read again at once and classified anew.
 UPDATE collection_groups SET health = 'stale', failures = 0, last_error = NULL, next_run_at = 0
  WHERE last_error = 'auth: GitHub denied access (403)' AND state <> 'completed';
+`,
+      `
+-- A sign-in alert raised by a legacy GitHub 403 is not a sign-in problem; drop it with the collector error.
+UPDATE meta SET value = (SELECT coalesce(json_group_object(key, json(value)), '{}') FROM json_each(meta.value)
+                          WHERE coalesce(json_extract(value, '$.message'), '') NOT LIKE 'GitHub denied access (403)%')
+ WHERE key = 'connection.alerts' AND json_valid(value);
 `
     ];
   }
@@ -20709,6 +20737,8 @@ var init_app = __esm({
       lastRefresh = /* @__PURE__ */ new Map();
       lastAuthRetry = /* @__PURE__ */ new Map();
       defaultCadence(type, fallback) {
+        const configured = this.settings.pollSeconds[type];
+        if (configured !== void 0) return configured;
         if (type === "github.issue") return this.settings.githubIssuePollSeconds;
         if (type === "github.pull_request") return this.settings.githubPullRequestPollSeconds;
         if (type === "github.workflow_run") return this.settings.githubWorkflowRunPollSeconds;
@@ -21274,7 +21304,8 @@ var init_app = __esm({
         if ((this.lastAuthRetry.get(groupId) ?? -Infinity) > now - REFRESH_INTERVAL_MS) return 0;
         const scheduled = this.store.run(
           `UPDATE collection_groups SET next_run_at = ?
-       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%' AND last_error LIKE 'auth:%'`,
+       WHERE id = ? AND state <> 'completed' AND source_type LIKE 'github.%'
+         AND (last_error LIKE 'auth:%' OR last_error LIKE 'denied:%')`,
           now,
           groupId
         );
@@ -21912,6 +21943,12 @@ function evidenceView(source, result) {
   if (result.error) view.error = { ...result.error, message: result.error.message.slice(0, 500) };
   if (Buffer.byteLength(JSON.stringify(view)) <= MAX_FRAME_BYTES - 1024) return view;
   return { source, snapshot: null, error: { kind: "server", message: "Typed evidence exceeds the IPC size limit" } };
+}
+function finishedEvent(adapter, changes, terminal, group) {
+  const category2 = changes.includes("state") ? "state" : adapter.units.map((unit) => unit.category).find((candidate) => changes.includes(candidate));
+  if (!category2) return void 0;
+  const label = group.status_json ? safeStatus(json3(group.status_json, void 0))?.label : void 0;
+  return { category: category2, summary: { what: "finished", detail: label ?? terminal } };
 }
 function deferredEvidence(source, kind, message, retryAt, now) {
   return { source, snapshot: null, error: { kind, message, retryAfterS: Math.ceil((retryAt - now) / 1e3) } };
@@ -22718,6 +22755,19 @@ var init_collector = __esm({
         if (readGroup.state !== "final-sweep") {
           if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
             this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
+            for (const subscription of matching) {
+              if (subscription.delivery !== "chat" || subscription.first_read_at !== null) continue;
+              this.store.run(
+                `INSERT OR IGNORE INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, subscription_id)
+             VALUES (?, ?, ?, ?, 'finished-on-add', '', ?, '{}', ?)`,
+                ulid3(now),
+                current.id,
+                `finished:${subscription.id}`,
+                subscription.generation,
+                now,
+                subscription.id
+              );
+            }
           } else if (complete2 && !terminal && current.terminal) {
             this.store.run("UPDATE collection_groups SET terminal = NULL, state = 'active' WHERE id = ?", current.id);
           }
@@ -22728,8 +22778,16 @@ var init_collector = __esm({
           return;
         }
         for (const subscription of matching) {
-          if (terminalEvent && subscription.delivery === "chat" && json3(subscription.changes_json, []).includes(terminalEvent.category)) {
-            const { category: category2, summary: summary2 } = terminalEvent;
+          if (subscription.delivery !== "chat") continue;
+          const changes = json3(subscription.changes_json, []);
+          const finished = !terminalEvent && this.store.get(
+            "SELECT 1 FROM observations WHERE group_id = ? AND item_key = ? AND kind = 'finished-on-add'",
+            current.id,
+            `finished:${subscription.id}`
+          ) ? finishedEvent(adapter, changes, terminal, current) : void 0;
+          const event = terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
+          if (event) {
+            const { category: category2, summary: summary2 } = event;
             const policy = json3(subscription.policy_json, {});
             const urgency3 = policy.urgency?.[category2] ?? adapter.urgency(category2, summary2, "transition");
             const observation = ulid3(now);
@@ -24196,6 +24254,7 @@ var init_adapter = __esm({
         this.activePolling = source.activePolling ?? false;
         this.batchOwnChanges = source.batchOwnChanges ?? true;
         this.readDeadlineS = source.readDeadlineS ?? 30;
+        if (source.maxExpiryS !== void 0) this.maxExpiryS = source.maxExpiryS;
         this.projectionVersion = source.projectionVersion;
         this.hosts = source.hosts;
         if (manifest2.budget) {
@@ -24210,6 +24269,7 @@ var init_adapter = __esm({
       units;
       defaults;
       readDeadlineS;
+      maxExpiryS;
       projectionVersion;
       hosts;
       budget;
@@ -24228,8 +24288,31 @@ var init_adapter = __esm({
       matches(url2) {
         return this.hosts.some((host2) => url2.startsWith(`${host2}/`)) && this.patterns.some((pattern) => pattern.test(url2));
       }
-      urgency(category2) {
+      urgency(category2, _summary, kind) {
+        if (kind === "removed") {
+          const removed = this.source.removedUrgency?.[category2];
+          if (removed) return removed;
+        }
         return this.source.urgency[category2] ?? "batched";
+      }
+      /** Stored projections and summaries of every known item, within ITEM_CONTEXT_LIMITS. */
+      itemContext(items2) {
+        const context = [];
+        let total = 0;
+        let complete2 = true;
+        for (const item of items2.values()) {
+          const stored = item;
+          if (stored.removed) continue;
+          const entry = { key: item.key, unit: item.unit, projection: item.projection, summary: stored.summary ?? {} };
+          const bytes = Buffer.byteLength(JSON.stringify(entry));
+          if (bytes > ITEM_CONTEXT_LIMITS.itemBytes || total + bytes > ITEM_CONTEXT_LIMITS.totalBytes) {
+            complete2 = false;
+            continue;
+          }
+          total += bytes;
+          context.push(entry);
+        }
+        return { itemContext: context, itemContextComplete: complete2 };
       }
       async call(name3, params, deadline) {
         if (this.switching) await this.switching;
@@ -24313,6 +24396,10 @@ var init_adapter = __esm({
         }));
         let reply;
         try {
+          if (this.host.capabilities === void 0 && typeof this.host.start === "function") {
+            if (this.switching) await this.switching;
+            await this.host.start().catch(() => void 0);
+          }
           reply = await this.call("read", {
             type: this.type,
             key: input.key ?? JSON.stringify(input.locator).slice(0, 500),
@@ -24321,6 +24408,7 @@ var init_adapter = __esm({
             dueUnits: input.dueUnits,
             categories: input.categories,
             items: items2,
+            ...this.host.capabilities?.itemContext ? this.itemContext(input.items) : {},
             checkpoints,
             cache: input.cache,
             final: input.final,
@@ -25884,13 +25972,19 @@ async function runConformance(dir, options = {}) {
           result.evidence ? void 0 : "a structured read that covers the source must return evidence"
         );
       }
+      const urgent = Object.values(result.units).flatMap((outcome) => "items" in outcome ? outcome.items : []).filter((item) => item.urgency);
+      if (urgent.length) record2(`${label}: per-item urgency`, "pass", `${urgent.length} item(s) set urgency (capability itemUrgency)`);
       const items2 = Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome ? outcome.items.map((item) => ({ key: item.key, unit, fingerprint: fingerprint(item.projection), ...item.version ? { version: item.version } : {} })) : []);
       const checkpoints = Object.fromEntries(Object.entries(result.units).map(([unit, outcome]) => [unit, {
         coverage: outcome.outcome === "partial" ? "partial" : outcome.outcome === "failed" ? "failed" : "complete",
         ..."cursor" in outcome && outcome.cursor ? { cursor: outcome.cursor } : {},
         ...outcome.outcome === "full" ? { lastFullAt: Date.now() } : {}
       }]));
-      const second = await read({ items: items2, checkpoints, cache: result.cache, snapshotRequired: false });
+      const context = capabilities.itemContext ? {
+        itemContext: Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary })) : []),
+        itemContextComplete: true
+      } : {};
+      const second = await read({ items: items2, ...context, checkpoints, cache: result.cache, snapshotRequired: false });
       const secondProblem = !second || second.error ? second?.error ? `error ${second.error.code}: ${second.error.message}` : "no reply before the deadline" : readViolation(loaded, source, dueUnits, second.result, checkpoints);
       record2(`${label}: follow-up read with cache, checkpoints and known items`, secondProblem ? "fail" : "pass", secondProblem);
       if (source.evidence && !secondProblem) {
