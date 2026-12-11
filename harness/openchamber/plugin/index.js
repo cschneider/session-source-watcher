@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.20" : "dev";
+var RELEASE = true ? "0.6.21" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4386,7 +4386,7 @@ var bindParams = external_exports.object({
   }).optional()
 });
 var lifecycleParams = external_exports.object({
-  state: external_exports.enum(["connected", "busy", "idle", "disconnected", "archived", "resumed"])
+  state: external_exports.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"])
 });
 var sessionScope = external_exports.object({
   /** User-authority clients name the session; adapters are bound to one. */
@@ -4411,6 +4411,14 @@ var watchAddParams = sessionScope.extend({
   reason: external_exports.string().max(200).optional(),
   baseline: external_exports.enum(["current", "assess"]).optional(),
   delivery: external_exports.enum(["chat", "structured"]).optional()
+});
+var pruneParams = sessionScope.extend({
+  /** Only list candidates (default); `false` removes them. Agents act on their own agent-added watches only. */
+  dryRun: external_exports.boolean().optional(),
+  /** Source key or URL, or watch ID. */
+  source: external_exports.string().min(1).max(2e3).optional(),
+  /** Minimum age such as 7d or 12h, measured from the session's archive or disconnect, or the watch's end. */
+  olderThan: external_exports.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional()
 });
 var watchRef = sessionScope.extend({
   watch: id,
@@ -4576,7 +4584,14 @@ var tools = [
   { name: "watch_pending", method: "watch.pending", description: "Inspect delivery state for this session's watches.", input: properties([]) },
   { name: "watch_pause", method: "watch.pause", description: "Pause a watch in this session.", input: ref, schema: refInput },
   { name: "watch_resume", method: "watch.resume", description: "Resume a paused watch in this session.", input: ref, schema: refInput },
-  { name: "watch_remove", method: "watch.remove", description: "Remove a watch from this session.", input: ref, schema: refInput }
+  { name: "watch_remove", method: "watch.remove", description: "Remove a watch from this session.", input: ref, schema: refInput },
+  {
+    name: "watch_prune",
+    method: "watch.prune",
+    description: "List watches this session added that are no longer needed; pass dryRun false to remove them (undoable for a minute). User-added watches are never pruned.",
+    input: properties([], { dryRun: { type: "boolean" }, olderThan: { type: "string", pattern: "^\\s*\\d+\\s*[smhdw]\\s*$" } }),
+    schema: pruneParams.pick({ dryRun: true, olderThan: true }).strict()
+  }
 ];
 var Adapter = class {
   hosts = /* @__PURE__ */ new Set();

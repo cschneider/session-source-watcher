@@ -4331,7 +4331,7 @@ var bindParams = external_exports.object({
   }).optional()
 });
 var lifecycleParams = external_exports.object({
-  state: external_exports.enum(["connected", "busy", "idle", "disconnected", "archived", "resumed"])
+  state: external_exports.enum(["connected", "busy", "idle", "disconnected", "archived", "done", "resumed"])
 });
 var sessionScope = external_exports.object({
   /** User-authority clients name the session; adapters are bound to one. */
@@ -4356,6 +4356,14 @@ var watchAddParams = sessionScope.extend({
   reason: external_exports.string().max(200).optional(),
   baseline: external_exports.enum(["current", "assess"]).optional(),
   delivery: external_exports.enum(["chat", "structured"]).optional()
+});
+var pruneParams = sessionScope.extend({
+  /** Only list candidates (default); `false` removes them. Agents act on their own agent-added watches only. */
+  dryRun: external_exports.boolean().optional(),
+  /** Source key or URL, or watch ID. */
+  source: external_exports.string().min(1).max(2e3).optional(),
+  /** Minimum age such as 7d or 12h, measured from the session's archive or disconnect, or the watch's end. */
+  olderThan: external_exports.string().regex(/^\s*\d+\s*[smhdw]\s*$/).optional()
 });
 var watchRef = sessionScope.extend({
   watch: id,
