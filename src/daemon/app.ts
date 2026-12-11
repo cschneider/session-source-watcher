@@ -1080,23 +1080,28 @@ export class App {
 
   status(): Record<string, unknown> {
     const count = (sql: string) => this.store.get<{ n: number }>(sql)!.n;
+    const now = this.clock.now();
+    const collectors = this.store.all<{ source_key: string; source_url: string; source_type: string; health: string; state: string; next_run_at: number; last_error: string | null; account: string; polled: number; cadence_s: number; lease_until: number | null }>(
+      `SELECT g.source_key, g.source_url, g.source_type, g.health, g.state, g.next_run_at, g.last_error, g.account, g.cadence_s, g.lease_until,
+              EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polled
+       FROM collection_groups g WHERE g.state <> 'completed' ORDER BY g.source_key`,
+    ).map((row) => ({
+      source: sourceLabel(row.source_key, row.source_url, row.source_type),
+      type: row.source_type,
+      account: row.account,
+      state: row.polled ? row.state : "idle",
+      health: row.health,
+      nextRun: row.polled ? iso(row.next_run_at) : null,
+      // Due for longer than a cadence (at least a minute) with no live lease: the scheduler is not picking it up.
+      overdue: !!row.polled && row.next_run_at < now - Math.max(row.cadence_s * 1000, 60_000) && !(row.lease_until !== null && row.lease_until >= now),
+      error: row.last_error,
+    }));
     return {
       sessions: count("SELECT count(*) AS n FROM bindings WHERE status = 'connected'"),
       watches: count("SELECT count(*) AS n FROM subscriptions WHERE state = 'active'"),
       // The collector polls only groups with an active watch; any other group is idle until one resumes.
-      collectors: this.store.all<{ source_key: string; source_url: string; source_type: string; health: string; state: string; next_run_at: number; last_error: string | null; account: string; polled: number }>(
-        `SELECT g.source_key, g.source_url, g.source_type, g.health, g.state, g.next_run_at, g.last_error, g.account,
-                EXISTS (SELECT 1 FROM subscriptions s WHERE s.group_id = g.id AND s.state = 'active') AS polled
-         FROM collection_groups g WHERE g.state <> 'completed' ORDER BY g.source_key`,
-      ).map((row) => ({
-        source: sourceLabel(row.source_key, row.source_url, row.source_type),
-        type: row.source_type,
-        account: row.account,
-        state: row.polled ? row.state : "idle",
-        health: row.health,
-        nextRun: row.polled ? iso(row.next_run_at) : null,
-        error: row.last_error,
-      })),
+      collectors,
+      overdueCollectors: collectors.filter((c) => c.overdue).length,
       budgets: this.store.all("SELECT provider, account, remaining, rate_limit AS limit_, reset_at FROM budgets"),
       openPackets: count("SELECT count(*) AS n FROM packets WHERE state <> 'closed'"),
     };
