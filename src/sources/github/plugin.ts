@@ -30,6 +30,15 @@ const TOKEN_TTL_MS = 60_000;
 const TOKEN_TIMEOUT_MS = 5_000;
 const AUTHORIZE_POLL_MS = 2_000;
 const SUMMARY_TEXT = 2000;
+/** github.com URLs per type, so tools that route by pattern (the conformance check) pick the right type. */
+const URL_PATTERNS: Record<string, string> = {
+  "github.pull_request": "^https://github\\.com/[^/]+/[^/]+/pull/\\d+",
+  "github.issue": "^https://github\\.com/[^/]+/[^/]+/issues/\\d+",
+  "github.branch": "^https://github\\.com/[^/]+/[^/]+/tree/.+",
+  "github.workflow_run": "^https://github\\.com/[^/]+/[^/]+/actions/runs/\\d+",
+  "github.commit": "^https://github\\.com/[^/]+/[^/]+/commit/[0-9A-Fa-f]{7,40}",
+};
+
 /** Sleeping intervals of the types whose watcher setting defaulted to these; `pollSeconds` overrides them. */
 const SLEEPING_CADENCE_S: Record<string, number> = { "github.issue": 300, "github.pull_request": 300, "github.workflow_run": 60 };
 
@@ -113,7 +122,7 @@ function manifestSource(adapter: SourceAdapter): Manifest["sources"][number] {
   return {
     type: adapter.type,
     hosts: [...(adapter.hosts ?? ["https://github.com"])],
-    urlPatterns: ["^https://github\\.com/[^/]+/[^/]+"],
+    urlPatterns: [URL_PATTERNS[adapter.type] ?? "^https://github\\.com/[^/]+/[^/]+"],
     units: adapter.units.map((unit) => ({ ...unit })),
     categories: [...adapter.categories],
     defaults: { cadenceS: SLEEPING_CADENCE_S[adapter.type] ?? adapter.defaults.cadenceS, minCadenceS: adapter.defaults.minCadenceS, until: [...adapter.defaults.until] },
@@ -294,6 +303,8 @@ export class GitHubPlugin implements InProcessPlugin {
       ...(params["callAllowance"] !== undefined ? { callAllowance: Number(params["callAllowance"]) } : {}),
     };
     const result = await adapter.read(input);
+    // A cancelled read is answered as cancelled, whatever the source made of the aborted requests.
+    if (context.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
     if (!result.error) this.rejected.delete(`${this.hostOf(params["locator"])}/${account}`);
     if (result.error?.kind === "auth") {
       // Remember the rejected token, so accounts.describe reports sign-in until it changes.

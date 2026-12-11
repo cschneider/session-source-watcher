@@ -122,6 +122,16 @@ beforeEach(() => {
 });
 
 describe("GitHub pull-request source", () => {
+  it("declares a URL pattern per GitHub type, so pattern routing picks the right type", () => {
+    const { manifest } = new GitHubPlugin({ token: async () => "t", cliAccounts: () => [] });
+    const typeOf = (url: string) => manifest.sources.filter((entry) => entry.urlPatterns.some((pattern) => new RegExp(pattern, "u").test(url))).map((entry) => entry.type);
+    assert.deepEqual(typeOf("https://github.com/o/r/pull/1"), ["github.pull_request"]);
+    assert.deepEqual(typeOf("https://github.com/o/r/issues/2"), ["github.issue"]);
+    assert.deepEqual(typeOf("https://github.com/o/r/tree/release/next"), ["github.branch"]);
+    assert.deepEqual(typeOf("https://github.com/o/r/actions/runs/3"), ["github.workflow_run"]);
+    assert.deepEqual(typeOf("https://github.com/o/r/commit/abcdef1"), ["github.commit"]);
+  });
+
   it("passes the plugin conformance check as the built-in GitHub plugin", async () => {
     const github = source();
     github.resolveAccount = async () => ({ account: "me", budgetKey: "github:github.com/me" });
