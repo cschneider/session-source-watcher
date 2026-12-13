@@ -1253,8 +1253,25 @@ export class App {
     this.lastRefresh.set(refreshKey, now);
     // A user's refresh asks for current data, so it lifts an archived session's suspension; user
     // pauses stay. An agent's refresh leaves suspended watches as they are.
+    let woken = 0;
     const resumed = actor.role === "user" ? this.store.tx(() => this.activateSuspended(binding.id, now)) : 0;
     if (resumed) this.audit(actor, "watch.resume", null, { session: binding.id, reason: "refresh", watches: resumed });
+    // A user's refresh also wakes sleeping watches of sources that poll faster while active.
+    if (actor.role === "user") {
+      this.store.tx(() => {
+        for (const row of this.store.all<{ id: string; group_id: string; source_type: string }>(
+          `SELECT s.id, s.group_id, g.source_type FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
+           WHERE s.binding_id = ? AND s.state = 'active' AND g.state = 'active' AND (s.active_until IS NULL OR s.active_until <= ?)`,
+          binding.id, now,
+        )) {
+          if (!this.usesActivePolling(row.source_type)) continue;
+          this.store.run("UPDATE subscriptions SET active_until = ?, revision = revision + 1 WHERE id = ?",
+            now + this.settings.activeWindowSeconds * 1000, row.id);
+          this.scheduleWake(row.group_id, now);
+          woken++;
+        }
+      });
+    }
     let refreshed = this.store.run(
       `UPDATE collection_groups SET next_run_at = ?
        WHERE state = 'active'
@@ -1281,7 +1298,7 @@ export class App {
       binding.id,
       now,
     );
-    if (refreshed || resumed) this.emit("watches");
+    if (refreshed || resumed || woken) this.emit("watches");
     return { refreshed, resumed, suspended: countSuspended() };
   }
 

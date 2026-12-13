@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.35" : "dev";
+    RELEASE = true ? "0.6.36" : "dev";
   }
 });
 
@@ -22982,8 +22982,28 @@ var init_app = __esm({
         const countSuspended = () => this.store.get("SELECT count(*) AS n FROM subscriptions WHERE binding_id = ? AND state = 'suspended'", binding.id).n;
         if ((this.lastRefresh.get(refreshKey) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0, resumed: 0, suspended: countSuspended() };
         this.lastRefresh.set(refreshKey, now);
+        let woken = 0;
         const resumed = actor.role === "user" ? this.store.tx(() => this.activateSuspended(binding.id, now)) : 0;
         if (resumed) this.audit(actor, "watch.resume", null, { session: binding.id, reason: "refresh", watches: resumed });
+        if (actor.role === "user") {
+          this.store.tx(() => {
+            for (const row of this.store.all(
+              `SELECT s.id, s.group_id, g.source_type FROM subscriptions s JOIN collection_groups g ON g.id = s.group_id
+           WHERE s.binding_id = ? AND s.state = 'active' AND g.state = 'active' AND (s.active_until IS NULL OR s.active_until <= ?)`,
+              binding.id,
+              now
+            )) {
+              if (!this.usesActivePolling(row.source_type)) continue;
+              this.store.run(
+                "UPDATE subscriptions SET active_until = ?, revision = revision + 1 WHERE id = ?",
+                now + this.settings.activeWindowSeconds * 1e3,
+                row.id
+              );
+              this.scheduleWake(row.group_id, now);
+              woken++;
+            }
+          });
+        }
         let refreshed = this.store.run(
           `UPDATE collection_groups SET next_run_at = ?
        WHERE state = 'active'
@@ -23009,7 +23029,7 @@ var init_app = __esm({
           binding.id,
           now
         );
-        if (refreshed || resumed) this.emit("watches");
+        if (refreshed || resumed || woken) this.emit("watches");
         return { refreshed, resumed, suspended: countSuspended() };
       }
       status() {
