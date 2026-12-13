@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.34" : "dev";
+    RELEASE = true ? "0.6.35" : "dev";
   }
 });
 
@@ -22035,7 +22035,11 @@ var init_app = __esm({
                 now,
                 bindingId
               );
-              this.store.run("UPDATE subscriptions SET state = 'suspended', revision = revision + 1 WHERE binding_id = ? AND state = 'active'", bindingId);
+              if (state === "archived") {
+                this.store.run("UPDATE subscriptions SET state = 'suspended', revision = revision + 1 WHERE binding_id = ? AND state = 'active'", bindingId);
+              } else {
+                this.activateSuspended(bindingId, now);
+              }
               break;
             case "resumed":
               resume();
@@ -22327,10 +22331,22 @@ var init_app = __esm({
         }
         this.store.run("UPDATE subscriptions SET baselined_at = ? WHERE id = ?", now, subscription.id);
       }
-      /** The state a watch takes when it becomes live: archived and done sessions keep theirs suspended. */
+      /** The state a watch takes when it becomes live: archived sessions keep theirs suspended. */
       liveState(bindingId) {
         const status = this.store.get("SELECT status FROM bindings WHERE id = ?", bindingId)?.status;
-        return status === "archived" || status === "done" ? "suspended" : "active";
+        return status === "archived" ? "suspended" : "active";
+      }
+      /** Make a session's suspended watches active again and read them soon. Returns how many changed. */
+      activateSuspended(bindingId, now) {
+        const rows = this.store.all("SELECT * FROM subscriptions WHERE binding_id = ? AND state = 'suspended'", bindingId);
+        if (!rows.length) return 0;
+        this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE binding_id = ? AND state = 'suspended'", bindingId);
+        for (const groupId of new Set(rows.map((row) => row.group_id))) {
+          this.reopenGroup(groupId, now);
+          this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ? AND state = 'active'", now, groupId);
+          this.refreshCadence(groupId);
+        }
+        return rows.length;
       }
       /** A completed group polls again once one of its watches is live again. */
       reopenGroup(groupId, now) {
@@ -22354,6 +22370,11 @@ var init_app = __esm({
           ["disconnected", "'active', 'paused'", "session-gone", this.settings.disconnectedWatchExpiryDays]
         ];
         this.store.tx(() => {
+          for (const { id: id4 } of this.store.all(
+            "SELECT DISTINCT b.id FROM bindings b JOIN subscriptions s ON s.binding_id = b.id WHERE b.status = 'done' AND s.state = 'suspended'"
+          )) {
+            if (this.activateSuspended(id4, now)) affected.add(id4);
+          }
           for (const [status, states, reason2, days] of rules) {
             const rows = this.store.all(
               `SELECT s.* FROM subscriptions s JOIN bindings b ON b.id = s.binding_id
@@ -22572,6 +22593,11 @@ var init_app = __esm({
               subscription.id
             );
             if (subscription.delivery === "structured") this.scheduleWake(subscription.group_id, this.clock.now());
+          } else if (!paused && subscription.state === "suspended" && actor.role === "user") {
+            const now = this.clock.now();
+            this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE id = ?", subscription.id);
+            this.reopenGroup(subscription.group_id, now);
+            this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ? AND state = 'active'", now, subscription.group_id);
           } else {
             throw refuse(`Watch ${watchLabel(subscription.id)} is ${subscription.state}.`);
           }
@@ -22953,8 +22979,11 @@ var init_app = __esm({
         const binding = this.resolveBinding(actor, session);
         const now = this.clock.now();
         const refreshKey = `${actor.role}:${binding.id}`;
-        if ((this.lastRefresh.get(refreshKey) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0 };
+        const countSuspended = () => this.store.get("SELECT count(*) AS n FROM subscriptions WHERE binding_id = ? AND state = 'suspended'", binding.id).n;
+        if ((this.lastRefresh.get(refreshKey) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0, resumed: 0, suspended: countSuspended() };
         this.lastRefresh.set(refreshKey, now);
+        const resumed = actor.role === "user" ? this.store.tx(() => this.activateSuspended(binding.id, now)) : 0;
+        if (resumed) this.audit(actor, "watch.resume", null, { session: binding.id, reason: "refresh", watches: resumed });
         let refreshed = this.store.run(
           `UPDATE collection_groups SET next_run_at = ?
        WHERE state = 'active'
@@ -22980,8 +23009,8 @@ var init_app = __esm({
           binding.id,
           now
         );
-        if (refreshed) this.emit("watches");
-        return { refreshed };
+        if (refreshed || resumed) this.emit("watches");
+        return { refreshed, resumed, suspended: countSuspended() };
       }
       status() {
         const count2 = (sql) => this.store.get(sql).n;
@@ -23100,6 +23129,14 @@ function ownChange(observation, account, urgency3, adapter) {
   if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency3;
   return "low";
 }
+function isAutomation(actor) {
+  return !!actor && /(\[bot\]|-bot|^bot)$/i.test(actor.trim());
+}
+function finishedSessionUrgency(observation, urgency3) {
+  if (urgency3 === "passive" || urgency3 === "low") return urgency3;
+  if (FINISHED_WAKE_CATEGORIES.has(observation.category) && !isAutomation(observation.actor)) return urgency3;
+  return "low";
+}
 function evidenceView(source, result) {
   const view = { source, snapshot: result.evidence ?? null };
   if (result.error) view.error = { ...result.error, message: result.error.message.slice(0, 500) };
@@ -23150,7 +23187,7 @@ async function settleWithin(promises, ms) {
   ]);
   clearTimeout(timer);
 }
-var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, BUDGET_PROVIDER, STATUS_CONFIRM_MS, Collector;
+var LEASE_MS, MISSING_SOURCE_RETRY_MS, MAX_ITEM_PROJECTION_BYTES, ITEM_OPS, MAX_BACKOFF_MS, MAX_READS_PER_ACCOUNT, MAX_DIRECT_READS, MAX_AUTH_DEFERRALS, AUTH_RETRY_MS, DEFAULT_RATE_RETRY_S, BUDGET_PROVIDER, STATUS_CONFIRM_MS, FINISHED_WAKE_CATEGORIES, Collector;
 var init_collector = __esm({
   "src/daemon/collector.ts"() {
     "use strict";
@@ -23175,6 +23212,7 @@ var init_collector = __esm({
     DEFAULT_RATE_RETRY_S = 60;
     BUDGET_PROVIDER = "budget-key";
     STATUS_CONFIRM_MS = 2e4;
+    FINISHED_WAKE_CATEGORIES = /* @__PURE__ */ new Set(["comments", "reviews", "state"]);
     Collector = class _Collector {
       constructor(app, store, clock, log) {
         this.app = app;
@@ -23748,7 +23786,9 @@ var init_collector = __esm({
               if (activePolling) awakened.add(row.id);
               const policy = json3(row.policy_json, {});
               const configured = policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
-              const urgency3 = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
+              const rated = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
+              const finishing = !!result.terminal && observation.category === "state" && observation.kind === "transition";
+              const urgency3 = this.finished(row.binding_id) ? finishing && rated !== "passive" ? "low" : finishedSessionUrgency(observation, rated) : rated;
               if (observation.itemKey === "status" && observation.unit === "status" && observation.kind === "transition" && observation.summary.what === "status") {
                 this.store.run(
                   `UPDATE events SET state = 'superseded'
@@ -24007,7 +24047,8 @@ var init_collector = __esm({
           if (event) {
             const { category: category2, summary: summary2 } = event;
             const policy = json3(subscription.policy_json, {});
-            const urgency3 = policy.urgency?.[category2] ?? event.urgency ?? adapter.urgency(category2, summary2, "transition");
+            const configured = policy.urgency?.[category2] ?? event.urgency ?? adapter.urgency(category2, summary2, "transition");
+            const urgency3 = this.finished(subscription.binding_id) && configured !== "passive" ? "low" : configured;
             const observation = ulid3(now);
             this.store.run(
               `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
@@ -24035,6 +24076,10 @@ var init_collector = __esm({
           }
         }
         this.completeTerminal(current.id, matching, affected);
+      }
+      /** The session's completion record has an outcome. */
+      finished(bindingId) {
+        return this.store.get("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done";
       }
       matchTerminal(subscriptions, terminal) {
         return subscriptions.filter((subscription) => json3(subscription.policy_json, {}).until?.includes(terminal));
@@ -24716,7 +24761,7 @@ var init_delivery = __esm({
         if (this.draining) return;
         const now = this.clock.now();
         this.housekeeping(now);
-        const bindings = this.store.all("SELECT * FROM bindings WHERE status = 'connected'");
+        const bindings = this.store.all("SELECT * FROM bindings WHERE status IN ('connected', 'done')");
         await Promise.all(bindings.flatMap((binding) => [
           this.run(binding.id),
           ...binding.tier === "message" ? [this.recoverChatGap(binding)] : []
@@ -24791,7 +24836,8 @@ var init_delivery = __esm({
       async step(bindingId, mode, lane) {
         const link = this.links.get(bindingId);
         const binding = this.store.get("SELECT * FROM bindings WHERE id = ?", bindingId);
-        if (!link || !binding || binding.status !== "connected" || link.epoch !== binding.connection_epoch || (mode === "chat" ? binding.tier !== "message" : !link.structured)) return;
+        const finished = binding?.status === "done" && mode === "chat";
+        if (!link || !binding || binding.status !== "connected" && !finished || link.epoch !== binding.connection_epoch || (mode === "chat" ? binding.tier !== "message" : !link.structured)) return;
         const now = this.clock.now();
         const open = this.store.get("SELECT * FROM packets WHERE binding_id = ? AND delivery = ? AND state <> 'closed'", bindingId, mode);
         if (open) {
@@ -24806,7 +24852,7 @@ var init_delivery = __esm({
           return;
         }
         this.reconciledAt.set(lane, now);
-        const packet = this.assemble(bindingId, mode, now, link);
+        const packet = this.assemble(bindingId, mode, now, link, finished);
         if (packet) await this.send(link, packet);
       }
       dueEvents(bindingId, mode) {
@@ -24876,7 +24922,7 @@ var init_delivery = __esm({
         const payload = JSON.parse(event.evidence_json ?? "null");
         return payload && payload.events.length === 1 ? payload : void 0;
       }
-      assemble(bindingId, mode, now, link) {
+      assemble(bindingId, mode, now, link, finished = false) {
         return this.store.tx(() => {
           let events = this.dueEvents(bindingId, mode).filter((event) => {
             const valid = (event.sub_state === "active" || event.sub_state === "completed") && event.sub_generation === event.generation;
@@ -24915,8 +24961,9 @@ var init_delivery = __esm({
           }
           events = this.coalesce(events);
           if (!events.length) return void 0;
+          if (finished && events.every((event) => event.urgency === "low")) return void 0;
           const firstOf = (urgency4) => Math.min(...events.filter((event) => event.urgency === urgency4).map((event) => event.created_at));
-          const due = events.some((event) => event.urgency === "immediate") || events.length >= BATCH_MAX_EVENTS || now - firstOf("batched") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS || now - firstOf("low") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS;
+          const due = events.some((event) => event.urgency === "immediate") || !finished && events.length >= BATCH_MAX_EVENTS || now - firstOf("batched") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS || !finished && now - firstOf("low") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS;
           if (!due) return void 0;
           const id4 = ulid3(now);
           const rendered = this.render(id4, events);
