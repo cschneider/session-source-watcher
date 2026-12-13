@@ -500,7 +500,7 @@ stateDiagram-v2
     paused --> active: resume
     active --> suspended: session archived or unbound
     paused --> suspended: session archived or unbound
-    suspended --> active: session resumed
+    suspended --> active: session resumed or user refresh
     active --> completed: until condition met
     active --> expired: expiresAt reached
     expired --> active: renewed
@@ -549,7 +549,8 @@ refreshes and restarts never resurrect removed subscriptions.
 - Busy or disconnected sessions retain bounded pending work. When the bound is
   reached, the oldest batched and passive events are summarized as a gap, and
   immediate events and terminal transitions are kept.
-- Archived sessions suspend collection and delivery until explicitly resumed.
+- Archived sessions suspend collection and delivery until resumed or refreshed by the user.
+  Done sessions keep collecting, and receive only changes by other people that matter.
   Unknown availability is not proof of a reachable session.
 - The daemon is supervised independently of UI panels. A running daemon does
   not imply that bridged harness tools are available.

@@ -208,7 +208,8 @@ export class App {
       this.emit("binding", bindingId);
       return;
     }
-    // Archived and done sessions keep their watches suspended; both share the archived expiry clock.
+    // Archived sessions keep their watches suspended. Done sessions keep watching, since their
+    // sources may still change; both share the archived expiry clock.
     const resume = () => {
       this.store.run("UPDATE bindings SET status = 'connected', status_since = CASE WHEN status = 'connected' THEN status_since ELSE ? END, last_seen_at = ? WHERE id = ?", now, now, bindingId);
       this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE binding_id = ? AND state = 'suspended'", bindingId);
@@ -246,7 +247,11 @@ export class App {
             "UPDATE bindings SET status = ?, status_since = CASE WHEN status IN ('archived', 'done') THEN status_since ELSE ? END, busy = 0, last_seen_at = ? WHERE id = ?",
             state, now, now, bindingId,
           );
-          this.store.run("UPDATE subscriptions SET state = 'suspended', revision = revision + 1 WHERE binding_id = ? AND state = 'active'", bindingId);
+          if (state === "archived") {
+            this.store.run("UPDATE subscriptions SET state = 'suspended', revision = revision + 1 WHERE binding_id = ? AND state = 'active'", bindingId);
+          } else {
+            this.activateSuspended(bindingId, now);
+          }
           break;
         case "resumed":
           resume();
@@ -568,10 +573,23 @@ export class App {
     this.store.run("UPDATE subscriptions SET baselined_at = ? WHERE id = ?", now, subscription.id);
   }
 
-  /** The state a watch takes when it becomes live: archived and done sessions keep theirs suspended. */
+  /** The state a watch takes when it becomes live: archived sessions keep theirs suspended. */
   private liveState(bindingId: string): "active" | "suspended" {
     const status = this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status;
-    return status === "archived" || status === "done" ? "suspended" : "active";
+    return status === "archived" ? "suspended" : "active";
+  }
+
+  /** Make a session's suspended watches active again and read them soon. Returns how many changed. */
+  private activateSuspended(bindingId: string, now: number): number {
+    const rows = this.store.all<SubscriptionRow>("SELECT * FROM subscriptions WHERE binding_id = ? AND state = 'suspended'", bindingId);
+    if (!rows.length) return 0;
+    this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE binding_id = ? AND state = 'suspended'", bindingId);
+    for (const groupId of new Set(rows.map((row) => row.group_id))) {
+      this.reopenGroup(groupId, now);
+      this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ? AND state = 'active'", now, groupId);
+      this.refreshCadence(groupId);
+    }
+    return rows.length;
   }
 
   /** A completed group polls again once one of its watches is live again. */
@@ -596,6 +614,12 @@ export class App {
       ["disconnected", "'active', 'paused'", "session-gone", this.settings.disconnectedWatchExpiryDays],
     ];
     this.store.tx(() => {
+      // Done sessions keep watching; this lifts the suspension earlier releases applied to them.
+      for (const { id } of this.store.all<{ id: string }>(
+        "SELECT DISTINCT b.id FROM bindings b JOIN subscriptions s ON s.binding_id = b.id WHERE b.status = 'done' AND s.state = 'suspended'",
+      )) {
+        if (this.activateSuspended(id, now)) affected.add(id);
+      }
       for (const [status, states, reason, days] of rules) {
         const rows = this.store.all<SubscriptionRow>(
           `SELECT s.* FROM subscriptions s JOIN bindings b ON b.id = s.binding_id
@@ -804,6 +828,12 @@ export class App {
         this.store.run("UPDATE subscriptions SET state = ?, revision = revision + 1, evidence_fingerprint = NULL WHERE id = ?",
           this.liveState(subscription.binding_id), subscription.id);
         if (subscription.delivery === "structured") this.scheduleWake(subscription.group_id, this.clock.now());
+      } else if (!paused && subscription.state === "suspended" && actor.role === "user") {
+        // The user resumes a watch an archived session suspended; it reads right away.
+        const now = this.clock.now();
+        this.store.run("UPDATE subscriptions SET state = 'active', revision = revision + 1 WHERE id = ?", subscription.id);
+        this.reopenGroup(subscription.group_id, now);
+        this.store.run("UPDATE collection_groups SET next_run_at = ? WHERE id = ? AND state = 'active'", now, subscription.group_id);
       } else {
         throw refuse(`Watch ${watchLabel(subscription.id)} is ${subscription.state}.`);
       }
@@ -1213,12 +1243,18 @@ export class App {
    * off after a rate limit keep their retry time. Only a user can retry authentication
    * failures; a refresh within ten seconds of the previous one does nothing.
    */
-  refresh(actor: Actor, session: string | undefined): { refreshed: number } {
+  refresh(actor: Actor, session: string | undefined): { refreshed: number; resumed: number; suspended: number } {
     const binding = this.resolveBinding(actor, session);
     const now = this.clock.now();
     const refreshKey = `${actor.role}:${binding.id}`;
-    if ((this.lastRefresh.get(refreshKey) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0 };
+    const countSuspended = () =>
+      this.store.get<{ n: number }>("SELECT count(*) AS n FROM subscriptions WHERE binding_id = ? AND state = 'suspended'", binding.id)!.n;
+    if ((this.lastRefresh.get(refreshKey) ?? 0) > now - REFRESH_INTERVAL_MS) return { refreshed: 0, resumed: 0, suspended: countSuspended() };
     this.lastRefresh.set(refreshKey, now);
+    // A user's refresh asks for current data, so it lifts an archived session's suspension; user
+    // pauses stay. An agent's refresh leaves suspended watches as they are.
+    const resumed = actor.role === "user" ? this.store.tx(() => this.activateSuspended(binding.id, now)) : 0;
+    if (resumed) this.audit(actor, "watch.resume", null, { session: binding.id, reason: "refresh", watches: resumed });
     let refreshed = this.store.run(
       `UPDATE collection_groups SET next_run_at = ?
        WHERE state = 'active'
@@ -1245,8 +1281,8 @@ export class App {
       binding.id,
       now,
     );
-    if (refreshed) this.emit("watches");
-    return { refreshed };
+    if (refreshed || resumed) this.emit("watches");
+    return { refreshed, resumed, suspended: countSuspended() };
   }
 
   status(): Record<string, unknown> {

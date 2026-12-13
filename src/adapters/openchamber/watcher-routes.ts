@@ -155,18 +155,23 @@ export class WatcherRoutes {
   }
 
   /** Brings every session's eligible collectors forward; the daemon throttles each session. */
-  private refreshAll(): Promise<{ sessions: number; refreshed: number }> {
+  private refreshAll(): Promise<{ sessions: number; refreshed: number; resumed: number; suspended: number }> {
     return this.once(async (c) => {
       const sessions = (await c.request<Array<{ id: string; watches: number }>>("sessions.list", {}, 5000)).filter((s) => s.watches > 0).slice(0, 500);
       let refreshed = 0;
+      let resumed = 0;
+      let suspended = 0;
       for (const session of sessions) {
         try {
-          refreshed += (await c.request<{ refreshed: number }>("watch.refresh", { session: session.id }, 5000)).refreshed;
+          const result = await c.request<{ refreshed: number; resumed?: number; suspended?: number }>("watch.refresh", { session: session.id }, 5000);
+          refreshed += result.refreshed;
+          resumed += result.resumed ?? 0;
+          suspended += result.suspended ?? 0;
         } catch {
           // An ended or throttled session refreshes nothing.
         }
       }
-      return { sessions: sessions.length, refreshed };
+      return { sessions: sessions.length, refreshed, resumed, suspended };
     });
   }
 

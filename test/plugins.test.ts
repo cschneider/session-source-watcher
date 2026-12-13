@@ -18,7 +18,7 @@ import { HostError, PluginHost, type HostTimings } from "../src/plugin/host.js";
 import { installPlugin, pluginStateDir, readInstalled, removePlugin, setEnabled, verifyFiles } from "../src/plugin/install.js";
 import { loadManifest } from "../src/plugin/manifest.js";
 import type { PluginStatus } from "../src/plugin/manager.js";
-import { ownChange } from "../src/daemon/collector.js";
+import { finishedSessionUrgency, ownChange } from "../src/daemon/collector.js";
 import type { AuthorizeStep } from "../src/plugin/protocol.js";
 import { FakeAdapter, flush, startHarness, user, type Harness } from "./helpers.js";
 
@@ -551,6 +551,15 @@ describe("optional plugin protocol features", () => {
     assert.equal(ownChange({ ...base, actorIsSelf: true, keepOwnUrgency: true }, "ada@example.com", "immediate", adapter), "immediate");
     assert.equal(ownChange({ ...base, actor: "ADA@example.com" }, "ada@example.com", "batched", adapter), "low", "GitHub-style actor match still applies");
     assert.equal(ownChange({ ...base, actorIsSelf: true }, "ada@example.com", "passive", adapter), "passive");
+  });
+
+  it("wakes a finished session only for comments, reviews and state changes by people", () => {
+    assert.equal(finishedSessionUrgency({ category: "comments", actor: "support" }, "batched"), "batched");
+    assert.equal(finishedSessionUrgency({ category: "state" }, "immediate"), "immediate", "an unnamed actor is another person");
+    assert.equal(finishedSessionUrgency({ category: "reviews", actor: "renovate[bot]" }, "immediate"), "low");
+    assert.equal(finishedSessionUrgency({ category: "checks", actor: "support" }, "immediate"), "low");
+    assert.equal(finishedSessionUrgency({ category: "activity", actor: "support" }, "batched"), "low");
+    assert.equal(finishedSessionUrgency({ category: "comments" }, "passive"), "passive");
   });
 });
 

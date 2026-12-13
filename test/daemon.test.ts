@@ -329,11 +329,11 @@ describe("daemon", () => {
     await cycle();
     const reads = h.source.reads;
     h.clock.advance(5_000);
-    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 1 });
+    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 1, resumed: 0, suspended: 0 });
     await h.daemon.collector.tick();
     assert.equal(h.source.reads, reads + 1);
     h.clock.advance(5_000);
-    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 0 }, "throttled");
+    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 0, resumed: 0, suspended: 0 }, "throttled");
   });
 
   it("keeps one outstanding packet per session", async () => {
@@ -1154,18 +1154,19 @@ describe("watch lifecycle cleanup", () => {
     }
   });
 
-  it("suspends a done session's watches, reactivates them on a new turn, and expires them on the archived clock", async () => {
+  it("keeps a done session's watches active, suspends them when archived, and expires them on the archived clock", async () => {
     const cli = await user(h.paths);
     try {
       await userWatch(cli);
       await adapter.request("session.lifecycle", { state: "done" });
-      assert.equal((await listed(cli)).watches[0]?.state, "suspended");
+      assert.equal((await listed(cli)).watches[0]?.state, "active");
       h.clock.advance(3 * DAY);
       await adapter.request("session.lifecycle", { state: "busy" });
       assert.equal((await listed(cli)).watches[0]?.state, "active");
       await adapter.request("session.lifecycle", { state: "done" });
       h.clock.advance(5 * DAY);
       await adapter.request("session.lifecycle", { state: "archived" });
+      assert.equal((await listed(cli)).watches[0]?.state, "suspended");
       h.clock.advance(2 * DAY + 1000);
       await h.daemon.collect();
       const watch = (await listed(cli)).watches[0]!;
@@ -1423,5 +1424,92 @@ describe("watch lifecycle cleanup", () => {
     } finally {
       cli.close();
     }
+  });
+});
+
+describe("finished sessions", () => {
+  const state = (label: string) =>
+    h.daemon.store.get<{ state: string }>("SELECT state FROM subscriptions WHERE id LIKE '%' || upper(?)", label.replace(/^w-/, ""))!.state;
+
+  it("wakes a done session for another person's comment, not for automation or its own changes", async () => {
+    await addWatch();
+    await cycle();
+    await adapter.request("session.lifecycle", { state: "done" });
+    h.source.items = [
+      h.source.comment("1", "build passed", { actor: "ci-runner[bot]" }),
+      h.source.comment("2", "my note", { actor: "tester" }),
+    ];
+    h.clock.advance(61_000);
+    await cycle();
+    h.clock.advance(120_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 0, "automated and own changes wait for the next turn");
+    h.source.items.push(h.source.comment("3", "The customer is still unhappy", { actor: "support" }));
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 1);
+    assert.match(adapter.last().text, /still unhappy/);
+    assert.match(adapter.last().text, /my note/, "held changes go out with it");
+  });
+
+  it("tells a done session about its source finishing only with its next turn", async () => {
+    h.source.items = [{ key: "state", category: "state", projection: { state: "open" }, transitionFields: ["state"], summary: { what: "resource", detail: "open" } }];
+    await addWatch();
+    await cycle();
+    await adapter.request("session.lifecycle", { state: "done" });
+    h.source.items = [{ key: "state", category: "state", projection: { state: "closed" }, transitionFields: ["state"], summary: { what: "resource", detail: "closed" } }];
+    h.source.terminal = "closed";
+    h.clock.advance(61_000);
+    await cycle();
+    h.clock.advance(61_000);
+    await cycle();
+    assert.equal(adapter.delivered.length, 0);
+    const held = h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM events WHERE state = 'pending' AND urgency = 'low'")!.n;
+    assert.ok(held > 0, "the finish is held, not dropped");
+    await adapter.request("session.lifecycle", { state: "busy" });
+    await h.daemon.deliver();
+    await flush();
+    assert.equal(adapter.delivered.length, 1, "it goes out once the session continues");
+  });
+
+  it("lets a user refresh resume an archived session's suspended watches, but not an agent's", async () => {
+    const watch = await addWatch();
+    const paused = await addWatch("test://other");
+    await adapter.request("watch.pause", { watch: paused.label });
+    await adapter.request("session.lifecycle", { state: "archived" });
+    assert.equal(state(watch.label), "suspended");
+    assert.deepEqual(await adapter.request("watch.refresh", {}), { refreshed: 0, resumed: 0, suspended: 1 });
+    assert.equal(state(watch.label), "suspended");
+    const cli = await user(h.paths);
+    try {
+      const result = await cli.request<{ resumed: number; suspended: number }>("watch.refresh", { session: adapter.bindingId });
+      assert.equal(result.resumed, 1);
+      assert.equal(result.suspended, 0);
+      assert.equal(state(watch.label), "active");
+      assert.equal(state(paused.label), "paused", "user pauses stay");
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("lets a user resume a single suspended watch", async () => {
+    const watch = await addWatch();
+    await adapter.request("session.lifecycle", { state: "archived" });
+    const cli = await user(h.paths);
+    try {
+      const listed = await cli.request<{ watches: WatchView[] }>("watch.list", { session: adapter.bindingId });
+      await cli.request("watch.resume", { session: adapter.bindingId, watch: watch.label, expectedRevision: listed.watches[0]!.revision });
+      assert.equal(state(watch.label), "active");
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("reactivates watches an earlier release suspended for a done session", async () => {
+    const watch = await addWatch();
+    await adapter.request("session.lifecycle", { state: "done" });
+    h.daemon.store.run("UPDATE subscriptions SET state = 'suspended'");
+    await h.daemon.collect();
+    assert.equal(state(watch.label), "active");
   });
 });

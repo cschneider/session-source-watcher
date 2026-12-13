@@ -152,7 +152,7 @@ export class Delivery {
     if (this.draining) return;
     const now = this.clock.now();
     this.housekeeping(now);
-    const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status = 'connected'");
+    const bindings = this.store.all<BindingRow>("SELECT * FROM bindings WHERE status IN ('connected', 'done')");
     await Promise.all(bindings.flatMap((binding) => [
       this.run(binding.id),
       ...(binding.tier === "message" ? [this.recoverChatGap(binding)] : []),
@@ -232,7 +232,9 @@ export class Delivery {
   private async step(bindingId: string, mode: DeliveryMode, lane: string): Promise<void> {
     const link = this.links.get(bindingId);
     const binding = this.store.get<BindingRow>("SELECT * FROM bindings WHERE id = ?", bindingId);
-    if (!link || !binding || binding.status !== "connected" || link.epoch !== binding.connection_epoch ||
+    // A finished session still receives chat changes that matter; see assemble.
+    const finished = binding?.status === "done" && mode === "chat";
+    if (!link || !binding || (binding.status !== "connected" && !finished) || link.epoch !== binding.connection_epoch ||
         (mode === "chat" ? binding.tier !== "message" : !link.structured)) return;
     const now = this.clock.now();
     const open = this.store.get<PacketRow>("SELECT * FROM packets WHERE binding_id = ? AND delivery = ? AND state <> 'closed'", bindingId, mode);
@@ -251,7 +253,7 @@ export class Delivery {
       return;
     }
     this.reconciledAt.set(lane, now);
-    const packet = this.assemble(bindingId, mode, now, link);
+    const packet = this.assemble(bindingId, mode, now, link, finished);
     if (packet) await this.send(link, packet);
   }
 
@@ -321,7 +323,7 @@ export class Delivery {
     return payload && payload.events.length === 1 ? payload : undefined;
   }
 
-  private assemble(bindingId: string, mode: DeliveryMode, now: number, link?: AdapterLink): PacketRow | undefined {
+  private assemble(bindingId: string, mode: DeliveryMode, now: number, link?: AdapterLink, finished = false): PacketRow | undefined {
     return this.store.tx(() => {
       let events = this.dueEvents(bindingId, mode).filter((event) => {
         const valid = (event.sub_state === "active" || event.sub_state === "completed") && event.sub_generation === event.generation;
@@ -359,13 +361,15 @@ export class Delivery {
 
       events = this.coalesce(events);
       if (!events.length) return undefined;
+      // A finished session wakes only for changes that kept their urgency; `low` ones wait for its next turn.
+      if (finished && events.every((event) => event.urgency === "low")) return undefined;
       // The most urgent pending change decides when the whole batch is sent.
       const firstOf = (urgency: string) => Math.min(...events.filter((event) => event.urgency === urgency).map((event) => event.created_at));
       const due =
         events.some((event) => event.urgency === "immediate") ||
-        events.length >= BATCH_MAX_EVENTS ||
+        (!finished && events.length >= BATCH_MAX_EVENTS) ||
         now - firstOf("batched") >= this.settings.batchSeconds * 1000 - DELIVERY_INTERVAL_MS ||
-        now - firstOf("low") >= this.settings.batchSeconds * 1000 - DELIVERY_INTERVAL_MS;
+        (!finished && now - firstOf("low") >= this.settings.batchSeconds * 1000 - DELIVERY_INTERVAL_MS);
       if (!due) return undefined;
 
       const id = ulid(now);

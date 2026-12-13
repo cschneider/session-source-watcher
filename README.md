@@ -246,10 +246,11 @@ list, and `pluginSyncHours` (1–168, default 6) is how often the daemon syncs i
 Four optional keys decide when watches stop and when finished
 records are deleted:
 
-- `archivedWatchExpiryDays` (1–365, default 7): watches of an archived session, or
-  of a session marked done, stay suspended (or paused, if they were paused) this long and then expire with reason
-  `session-archived` or `session-done`. Resuming the session, or a new turn in a done
-  session, reactivates suspended watches before that; paused watches stay paused. Archiving a done session keeps its clock.
+- `archivedWatchExpiryDays` (1–365, default 7): watches of an archived session stay
+  suspended (or paused, if they were paused) this long and then expire with reason
+  `session-archived`. Watches of a session marked done keep watching for the same time and
+  then expire with reason `session-done`. Resuming the session, or a user's refresh, reactivates
+  suspended watches before that; paused watches stay paused. Archiving a done session keeps its clock.
 - `completionSignal` (default `true`): when
   [Session Completion State](https://github.com/cschneider/session-completion-state) is
   installed, the daemon reads its store (`completion.sqlite` in `COMPLETION_STATE_DIR` or the

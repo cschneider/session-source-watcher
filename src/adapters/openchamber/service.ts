@@ -66,7 +66,7 @@ createServer({ requestTimeout: 10_000 }, async (request, response) => {
         .filter((entry) => entry.harness === "opencode" && entry.session === session);
       if (bindings.length > 1) return json(409, { error: "More than one OpenCode installation has this session ID" });
       if (!bindings[0]) {
-        if (action === "refresh") return json(200, { refreshed: 0 });
+        if (action === "refresh") return json(200, { refreshed: 0, resumed: 0, suspended: 0 });
         if (action === "changed") return json(200, { revision: -1 });
         if (action) return json(404, { error: "This session has no watcher binding" });
         return json(200, { watches: [], removed: [], pending: { events: [], history: [] } });
