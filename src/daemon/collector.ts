@@ -70,6 +70,28 @@ export function ownChange(
   return "low";
 }
 
+/** Categories whose changes by another person still matter to a finished session. */
+const FINISHED_WAKE_CATEGORIES = new Set(["comments", "reviews", "state"]);
+
+/** An actor name that belongs to automation rather than a person. */
+export function isAutomation(actor: string | undefined): boolean {
+  return !!actor && /(\[bot\]|-bot|^bot)$/i.test(actor.trim());
+}
+
+/**
+ * A session whose completion record has an outcome is finished, but its sources may still change.
+ * Comments, reviews and state changes by another person keep their urgency and wake it; own,
+ * automated and routine changes become `low`, which a finished session receives with its next turn.
+ */
+export function finishedSessionUrgency(
+  observation: { category: string; actor?: string | undefined },
+  urgency: Urgency,
+): Urgency {
+  if (urgency === "passive" || urgency === "low") return urgency;
+  if (FINISHED_WAKE_CATEGORIES.has(observation.category) && !isAutomation(observation.actor)) return urgency;
+  return "low";
+}
+
 export class Collector {
   private readonly inFlight = new Map<string, number>();
   /** Set while the daemon drains before a stop: no new leases. */
@@ -667,7 +689,10 @@ export class Collector {
           if (activePolling) awakened.add(row.id);
           const policy = json<SubscriptionPolicy>(row.policy_json, {});
           const configured = policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
-          const urgency = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
+          const rated = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
+          // The change that finishes the source does not wake a finished session either.
+          const finishing = !!result.terminal && observation.category === "state" && observation.kind === "transition";
+          const urgency = this.finished(row.binding_id) ? (finishing && rated !== "passive" ? "low" : finishedSessionUrgency(observation, rated)) : rated;
           if (observation.itemKey === "status" && observation.unit === "status" &&
               observation.kind === "transition" && observation.summary.what === "status") {
             this.store.run(
@@ -928,7 +953,9 @@ export class Collector {
       if (event) {
         const { category, summary } = event;
         const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
-        const urgency = policy.urgency?.[category] ?? event.urgency ?? adapter.urgency(category, summary, "transition");
+        const configured = policy.urgency?.[category] ?? event.urgency ?? adapter.urgency(category, summary, "transition");
+        // A finished session learns that its source finished with its next turn; the panel shows it now.
+        const urgency = this.finished(subscription.binding_id) && configured !== "passive" ? "low" : configured;
         const observation = ulid(now);
         this.store.run(
           `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
@@ -943,6 +970,11 @@ export class Collector {
       }
     }
     this.completeTerminal(current.id, matching, affected);
+  }
+
+  /** The session's completion record has an outcome. */
+  private finished(bindingId: string): boolean {
+    return this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done";
   }
 
   private matchTerminal(subscriptions: SubscriptionRow[], terminal: string): SubscriptionRow[] {

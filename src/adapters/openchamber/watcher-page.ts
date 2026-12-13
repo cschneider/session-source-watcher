@@ -149,8 +149,10 @@ function renderHeader(root: Element, data: Overview) {
   card.append(stats);
   const actions = el("div", "actions");
   button(actions, "Check all now", () => void act("refresh", async () => {
-    const result = await call<{ sessions: number; refreshed: number }>("POST", "/watcher/refresh");
-    notice = `Brought ${result.refreshed} collector${result.refreshed === 1 ? "" : "s"} forward in ${result.sessions} session${result.sessions === 1 ? "" : "s"}.`;
+    const result = await call<{ sessions: number; refreshed: number; resumed?: number; suspended?: number }>("POST", "/watcher/refresh");
+    notice = `Brought ${result.refreshed} collector${result.refreshed === 1 ? "" : "s"} forward in ${result.sessions} session${result.sessions === 1 ? "" : "s"}` +
+      (result.resumed ? ` · resumed ${result.resumed} suspended watch${result.resumed === 1 ? "" : "es"}` : "") +
+      (result.suspended ? ` · ${result.suspended} still suspended (session archived)` : "") + ".";
     setTimeout(() => void load(), 2000);
   }), "outline", "refresh");
   button(actions, "Update plugins", () => void act("sync", async () => {

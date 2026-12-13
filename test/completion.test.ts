@@ -72,7 +72,7 @@ describe("completion outcome signal", () => {
     store!.outcome("session-1", { kind: "completed", at: "2026-01-01T00:00:00Z" });
     await h.daemon.completion!.tick();
     assert.equal(status(), "done");
-    assert.equal(await watchState(), "suspended");
+    assert.equal(await watchState(), "active", "a done session keeps watching");
     await h.daemon.completion!.tick();
     assert.equal(status(), "done", "an unchanged outcome is applied once");
     store!.outcome("session-1", null);

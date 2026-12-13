@@ -193,7 +193,7 @@ for (const action of ["wake", "refresh"] as const) {
       assert.equal((await list()).health, "blocked");
       assert.equal((await list()).polling, undefined, "blocked is not active or sleeping polling");
       h.clock.advance(1_000);
-      assert.deepEqual(await a.request("watch.refresh", {}), { refreshed: 0 }, "agent cannot bypass auth backoff");
+      assert.deepEqual(await a.request("watch.refresh", {}), { refreshed: 0, resumed: 0, suspended: 0 }, "agent cannot bypass auth backoff");
       await h.daemon.collect();
       assert.equal(source.reads, failedReads);
 

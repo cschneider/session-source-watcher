@@ -88,7 +88,9 @@ Watches clean up after themselves:
 - Agent-created watches always have an expiry.
 - The agent removes watches it no longer needs, for example when the user
   abandons a change.
-- When the session is archived, its watches are suspended.
+- When the session is archived, its watches are suspended. A session marked done keeps
+  watching, but only another person's comments, reviews and state changes wake it; other
+  changes wait for its next turn.
 
 ## A watch from start to finish
 
