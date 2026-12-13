@@ -124,6 +124,12 @@ it("wakes on observed activity, sleeps after ten minutes, and allows a user to w
     const woke = await b.request<{ watches: WatchView[] }>("watch.list");
     assert.equal(woke.watches[0]?.polling?.state, "active");
     assert.equal(group().next_run_at, h.clock.now(), "manual wake schedules an immediate read");
+    h.clock.advance(600_000);
+    await h.daemon.collect();
+    await a.request("watch.refresh", {});
+    assert.equal((await a.request<{ watches: WatchView[] }>("watch.list")).watches[0]?.polling?.state, "sleeping", "an agent's refresh does not wake");
+    await ui.request("watch.refresh", { session: a.bindingId });
+    assert.equal((await a.request<{ watches: WatchView[] }>("watch.list")).watches[0]?.polling?.state, "active", "a user's refresh wakes sleeping watches");
   } finally {
     a.close(); b.close(); ui.close();
     await h.cleanup();
