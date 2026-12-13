@@ -4536,13 +4536,18 @@ var WatcherRoutes = class {
     return this.once(async (c) => {
       const sessions = (await c.request("sessions.list", {}, 5e3)).filter((s) => s.watches > 0).slice(0, 500);
       let refreshed = 0;
+      let resumed = 0;
+      let suspended = 0;
       for (const session of sessions) {
         try {
-          refreshed += (await c.request("watch.refresh", { session: session.id }, 5e3)).refreshed;
+          const result = await c.request("watch.refresh", { session: session.id }, 5e3);
+          refreshed += result.refreshed;
+          resumed += result.resumed ?? 0;
+          suspended += result.suspended ?? 0;
         } catch {
         }
       }
-      return { sessions: sessions.length, refreshed };
+      return { sessions: sessions.length, refreshed, resumed, suspended };
     });
   }
   startSync() {
@@ -4677,7 +4682,7 @@ createServer({ requestTimeout: 1e4 }, async (request, response) => {
       const bindings = (await connection.request("sessions.list", {}, 5e3)).filter((entry) => entry.harness === "opencode" && entry.session === session);
       if (bindings.length > 1) return json(409, { error: "More than one OpenCode installation has this session ID" });
       if (!bindings[0]) {
-        if (action === "refresh") return json(200, { refreshed: 0 });
+        if (action === "refresh") return json(200, { refreshed: 0, resumed: 0, suspended: 0 });
         if (action === "changed") return json(200, { revision: -1 });
         if (action) return json(404, { error: "This session has no watcher binding" });
         return json(200, { watches: [], removed: [], pending: { events: [], history: [] } });

@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.34" : "dev";
+    RELEASE = true ? "0.6.35" : "dev";
   }
 });
 
@@ -448,11 +448,25 @@ function refreshButton() {
   b.append(svgIcon("refresh"));
   b.onclick = async () => {
     b.classList.add("busy");
-    try { await call("/api/action", { action: "refresh", target: "" }); } catch (e) { document.getElementById("error").textContent = e.message; }
+    try { showRefreshResult(await call("/api/action", { action: "refresh", target: "" })); } catch (e) { document.getElementById("error").textContent = e.message; }
     for (const ms of [1500, 3500, 6000]) setTimeout(() => void load(true), ms);
     setTimeout(() => b.classList.remove("busy"), 6000);
   };
   return b;
+}
+// Says what a refresh did, including watches it resumed or could not read.
+function refreshSummary(r) {
+  if (!r || typeof r.refreshed !== "number") return "";
+  const parts = [r.refreshed + " refreshed"];
+  if (r.resumed) parts.push(r.resumed + " resumed");
+  if (r.suspended) parts.push(r.suspended + " suspended (session archived)");
+  return parts.join(" \xB7 ");
+}
+function showRefreshResult(r) {
+  const text = refreshSummary(r);
+  if (!text) return;
+  const bar = document.getElementById("toast"); bar.replaceChildren(el("span", text)); bar.hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(() => { bar.hidden = true; }, 5000);
 }
 // Removes every finished watch; Undo brings them back.
 function removeDoneButton(ids) {
@@ -652,6 +666,9 @@ async function load(background = false) {
       if (gaps) head.append(el("span", gaps === 1 ? " Delivery gap" : " " + gaps + " delivery gaps", "badge attn"));
       // A plugin account that needs sign-in: nothing is read until the user signs in.
       if (watch.signIn) head.append(el("span", " Sign-in required", "badge attn"));
+      // The session was archived; nothing is read until the user resumes the watch or refreshes.
+      if (watch.state === "suspended") head.append(el("span", " Suspended: session archived", "badge attn"));
+      else if (watch.state === "paused") head.append(el("span", " Paused", "badge"));
       // The provider refuses this one resource; the connection itself works.
       if (watch.problem) {
         const denied = el("span", " No access", "badge attn");
@@ -670,6 +687,7 @@ async function load(background = false) {
       else if (watch.polling?.state === "sleeping") actions.append(iconButton("wake", watch.id, "Wake for faster checks"));
       if (watch.state === "active") actions.append(iconButton("pause", watch.id, "Pause watching"));
       if (watch.state === "paused") actions.append(iconButton("resume", watch.id, "Resume watching"));
+      if (watch.state === "suspended") actions.append(iconButton("resume", watch.id, "Resume watching (session archived)"));
       actions.append(iconButton("remove", watch.id, "Remove this watch"));
       head.append(actions);
       if (watch.status?.detail) head.append(el("div", watch.status.detail, "meta summary"));

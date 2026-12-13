@@ -2508,7 +2508,7 @@ a{color:var(--primary-text,#0969da)}
     const actions = el2("div", "actions");
     button2(actions, "Check all now", () => void act("refresh", async () => {
       const result = await call("POST", "/watcher/refresh");
-      notice = `Brought ${result.refreshed} collector${result.refreshed === 1 ? "" : "s"} forward in ${result.sessions} session${result.sessions === 1 ? "" : "s"}.`;
+      notice = `Brought ${result.refreshed} collector${result.refreshed === 1 ? "" : "s"} forward in ${result.sessions} session${result.sessions === 1 ? "" : "s"}` + (result.resumed ? ` \xB7 resumed ${result.resumed} suspended watch${result.resumed === 1 ? "" : "es"}` : "") + (result.suspended ? ` \xB7 ${result.suspended} still suspended (session archived)` : "") + ".";
       setTimeout(() => void load(), 2e3);
     }), "outline", "refresh");
     button2(actions, "Update plugins", () => void act("sync", async () => {
