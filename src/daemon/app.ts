@@ -1074,7 +1074,7 @@ export class App {
       ...(subscription.end_reason && ["expired", "completed", "removed"].includes(subscription.state) ? { endReason: subscription.end_reason } : {}),
       state: subscription.state,
       health: group.health,
-      ...(group.last_error?.startsWith("denied:") ? { problem: { kind: "denied" as const, message: group.last_error.slice(7).trim() } } : {}),
+      ...watchProblem(group.last_error),
       revision: subscription.revision,
       expiresAt: iso(subscription.expires_at),
       until: policy.until ?? [],
@@ -1384,4 +1384,17 @@ export function parseDuration(text: string): number {
   if (!match) throw refuse(`Invalid duration "${text}"; use a number with s, m, h, d or w.`);
   const unit = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[match[2] as "s" | "m" | "h" | "d" | "w"];
   return Number(match[1]) * unit;
+}
+
+/**
+ * A read failure the user should see on the watch: a refused resource, or an error that retrying
+ * will not fix (`server`, `not-found`). Transient failures (network, rate limits) stay in `health`.
+ */
+function watchProblem(lastError: string | null): { problem?: { kind: "denied" | "failed"; message: string } } {
+  const match = /^([a-z-]+):\s*(.*)$/s.exec(lastError ?? "");
+  if (!match) return {};
+  const [, kind, message] = match;
+  if (kind === "denied") return { problem: { kind: "denied", message: message!.trim() } };
+  if (kind === "server" || kind === "not-found") return { problem: { kind: "failed", message: message!.trim() } };
+  return {};
 }
