@@ -21866,6 +21866,14 @@ function parseDuration(text3) {
   const unit = { s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5 }[match[2]];
   return Number(match[1]) * unit;
 }
+function watchProblem(lastError) {
+  const match = /^([a-z-]+):\s*(.*)$/s.exec(lastError ?? "");
+  if (!match) return {};
+  const [, kind, message] = match;
+  if (kind === "denied") return { problem: { kind: "denied", message: message.trim() } };
+  if (kind === "server" || kind === "not-found") return { problem: { kind: "failed", message: message.trim() } };
+  return {};
+}
 var AGENT_QUOTA, AGENT_DEFAULT_EXPIRY_MS, AGENT_MAX_EXPIRY_MS, RESTORE_WINDOW_MS, REFRESH_INTERVAL_MS, UPDATE_FIELDS, MAX_UPDATE_URL_LENGTH, ACCOUNT_MATCH, App;
 var init_app = __esm({
   "src/daemon/app.ts"() {
@@ -22837,7 +22845,7 @@ var init_app = __esm({
           ...subscription.end_reason && ["expired", "completed", "removed"].includes(subscription.state) ? { endReason: subscription.end_reason } : {},
           state: subscription.state,
           health: group.health,
-          ...group.last_error?.startsWith("denied:") ? { problem: { kind: "denied", message: group.last_error.slice(7).trim() } } : {},
+          ...watchProblem(group.last_error),
           revision: subscription.revision,
           expiresAt: iso(subscription.expires_at),
           until: policy.until ?? [],

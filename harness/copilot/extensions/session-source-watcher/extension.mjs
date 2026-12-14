@@ -670,10 +670,11 @@ async function load(background = false) {
       if (watch.state === "suspended") head.append(el("span", " Suspended: session archived", "badge attn"));
       else if (watch.state === "paused") head.append(el("span", " Paused", "badge"));
       // The provider refuses this one resource; the connection itself works.
+      // A failed read keeps failing until the source or the link changes; its message says what to do.
       if (watch.problem) {
-        const denied = el("span", " No access", "badge attn");
-        denied.title = watch.problem.message;
-        head.append(denied);
+        const badge = el("span", watch.problem.kind === "failed" ? " Read failed" : " No access", "badge attn");
+        badge.title = watch.problem.message;
+        head.append(badge);
       }
       const actions = el("span", undefined, "actions");
       if (watch.nextCheck?.state === "checking") {
@@ -700,6 +701,7 @@ async function load(background = false) {
         context.title = text;
         head.append(context);
       }
+      if (watch.problem?.kind === "failed") head.append(el("div", watch.problem.message, "meta summary problem"));
       head.append(latestUpdateRow(watch, data.latestUpdatesOmitted));
       row.append(head);
       if (watch.status?.title) row.append(el("div", watch.source.url, "meta"));

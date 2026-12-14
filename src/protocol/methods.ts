@@ -256,10 +256,11 @@ export interface WatchView {
   health: string;
   /**
    * Why this watch's resource cannot be read while its connection works: `denied` when the
-   * provider refuses this resource (GitHub 403), with the provider's reason. A connection-wide
-   * sign-in problem is reported on the connection instead.
+   * provider refuses this resource (GitHub 403), with the provider's reason; `failed` when its
+   * last read failed with an error retrying will not fix, with the source's message. A
+   * connection-wide sign-in problem is reported on the connection instead.
    */
-  problem?: { kind: "denied"; message: string };
+  problem?: { kind: "denied" | "failed"; message: string };
   revision: number;
   expiresAt: string | null;
   until: string[];

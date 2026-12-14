@@ -235,6 +235,26 @@ describe("sources and connections", () => {
     }
   });
 
+  it("shows a lasting read error on its watch, but not a transient one", async () => {
+    const chat = await FakeAdapter.connect(h.paths, "chat");
+    try {
+      const broken = await chat.request<WatchView>("watch.add", { source: "gh://github.com/oss/broken" });
+      await h.daemon.collect();
+      const view = async () => (await chat.request<{ watches: WatchView[] }>("watch.list")).watches.find((w) => w.id === broken.id)!;
+      const message = "Could not resolve this link; watch its canonical address instead.";
+      h.source.failFor.set("github.com/oss/broken", { kind: "server", message });
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      assert.deepEqual((await view()).problem, { kind: "failed", message });
+      h.source.failFor.set("github.com/oss/broken", { kind: "network", message: "timeout" });
+      h.clock.advance(3_600_000);
+      await h.daemon.collect();
+      assert.equal((await view()).problem, undefined, "a network failure is retried, not shown as a problem");
+    } finally {
+      chat.close();
+    }
+  });
+
   it("keeps a 403 on one resource on that watch, and denies the connection only when every watch is refused", async () => {
     const chat = await FakeAdapter.connect(h.paths, "chat");
     const cli = await user(h.paths);
