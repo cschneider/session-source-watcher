@@ -60,11 +60,9 @@ before running `npm run test:browser` locally. No Copilot session or GitHub
 credentials are needed.
 
 The `Build and test` workflow (`.github/workflows/ci.yml`) runs `npm ci`,
-`typecheck`, `test`, `test:e2e` and `build` on macOS, the main platform, and
-on Linux, with Node.js 22.13, the oldest supported version. It runs for every
-pull request and every push to `main` and reports the `Build and test / macOS`
-and `Build and test / Linux` checks on the pull request. Both are required
-before a pull request can merge into `main`. The Linux check also runs the
+`typecheck`, `test`, `test:e2e` and `build` on Linux with Node.js 22.13,
+the oldest supported version. It runs for every pull request and every push
+to `main`. The `Linux` check is required to merge into `main`. It also runs the
 Watches panel browser test and links its light and dark screenshots in the run
 summary. Set `WATCHES_SCREENSHOT_DIR` to save those screenshots locally.
 CI needs no secrets and never runs

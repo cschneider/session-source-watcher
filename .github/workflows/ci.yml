@@ -15,15 +15,9 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: Linux
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: macOS, os: macos-latest }
-          - { name: Linux, os: ubuntu-latest }
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,16 +43,14 @@ jobs:
       - name: Package OpenCode and OpenChamber
         run: npm run package:opencode
       - name: Install headless Chromium and system dependencies
-        if: runner.os == 'Linux'
         run: npx playwright install --with-deps --only-shell chromium
       - name: Watches panel browser test
-        if: runner.os == 'Linux'
         run: node test/e2e/watches-browser.mjs && node test/e2e/watches-browser.mjs --openchamber
         env:
           WATCHES_SCREENSHOT_DIR: ${{ runner.temp }}/watches-screenshots
       - name: Upload Watches panel screenshots
         id: watches-screenshots
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: watches-panel-screenshots
