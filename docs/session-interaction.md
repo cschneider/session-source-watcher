@@ -92,6 +92,32 @@ Watches clean up after themselves:
   watching, but only another person's comments, reviews and state changes wake it; other
   changes wait for its next turn.
 
+### Branch merges and post-merge CI
+
+A branch watch silently records its starting tip. When the branch advances,
+the watcher looks for pull requests that GitHub says merged into that branch
+at an exact commit in the observed range. Direct pushes remain branch updates.
+The comparison and follow-up reads are bounded; a large update can report
+limited coverage instead of listing every merge.
+
+The watch follows each confirmed merge SHA independently, even when the next
+merge has already landed. It recognizes the GitHub status context
+`continuous-integration/jenkins/branch` when its numbered multibranch build link
+identifies the watched branch. It also recognizes GitHub Actions `push` runs
+on the exact branch and merge SHA. An unrelated passing check or a PR workflow
+does not settle the merge build. Actions results describe the observed runs;
+they do not assert that every workflow has been scheduled.
+
+A branch without a recent recognized signal gets a 30-minute discovery window
+after merge attribution. A complete lookup with no match after that window
+reports **No branch CI signal found**, not that no build was configured. A
+signal on the starting tip or seen on this branch within the last seven days
+means **Branch CI expected**, with up to 24 hours for a verdict. Once a signal
+reports pending, it has up to 24 hours from its first pending observation.
+An expected or pending build without a verdict ends as **No branch CI verdict
+reported**. The watcher never contacts the CI server. A settled merge does not
+stop the branch watch. Artifact publication and deployment are separate.
+
 ## A watch from start to finish
 
 ```mermaid
