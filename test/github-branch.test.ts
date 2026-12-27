@@ -118,6 +118,12 @@ it("tracks two merged PRs by exact SHA, waits for late branch CI, and resumes af
       if (pathname === `${root}/compare/${firstSha}...${forcedSha}`) {
         return Response.json({ status: "ahead", total_commits: 2, commits: [{ sha: nextSha }, { sha: forcedSha }] });
       }
+      if (pathname === `${root}/commits/${firstSha}/status`) {
+        return Response.json({ total_count: 0, statuses: [] });
+      }
+      if (pathname === `${root}/actions/runs`) {
+        return Response.json({ total_count: 0, workflow_runs: [] });
+      }
       for (const [hash, number] of [[nextSha, 10], [forcedSha, 11]] as const) {
         const commit = `${root}/commits/${hash}`;
         if (pathname === `${commit}/pulls`) {
@@ -157,7 +163,7 @@ it("tracks two merged PRs by exact SHA, waits for late branch CI, and resumes af
     head = forcedSha;
     await poll();
     await poll();
-    const merges = (await events()).filter((event) => event.summary.detail === "Waiting for branch CI");
+    const merges = (await events()).filter((event) => event.summary.detail === "Looking for branch CI");
     assert.deepEqual(merges.map((event) => event.summary.what).sort(), ["PR #10 merged", "PR #11 merged"]);
     assert.ok(!(await events()).some((event) => event.summary.detail === "GitHub reports branch CI passed"));
 
@@ -189,3 +195,72 @@ it("tracks two merged PRs by exact SHA, waits for late branch CI, and resumes af
     await first.cleanup();
   }
 });
+
+for (const history of [false, true]) {
+  it(`uses a short discovery window only when branch CI is unknown (history: ${history})`, async () => {
+    let head = firstSha;
+    let actionsConclusion: string | undefined;
+    const adapter = new GitHubBranchSource(new GitHubApi({
+      token: async () => "test",
+      fetch: async (target) => {
+        const { pathname, searchParams } = new URL(String(target));
+        if (pathname === "/user") return Response.json({ login: "tester" });
+        if (pathname === `${root}/git/matching-refs/heads/release/Next`) return Response.json([ref("release/Next", head)]);
+        if (pathname === `${root}/compare/${firstSha}...${nextSha}`) {
+          return Response.json({ status: "ahead", total_commits: 1, commits: [{ sha: nextSha }] });
+        }
+        if (pathname === `${root}/commits/${nextSha}/pulls`) {
+          return Response.json([{
+            number: 12, merge_commit_sha: nextSha, merged_at: "2026-01-01T00:00:00Z",
+            base: { ref: "release/Next", repo: { full_name: "example/project" } },
+          }]);
+        }
+        if (pathname.endsWith("/status")) return Response.json({ total_count: 0, statuses: [] });
+        if (pathname === `${root}/actions/runs`) {
+          assert.equal(searchParams.get("event"), "push");
+          assert.equal(searchParams.get("branch"), "release/Next");
+          const hash = searchParams.get("head_sha");
+          const conclusion = hash === firstSha && history ? "success" : hash === nextSha ? actionsConclusion : undefined;
+          const run = { id: 20, event: "push", head_branch: "release/Next", head_sha: hash };
+          const workflow_runs = [
+            { ...run, id: 19, event: "pull_request", status: "completed", conclusion: "success" },
+            ...(conclusion ? [{ ...run, status: conclusion === "pending" ? "in_progress" : "completed",
+              conclusion: conclusion === "pending" ? null : conclusion }] : []),
+          ];
+          return Response.json({ total_count: workflow_runs.length, workflow_runs });
+        }
+        throw new Error(`Unexpected request ${pathname}`);
+      },
+    }));
+    const h = await startHarness(undefined, [adapter]);
+    const client = await FakeAdapter.connect(h.paths);
+    const poll = async (minutes: number) => {
+      h.clock.advance(minutes * 60_000);
+      await h.daemon.collect();
+    };
+    const details = async () => (await client.request<PendingView>("watch.pending")).events.map((event) => event.summary.detail);
+    try {
+      await client.request<WatchView>("watch.add", { source: url });
+      await h.daemon.collect();
+      assert.deepEqual(await details(), []);
+      head = nextSha;
+      await poll(6);
+      assert.ok((await details()).includes(history ? "Branch CI expected · waiting for a report" : "Looking for branch CI"));
+      await poll(31);
+      assert.equal((await details()).includes("No branch CI signal found"), !history);
+      if (history) {
+        await poll(23 * 60);
+        actionsConclusion = "pending";
+        await poll(6);
+        await poll(60);
+        assert.ok(!(await details()).includes("No branch CI verdict reported"));
+        actionsConclusion = "success";
+        await poll(6);
+        assert.ok((await details()).includes("Observed Actions push runs passed"));
+      }
+    } finally {
+      client.close();
+      await h.cleanup();
+    }
+  });
+}

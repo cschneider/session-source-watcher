@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Canonical, IconPart, ReadInput, ReadResult, ReadUnit, SourceAdapter, StatusItem, SourceStatus } from "../../core/source.js";
 import type { AccountRef } from "../../core/source.js";
 import { GitHubApi, GitHubError, githubBudgetKey } from "./api.js";
-import { advanceMergeBuilds, rememberBranchAdvance, type BranchRepository } from "./branchBuilds.js";
+import { advanceMergeBuilds, rememberBranchAdvance, rememberBranchBaseline, type BranchRepository } from "./branchBuilds.js";
 
 interface BranchLocator {
   host: string;
@@ -103,6 +103,8 @@ export class GitHubBranchSource implements SourceAdapter<BranchLocator> {
       const head = exact[0]?.object.sha.toLowerCase() ?? null;
       const before = input.items.get(ITEM)?.projection["head"];
       const repository: BranchRepository = { host, scope, branch };
+      if (typeof before === "string") rememberBranchBaseline(before, result.cache);
+      else if (head) rememberBranchBaseline(head, result.cache);
       let what = "branch head";
       let link = url;
       let quote: string | undefined;

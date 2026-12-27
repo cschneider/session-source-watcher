@@ -103,13 +103,20 @@ limited coverage instead of listing every merge.
 The watch follows each confirmed merge SHA independently, even when the next
 merge has already landed. It recognizes the GitHub status context
 `continuous-integration/jenkins/branch` when its numbered multibranch build link
-identifies the watched branch. Missing status means **Waiting for branch CI**;
-an unrelated passing check does not settle the merge build. GitHub's pending,
-success, failure and error are reported as GitHub's verdict, with the build
-link. The watcher never contacts the CI server. If no recognized terminal
-verdict arrives within 24 hours of observation, it reports **No branch CI
-verdict reported**. A settled merge does not stop the branch watch. Other CI
-publishers, artifact publication and deployments are outside this signal.
+identifies the watched branch. It also recognizes GitHub Actions `push` runs
+on the exact branch and merge SHA. An unrelated passing check or a PR workflow
+does not settle the merge build. Actions results describe the observed runs;
+they do not assert that every workflow has been scheduled.
+
+A branch without a recent recognized signal gets a 30-minute discovery window
+after merge attribution. A complete lookup with no match after that window
+reports **No branch CI signal found**, not that no build was configured. A
+signal on the starting tip or seen on this branch within the last seven days
+means **Branch CI expected**, with up to 24 hours for a verdict. Once a signal
+reports pending, it has up to 24 hours from its first pending observation.
+An expected or pending build without a verdict ends as **No branch CI verdict
+reported**. The watcher never contacts the CI server. A settled merge does not
+stop the branch watch. Artifact publication and deployment are separate.
 
 ## A watch from start to finish
 
