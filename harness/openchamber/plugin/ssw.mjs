@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.37" : "dev";
+    RELEASE = true ? "0.6.38" : "dev";
   }
 });
 
@@ -13697,7 +13697,7 @@ function stdioTransport(plugin) {
     if (!exited) stdout.write(`${JSON.stringify(message)}
 `);
   };
-  const context = { notify: (method2, params) => write({ jsonrpc: "2.0", method: method2, params }) };
+  const context2 = { notify: (method2, params) => write({ jsonrpc: "2.0", method: method2, params }) };
   let buffer = "";
   stdin.setEncoding("utf8");
   stdin.on("data", (chunk) => {
@@ -13724,7 +13724,7 @@ function stdioTransport(plugin) {
       controllers.set(String(params["requestId"] ?? id4), controller);
       void (async () => {
         try {
-          const result = message.method === "initialize" ? await plugin.initialize(params, context) : await plugin.handle(String(message.method), params, { ...context, signal: controller.signal });
+          const result = message.method === "initialize" ? await plugin.initialize(params, context2) : await plugin.handle(String(message.method), params, { ...context2, signal: controller.signal });
           write({ jsonrpc: "2.0", id: id4, result: result ?? {} });
           if (message.method === "shutdown") setImmediate(() => exit(0));
         } catch (error40) {
@@ -18466,6 +18466,270 @@ var init_registry = __esm({
   }
 });
 
+// src/sources/github/branchBuilds.ts
+function readCache(cache) {
+  return candidatesSchema.parse(JSON.parse(cache[cacheKey] ?? "[]"));
+}
+function finished(candidate) {
+  return candidate.phase !== void 0 && !["discovering", "waiting", "pending"].includes(candidate.phase);
+}
+function rememberBranchBaseline(head, cache) {
+  cache[probeKey] ??= head;
+}
+function rememberBranchAdvance(compare, head, now, cache) {
+  const parsed = commits.safeParse(compare.commits);
+  const range = parsed.success ? parsed.data.map((entry) => entry.sha.toLowerCase()) : [];
+  const hashes = /* @__PURE__ */ new Set([...range, head]);
+  const candidates = readCache(cache).filter((entry) => !finished(entry) || now - entry.observedAt < 2 * verdictMs);
+  for (const hash2 of hashes) {
+    if (candidates.some((entry) => entry.sha === hash2)) continue;
+    if (candidates.length === maxTracked) {
+      const index = candidates.findIndex(finished);
+      if (index === -1) break;
+      candidates.splice(index, 1);
+    }
+    candidates.push({ sha: hash2, observedAt: now });
+  }
+  cache[cacheKey] = JSON.stringify(candidates);
+  return parsed.success && range.includes(head) && compare.total_commits === range.length && [...hashes].every((hash2) => candidates.some((entry) => entry.sha === hash2));
+}
+function branchTarget(value, branch) {
+  if (!value || value.length > 300) return void 0;
+  try {
+    const url2 = new URL(value);
+    if (url2.protocol !== "https:" || url2.username || url2.password || url2.search || url2.hash) return void 0;
+    const match = /\/job\/([^/]+)\/[1-9][0-9]*(?:\/display\/redirect)?\/?$/.exec(url2.pathname);
+    if (!match) return void 0;
+    const name3 = decodeURIComponent(match[1]);
+    if (name3 === branch || name3 === branch.replaceAll("/", "%2F")) return url2.toString();
+  } catch {
+    return void 0;
+  }
+  return void 0;
+}
+async function readSignal(api, repository, hash2, signal, result, provider) {
+  const { host: host2, scope, branch } = repository;
+  const options = { scope, signal };
+  const base = `/repos/${scope}`;
+  let partial2 = false;
+  if (provider !== "actions") {
+    result.calls = (result.calls ?? 0) + 1;
+    const response = await api.get(host2, `${base}/commits/${hash2}/status?per_page=100`, options);
+    const parsed = statuses.safeParse(response.body);
+    partial2 = !parsed.success || !!response.next || parsed.data.statuses.length !== parsed.data.total_count;
+    if (!partial2 && parsed.success) {
+      const matches = parsed.data.statuses.filter((status) => status.context === context);
+      if (matches.length > 1) return { partial: true };
+      const expected = matches[0];
+      const target = branchTarget(expected?.target_url, branch);
+      if (expected && target) {
+        const state = statusState.safeParse(expected.state);
+        return state.success ? { signal: { state: state.data, target }, partial: false } : { partial: true };
+      }
+    }
+  }
+  if (provider === "status") return { partial: partial2 };
+  const query = new URLSearchParams({ event: "push", branch, head_sha: hash2, per_page: "100" });
+  result.calls = (result.calls ?? 0) + 1;
+  try {
+    const runs = await api.get(host2, `${base}/actions/runs?${query}`, options);
+    const parsedRuns = pushRuns.safeParse(runs.body);
+    if (!parsedRuns.success || runs.next || parsedRuns.data.workflow_runs.length !== parsedRuns.data.total_count) {
+      return { partial: true };
+    }
+    const exact = parsedRuns.data.workflow_runs.filter((run2) => run2.event === "push" && run2.head_branch === branch && run2.head_sha.toLowerCase() === hash2);
+    if (!exact.length) return { partial: partial2 };
+    const target = `https://${host2}/${scope}/actions/runs/${exact[0].id}`;
+    const observed = (state) => ({ signal: { state, target, actions: true }, partial: partial2 });
+    if (exact.some((run2) => run2.status !== "completed")) return observed("pending");
+    const failures = ["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"];
+    if (exact.some((run2) => failures.includes(run2.conclusion ?? ""))) {
+      return observed("failure");
+    }
+    if (exact.some((run2) => run2.conclusion === "success") && exact.every((run2) => ["success", "neutral", "skipped"].includes(run2.conclusion ?? ""))) {
+      return observed("success");
+    }
+    return exact.every((run2) => ["neutral", "skipped"].includes(run2.conclusion ?? "")) ? observed("skipped") : { partial: true };
+  } catch (error40) {
+    if (error40 instanceof GitHubError && error40.kind === "not-found") return { partial: partial2 };
+    if (error40 instanceof GitHubError && error40.kind === "denied") return { partial: true };
+    throw error40;
+  }
+}
+function observation(repository, candidate) {
+  const { sha: hash2, pr, phase: phase2, target, mergedAt } = candidate;
+  const { host: host2, scope } = repository;
+  const detail = {
+    discovering: "Looking for branch CI",
+    waiting: "Branch CI expected \xB7 waiting for a report",
+    pending: candidate.actions ? "Actions push run pending" : "GitHub reports branch CI pending",
+    success: candidate.actions ? "Observed Actions push runs passed" : "GitHub reports branch CI passed",
+    failure: candidate.actions ? "Observed Actions push runs did not pass" : "GitHub reports branch CI failed",
+    error: "GitHub reports branch CI error",
+    unreported: "No branch CI verdict reported",
+    "no-signal": "No branch CI signal found",
+    skipped: "Observed Actions push runs skipped or neutral"
+  }[phase2];
+  return {
+    key: `merge:${hash2}`,
+    category: "commits",
+    projection: { phase: phase2, pr, mergedAt, detail },
+    transitionFields: ["phase"],
+    ...phase2 === "pending" ? { urgency: "passive" } : {},
+    summary: {
+      what: `PR #${pr} merged`,
+      detail,
+      quote: `Merge commit ${hash2}`,
+      url: `https://${host2}/${scope}/pull/${pr}`,
+      ...target ? { target } : {}
+    }
+  };
+}
+async function advanceMergeBuilds(api, repository, input, result) {
+  const { host: host2, scope, branch } = repository;
+  const { now, signal } = input;
+  const candidates = readCache(result.cache);
+  let partial2 = false;
+  const budget = Math.min(readsPerPoll, (input.callAllowance ?? Infinity) - (result.calls ?? 0));
+  const initialCalls = result.calls ?? 0;
+  const hasBudget = (needed) => (result.calls ?? 0) - initialCalls + needed <= budget && !result.error;
+  const expected = () => result.cache[historyKey] !== void 0 && now - Number(result.cache[historyKey]) < historyMs;
+  const rememberSignal = (observed) => {
+    result.cache[historyKey] = String(now);
+    result.cache[historyProviderKey] = observed.actions ? "actions" : "status";
+  };
+  const readError = (error40) => {
+    partial2 = true;
+    if (error40 instanceof GitHubError && ["auth", "denied", "rate-limit"].includes(error40.kind)) {
+      result.error = { kind: error40.kind, message: error40.message, ...error40.retryAfterS !== void 0 && { retryAfterS: error40.retryAfterS } };
+    }
+  };
+  const probe = result.cache[probeKey];
+  if (probe && probe !== "done" && hasBudget(2)) {
+    try {
+      const history = await readSignal(api, repository, probe, signal, result);
+      if (history.signal) rememberSignal(history.signal);
+    } catch (error40) {
+      if (error40 instanceof GitHubError && error40.kind === "rate-limit") {
+        result.error = { kind: error40.kind, message: error40.message, ...error40.retryAfterS !== void 0 && { retryAfterS: error40.retryAfterS } };
+      }
+    }
+    if (!result.error) result.cache[probeKey] = "done";
+  }
+  for (const candidate of candidates.slice()) {
+    if (finished(candidate)) continue;
+    if (candidate.pr === void 0 && now - candidate.observedAt >= attributionMs) {
+      candidates.splice(candidates.indexOf(candidate), 1);
+      continue;
+    }
+    if (!hasBudget(candidate.pr === void 0 ? 1 : 2)) continue;
+    candidates.splice(candidates.indexOf(candidate), 1);
+    candidates.push(candidate);
+    const base = `/repos/${scope}/commits/${candidate.sha}`;
+    try {
+      if (candidate.pr === void 0) {
+        result.calls = (result.calls ?? 0) + 1;
+        const response = await api.get(host2, `${base}/pulls?per_page=100`, { scope, signal });
+        const associated = pulls.safeParse(response.body);
+        if (!associated.success || response.next) {
+          partial2 = true;
+          continue;
+        }
+        const matching = associated.data.filter((pr) => pr.merge_commit_sha?.toLowerCase() === candidate.sha && pr.base.ref === branch && pr.base.repo?.full_name.toLowerCase() === scope.toLowerCase() && pr.merged_at && Number.isFinite(Date.parse(pr.merged_at)));
+        if (matching.length === 1) {
+          candidate.pr = matching[0].number;
+          candidate.mergedAt = Date.parse(matching[0].merged_at);
+          candidate.confirmedAt = now;
+          candidate.phase = expected() ? "waiting" : "discovering";
+        } else if (matching.length > 1) {
+          partial2 = true;
+        }
+      } else {
+        const knownStatus = expected() && result.cache[historyProviderKey] === "status";
+        const provider = candidate.phase === "pending" ? candidate.actions ? "actions" : "status" : knownStatus ? "status" : void 0;
+        const read = await readSignal(api, repository, candidate.sha, signal, result, provider);
+        partial2 ||= read.partial;
+        if (read.partial) continue;
+        if (read.signal) {
+          rememberSignal(read.signal);
+          candidate.phase = read.signal.state;
+          candidate.target = read.signal.target;
+          if (read.signal.actions) candidate.actions = true;
+          else delete candidate.actions;
+          if (candidate.phase === "pending") candidate.pendingAt ??= now;
+        }
+        if (!read.signal && candidate.phase !== "pending") candidate.phase = expected() ? "waiting" : "discovering";
+        const since = candidate.pendingAt ?? candidate.confirmedAt ?? candidate.observedAt;
+        if (candidate.phase === "discovering" && !read.partial && now - since >= discoveryMs) candidate.phase = "no-signal";
+      }
+    } catch (error40) {
+      readError(error40);
+    }
+  }
+  for (const candidate of candidates) {
+    const since = candidate.pendingAt ?? candidate.confirmedAt ?? candidate.observedAt;
+    if (candidate.pr !== void 0 && !finished(candidate) && now - since >= verdictMs) candidate.phase = "unreported";
+  }
+  const retained = candidates.filter((candidate) => !finished(candidate) || now - (candidate.pendingAt ?? candidate.observedAt) < 2 * verdictMs);
+  result.cache[cacheKey] = JSON.stringify(retained);
+  return { partial: partial2, items: retained.filter((candidate) => candidate.pr !== void 0).map((candidate) => observation(repository, candidate)) };
+}
+var cacheKey, maxTracked, readsPerPoll, attributionMs, verdictMs, discoveryMs, historyMs, historyKey, historyProviderKey, probeKey, context, sha, statusState, phase, candidatesSchema, commits, pulls, statuses, pushRuns;
+var init_branchBuilds = __esm({
+  "src/sources/github/branchBuilds.ts"() {
+    "use strict";
+    init_zod();
+    init_api();
+    cacheKey = "mergeBuilds";
+    maxTracked = 100;
+    readsPerPoll = 10;
+    attributionMs = 60 * 6e4;
+    verdictMs = 24 * 60 * 6e4;
+    discoveryMs = 30 * 6e4;
+    historyMs = 7 * verdictMs;
+    historyKey = "mergeBuilds.lastSignal";
+    historyProviderKey = "mergeBuilds.lastProvider";
+    probeKey = "mergeBuilds.historyProbe";
+    context = "continuous-integration/jenkins/branch";
+    sha = external_exports2.string().regex(/^[a-f0-9]{40}$/i);
+    statusState = external_exports2.enum(["pending", "success", "failure", "error"]);
+    phase = external_exports2.union([statusState, external_exports2.enum(["discovering", "waiting", "unreported", "no-signal", "skipped"])]);
+    candidatesSchema = external_exports2.array(external_exports2.object({
+      sha,
+      observedAt: external_exports2.number(),
+      pr: external_exports2.number().int().positive().optional(),
+      mergedAt: external_exports2.number().optional(),
+      phase: phase.optional(),
+      target: external_exports2.string().optional(),
+      confirmedAt: external_exports2.number().optional(),
+      pendingAt: external_exports2.number().optional(),
+      actions: external_exports2.boolean().optional()
+    })).max(maxTracked);
+    commits = external_exports2.array(external_exports2.object({ sha }));
+    pulls = external_exports2.array(external_exports2.object({
+      number: external_exports2.number().int().positive(),
+      merged_at: external_exports2.string().nullish(),
+      merge_commit_sha: sha.nullish(),
+      base: external_exports2.object({ ref: external_exports2.string(), repo: external_exports2.object({ full_name: external_exports2.string() }).nullable() })
+    }));
+    statuses = external_exports2.object({
+      total_count: external_exports2.number().int().nonnegative(),
+      statuses: external_exports2.array(external_exports2.object({ context: external_exports2.string(), state: external_exports2.string(), target_url: external_exports2.string().nullish() }))
+    });
+    pushRuns = external_exports2.object({
+      total_count: external_exports2.number().int().nonnegative(),
+      workflow_runs: external_exports2.array(external_exports2.object({
+        id: external_exports2.number().int().positive(),
+        event: external_exports2.string(),
+        head_branch: external_exports2.string().nullable(),
+        head_sha: sha,
+        status: external_exports2.string(),
+        conclusion: external_exports2.string().nullable()
+      }))
+    });
+  }
+});
+
 // src/sources/github/branch.ts
 function encodeBranch(branch) {
   return branch.split("/").map(encodeURIComponent).join("/");
@@ -18473,17 +18737,18 @@ function encodeBranch(branch) {
 function branchUrl({ host: host2, owner, repo, branch }) {
   return `https://${host2}/${owner}/${repo}/tree/${encodeBranch(branch)}`;
 }
-var UNIT, ITEM, CATEGORY, sha, refs, GitHubBranchSource;
+var UNIT, ITEM, CATEGORY, sha2, refs, GitHubBranchSource;
 var init_branch = __esm({
   "src/sources/github/branch.ts"() {
     "use strict";
     init_zod();
     init_api();
+    init_branchBuilds();
     UNIT = "head";
     ITEM = "branch";
     CATEGORY = "commits";
-    sha = external_exports2.string().regex(/^[a-f0-9]{40}$/i);
-    refs = external_exports2.array(external_exports2.object({ ref: external_exports2.string(), object: external_exports2.object({ type: external_exports2.string(), sha }) }));
+    sha2 = external_exports2.string().regex(/^[a-f0-9]{40}$/i);
+    refs = external_exports2.array(external_exports2.object({ ref: external_exports2.string(), object: external_exports2.object({ type: external_exports2.string(), sha: sha2 }) }));
     GitHubBranchSource = class {
       constructor(api = new GitHubApi()) {
         this.api = api;
@@ -18523,11 +18788,15 @@ var init_branch = __esm({
         const head = items2.get(ITEM)?.projection["head"];
         if (head === void 0) return void 0;
         if (head === null) return { state: "missing", label: "Branch missing", turn: "others", tone: "attention", icon: this.icon };
-        if (typeof head === "string") return { state: "present", label: "Branch present", summary: head, turn: "others", tone: "active", icon: this.icon };
+        if (typeof head === "string") {
+          const latest = [...items2.values()].filter((item) => typeof item.summary["detail"] === "string" && typeof item.projection["mergedAt"] === "number").sort((a, b) => Number(b.projection["mergedAt"]) - Number(a.projection["mergedAt"]))[0];
+          const summary2 = latest ? `${latest.summary["what"]} \xB7 ${latest.summary["detail"]}` : head;
+          return { state: "present", label: "Branch present", summary: summary2, turn: "others", tone: "active", icon: this.icon };
+        }
         return void 0;
       }
-      urgency() {
-        return "immediate";
+      urgency(_category, _summary, kind) {
+        return kind === "removed" ? "passive" : "immediate";
       }
       async read(input) {
         const { locator, signal, cache } = input;
@@ -18547,9 +18816,13 @@ var init_branch = __esm({
           }
           const head = exact[0]?.object.sha.toLowerCase() ?? null;
           const before = input.items.get(ITEM)?.projection["head"];
+          const repository = { host: host2, scope, branch };
+          if (typeof before === "string") rememberBranchBaseline(before, result.cache);
+          else if (head) rememberBranchBaseline(head, result.cache);
           let what = "branch head";
           let link = url2;
           let quote;
+          let rangeIncomplete = false;
           if (typeof before === "string" && head === null) {
             what = "branch deleted";
             link = `https://${host2}/${scope}/commit/${before}`;
@@ -18561,9 +18834,17 @@ var init_branch = __esm({
             link = `https://${host2}/${scope}/compare/${before}...${head}`;
             result.calls = 2;
             try {
-              const compare = await this.api.get(host2, `${base}/compare/${before}...${head}?per_page=1`, { scope, signal });
+              const compare = await this.api.get(
+                host2,
+                `${base}/compare/${before}...${head}?per_page=50`,
+                { scope, signal }
+              );
               if (compare.body?.status === "behind" || compare.body?.status === "diverged") what = "branch force-pushed";
               else if (compare.body?.status !== "ahead") quote = "Could not determine whether this update was a force-push.";
+              else if (!rememberBranchAdvance(compare.body, head, input.now, result.cache)) {
+                rangeIncomplete = true;
+                quote = "Post-merge CI coverage is limited: the full commit range could not be queued.";
+              }
             } catch (error40) {
               if (!(error40 instanceof GitHubError || error40 instanceof SyntaxError)) throw error40;
               quote = "Could not determine whether this update was a force-push.";
@@ -18573,14 +18854,19 @@ var init_branch = __esm({
               }
             }
           }
-          result.units[UNIT] = { outcome: "full", items: [{
+          const branchItem = {
             key: ITEM,
             category: CATEGORY,
             version: head ?? "missing",
             projection: { head },
             transitionFields: ["head"],
             summary: { what, detail: head ?? "missing", url: link, ...quote ? { quote } : {} }
-          }] };
+          };
+          const builds = await advanceMergeBuilds(this.api, repository, input, result);
+          result.units[UNIT] = {
+            outcome: rangeIncomplete || builds.partial ? "partial" : "full",
+            items: [branchItem, ...builds.items]
+          };
         } catch (error40) {
           const message = error40 instanceof Error ? error40.message : String(error40);
           result.error = {
@@ -18601,8 +18887,8 @@ var init_branch = __esm({
 function str(value) {
   return typeof value === "string" ? value : "";
 }
-function commitUrl({ host: host2, owner, repo, sha: sha2 }) {
-  return `https://${host2}/${owner}/${repo}/commit/${sha2}`;
+function commitUrl({ host: host2, owner, repo, sha: sha3 }) {
+  return `https://${host2}/${owner}/${repo}/commit/${sha3}`;
 }
 function errorOf(error40) {
   const message = error40 instanceof Error ? error40.message : String(error40);
@@ -18720,8 +19006,8 @@ var init_commit = __esm({
         return "passive";
       }
       /** Results matter whoever reported them; CI often reports with the watching account's token. */
-      keepsOwnUrgency(observation) {
-        return observation.summary["failing"] === 1 || observation.summary["completed"] === 1;
+      keepsOwnUrgency(observation2) {
+        return observation2.summary["failing"] === 1 || observation2.summary["completed"] === 1;
       }
       /** A commit whose checks already completed when the watch is added is reported once. */
       baselineItems(items2) {
@@ -18734,15 +19020,15 @@ var init_commit = __esm({
         const scope = `${locator.owner}/${locator.repo}`;
         const base = `/repos/${scope}/commits/${locator.sha}`;
         const result = { units: {}, cache, calls: 0 };
-        const statuses = await this.readStatuses(input, base, scope, result);
+        const statuses2 = await this.readStatuses(input, base, scope, result);
         const checks = await this.readChecks(input, base, scope, result);
-        result.units[STATUSES] = statuses;
+        result.units[STATUSES] = statuses2;
         result.units[CHECKS] = checks;
-        const complete2 = statuses.outcome === "full" && checks.outcome === "full";
+        const complete2 = statuses2.outcome === "full" && checks.outcome === "full";
         if (!complete2) {
           result.units[COMBINED] = { outcome: "unchanged" };
         } else {
-          const items2 = [...statuses.items, ...checks.items];
+          const items2 = [...statuses2.items, ...checks.items];
           const outcomes = items2.map((item) => outcomeOf(item.projection));
           const done = outcomes.filter((o) => o !== "pending").length;
           const failing = outcomes.filter((o) => o === "failure").length;
@@ -19702,12 +19988,12 @@ var init_pullRequest = __esm({
         }
         const approvals = [...reviews.values()].filter((d) => d === "APPROVED").length;
         const requesters = [...reviews].filter(([, d]) => d === "CHANGES_REQUESTED").map(([actor]) => `@${actor}`);
-        const sha2 = String(items2.get("head")?.projection["sha"] ?? "");
+        const sha3 = String(items2.get("head")?.projection["sha"] ?? "");
         let total = 0;
         let done = 0;
         const failing = [];
         for (const [key, item] of items2) {
-          if (!sha2 || !(key.startsWith(`check:${sha2}:`) || key.startsWith(`status:${sha2}:`))) continue;
+          if (!sha3 || !(key.startsWith(`check:${sha3}:`) || key.startsWith(`status:${sha3}:`))) continue;
           total++;
           const name3 = String(item.summary["what"] ?? "").replace(/^(check|status) /, "");
           if (key.startsWith("check:")) {
@@ -19742,8 +20028,8 @@ var init_pullRequest = __esm({
         return open("awaiting-review", "Awaiting review", "others", "active", parts(reviewText, checks));
       }
       /** The session's own commits and merges still matter to it, so they keep their urgency. */
-      keepsOwnUrgency(observation) {
-        return observation.category === "commits" || observation.category === "state" && observation.summary["what"] === "pull request" && observation.summary["detail"] === "merged";
+      keepsOwnUrgency(observation2) {
+        return observation2.category === "commits" || observation2.category === "state" && observation2.summary["what"] === "pull request" && observation2.summary["detail"] === "merged";
       }
       urgency(category2, summary2, kind) {
         if (summary2["what"] === "merge readiness") return "passive";
@@ -19929,7 +20215,7 @@ var init_pullRequest = __esm({
         const merged = pr["merged"] === true;
         const state = merged ? "merged" : str2(pr["state"]);
         const htmlUrl = str2(pr["html_url"]);
-        const sha2 = str2(head?.["sha"]);
+        const sha3 = str2(head?.["sha"]);
         const commitCount = pr["commits"];
         return [
           {
@@ -19961,9 +20247,9 @@ var init_pullRequest = __esm({
           {
             key: "head",
             category: "commits",
-            version: sha2,
-            projection: { sha: sha2 },
-            summary: { what: "new commit", detail: sha2.slice(0, 7), url: `${htmlUrl}/commits/${sha2}` }
+            version: sha3,
+            projection: { sha: sha3 },
+            summary: { what: "new commit", detail: sha3.slice(0, 7), url: `${htmlUrl}/commits/${sha3}` }
           }
         ];
       }
@@ -20075,9 +20361,9 @@ var init_pullRequest = __esm({
         if (full) return { outcome: "full", items: items2, cursor: watermark };
         return { outcome: "delta", items: items2, cursor: watermark };
       }
-      async checks(input, base, sha2, cache) {
-        const key = `checks:${sha2}`;
-        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/check-runs?per_page=100`, {
+      async checks(input, base, sha3, cache) {
+        const key = `checks:${sha3}`;
+        const response = await this.api.get(input.locator.host, `${base}/commits/${sha3}/check-runs?per_page=100`, {
           etag: cache[key],
           signal: input.signal
         });
@@ -20096,7 +20382,7 @@ var init_pullRequest = __esm({
           const conclusion = str2(run2["conclusion"]);
           const detail = status === "completed" ? conclusion || "completed" : status;
           return {
-            key: `check:${sha2}:${id4}`,
+            key: `check:${sha3}:${id4}`,
             category: "checks",
             projection: { id: str2(run2["id"]), status, conclusion },
             occurredAt: time3(run2["completed_at"] ?? run2["started_at"]),
@@ -20110,9 +20396,9 @@ var init_pullRequest = __esm({
           };
         });
       }
-      async statuses(input, base, sha2, cache) {
-        const key = `statuses:${sha2}`;
-        const response = await this.api.get(input.locator.host, `${base}/commits/${sha2}/status`, {
+      async statuses(input, base, sha3, cache) {
+        const key = `statuses:${sha3}`;
+        const response = await this.api.get(input.locator.host, `${base}/commits/${sha3}/status`, {
           etag: cache[key],
           signal: input.signal
         });
@@ -20122,7 +20408,7 @@ var init_pullRequest = __esm({
         return (response.body?.statuses ?? []).map((status) => {
           const state = str2(status["state"]);
           return {
-            key: `status:${sha2}:${str2(status["context"])}`,
+            key: `status:${sha3}:${str2(status["context"])}`,
             category: "checks",
             projection: { state, description: text2(status["description"]).slice(0, 200) },
             occurredAt: time3(status["updated_at"]),
@@ -20305,8 +20591,8 @@ var init_workflowRun = __esm({
         return "passive";
       }
       /** Job failures stay urgent when the watching account started the run, as it usually did. */
-      keepsOwnUrgency(observation) {
-        return observation.category === "jobs" && observation.summary["failing"] === 1 || observation.summary["completed"] === 1;
+      keepsOwnUrgency(observation2) {
+        return observation2.category === "jobs" && observation2.summary["failing"] === 1 || observation2.summary["completed"] === 1;
       }
       /** A run that already finished when the watch is added is reported once. */
       baselineItems(items2) {
@@ -20768,14 +21054,14 @@ var init_plugin = __esm({
           this.rejected.clear();
         }
       }
-      async handle(method2, params, context) {
+      async handle(method2, params, context2) {
         try {
           switch (method2) {
             case "canonicalize": {
               const adapter = this.source(params["type"]);
               let canonical;
               try {
-                canonical = await adapter.canonicalize(params["url"], context.signal);
+                canonical = await adapter.canonicalize(params["url"], context2.signal);
               } catch (error40) {
                 throw new PluginError(PLUGIN_ERR.params, error40 instanceof Error ? error40.message : String(error40));
               }
@@ -20783,18 +21069,18 @@ var init_plugin = __esm({
             }
             case "resolveAccount": {
               const adapter = this.source(params["type"]);
-              const resolved = await adapter.resolveAccount(params["locator"], context.signal);
+              const resolved = await adapter.resolveAccount(params["locator"], context2.signal);
               const ref = typeof resolved === "string" ? { account: resolved, budgetKey: `${adapter.type}:${resolved}` } : resolved;
               this.remember(params["locator"], ref.account);
               return { account: ref.account, budgetKey: ref.budgetKey };
             }
             case "read":
-              return await this.read(params, context);
+              return await this.read(params, context2);
             case "hints": {
               const adapter = this.source(params["type"]);
               if (!adapter.hints) return { due: [], nextAt: Number(params["now"]) + 36e5 };
               const groups = params["groups"];
-              const result = await adapter.hints(groups, context.signal, Number(params["now"]));
+              const result = await adapter.hints(groups, context2.signal, Number(params["now"]));
               return { due: result.due.slice(0, 5e3), nextAt: Math.max(0, Math.round(result.nextAt)) };
             }
             case "accounts.describe":
@@ -20805,7 +21091,7 @@ var init_plugin = __esm({
                 typeof params["server"] === "string" ? params["server"] : void 0,
                 String(params["requestId"]),
                 Number(params["deadline"]),
-                context
+                context2
               );
             case "shutdown":
               return {};
@@ -20829,7 +21115,7 @@ var init_plugin = __esm({
         const key = githubBudgetKey(host2, account);
         if (!this.seen.has(key) && this.seen.size < 1e3) this.seen.set(key, { host: host2, account });
       }
-      async read(params, context) {
+      async read(params, context2) {
         const adapter = this.source(params["type"]);
         const account = String(params["account"]);
         this.remember(params["locator"], account);
@@ -20868,12 +21154,12 @@ var init_plugin = __esm({
           structured: params["structured"] === true,
           snapshotRequired: params["snapshotRequired"] === true,
           startedAt: Number(params["startedAt"] ?? now),
-          signal: context.signal,
+          signal: context2.signal,
           deadline: Number(params["deadline"]),
           ...params["callAllowance"] !== void 0 ? { callAllowance: Number(params["callAllowance"]) } : {}
         };
         const result = await adapter.read(input);
-        if (context.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
+        if (context2.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
         if (!result.error) this.rejected.delete(`${this.hostOf(params["locator"])}/${account}`);
         if (result.error?.kind === "auth") {
           const host2 = this.hostOf(params["locator"]);
@@ -21044,26 +21330,26 @@ var init_plugin = __esm({
        * Sign-in is the GitHub CLI's: show the command, then wait until the CLI has a token for the
        * account on one of its hosts, or on the connection's own host when the daemon names it.
        */
-      async authorize(account, server, requestId, deadline, context) {
+      async authorize(account, server, requestId, deadline, context2) {
         const hosts = [...new Set([...this.known().values()].filter((entry) => entry.account === account).map((entry) => entry.host))].filter((host2) => server === void 0 || host2.toLowerCase() === server.toLowerCase());
         if (!hosts.length) throw new PluginError(PLUGIN_ERR.params, `Unknown GitHub account ${account}; map it in github-accounts.json or sign in with gh auth login`);
         for (const host2 of hosts) {
-          context.notify("authorize.progress", { requestId, step: {
+          context2.notify("authorize.progress", { requestId, step: {
             kind: "command",
             argv: ["gh", "auth", "login", "--hostname", host2],
             message: `Sign in as ${account} on ${host2}; the watcher never handles tokens.`
           } });
         }
-        context.notify("authorize.progress", { requestId, step: { kind: "waiting", message: "Waiting for the GitHub CLI sign-in" } });
+        context2.notify("authorize.progress", { requestId, step: { kind: "waiting", message: "Waiting for the GitHub CLI sign-in" } });
         for (; ; ) {
           this.tokens.clear();
           const tokens = await Promise.all(hosts.map((host2) => this.token(host2, account)));
           if (tokens.some((token, index) => token && token !== this.rejected.get(`${hosts[index]}/${account}`))) {
             for (const host2 of hosts) this.rejected.delete(`${host2}/${account}`);
-            context.notify("authorize.progress", { requestId, step: { kind: "done" } });
+            context2.notify("authorize.progress", { requestId, step: { kind: "done" } });
             return { account, state: "ready" };
           }
-          if (context.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
+          if (context2.signal.aborted) throw new PluginError(PLUGIN_ERR.cancelled, "Cancelled");
           if (Date.now() + AUTHORIZE_POLL_MS >= deadline) return { account, state: "failed", message: "No GitHub CLI sign-in before the deadline" };
           await new Promise((resolve2) => setTimeout(resolve2, AUTHORIZE_POLL_MS).unref?.());
         }
@@ -22303,13 +22589,13 @@ var init_app = __esm({
             const summary2 = json3(item.summary_json, {});
             const category2 = String(summary2["category"] ?? "");
             if (!category2 || !changes.includes(category2)) continue;
-            let observation = this.store.get(
+            let observation2 = this.store.get(
               "SELECT id FROM observations WHERE group_id = ? AND item_key = ? AND revision = ? AND kind = 'existing'",
               group.id,
               item.item_key,
               item.revision
             );
-            if (!observation) {
+            if (!observation2) {
               const id4 = ulid3(now);
               this.store.run(
                 `INSERT INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json)
@@ -22322,7 +22608,7 @@ var init_app = __esm({
                 now,
                 item.summary_json
               );
-              observation = { id: id4 };
+              observation2 = { id: id4 };
             }
             const urgency3 = policy.urgency?.[category2] ?? adapter.urgency(category2, summary2, "existing");
             this.store.run(
@@ -22331,7 +22617,7 @@ var init_app = __esm({
               ulid3(now),
               subscription.id,
               subscription.generation,
-              observation.id,
+              observation2.id,
               urgency3 === "passive" ? "batched" : urgency3,
               now
             );
@@ -23149,20 +23435,20 @@ function evidenceRouteKey(input) {
 function rateLimitedUntil(group) {
   return group?.last_error?.startsWith("rate-limit:") ? group.next_run_at : 0;
 }
-function ownChange(observation, account, urgency3, adapter) {
+function ownChange(observation2, account, urgency3, adapter) {
   if (urgency3 === "passive") return urgency3;
-  const own = observation.actorIsSelf === true || !!observation.actor && observation.actor.toLowerCase() === account.toLowerCase();
+  const own = observation2.actorIsSelf === true || !!observation2.actor && observation2.actor.toLowerCase() === account.toLowerCase();
   if (!own) return urgency3;
-  if (observation.keepOwnUrgency || adapter.keepsOwnUrgency?.(observation)) return urgency3;
-  if (/(^|[^\w@])@copilot\b/i.test(String(observation.summary["quote"] ?? ""))) return urgency3;
+  if (observation2.keepOwnUrgency || adapter.keepsOwnUrgency?.(observation2)) return urgency3;
+  if (/(^|[^\w@])@copilot\b/i.test(String(observation2.summary["quote"] ?? ""))) return urgency3;
   return "low";
 }
 function isAutomation(actor) {
   return !!actor && /(\[bot\]|-bot|^bot)$/i.test(actor.trim());
 }
-function finishedSessionUrgency(observation, urgency3) {
+function finishedSessionUrgency(observation2, urgency3) {
   if (urgency3 === "passive" || urgency3 === "low") return urgency3;
-  if (FINISHED_WAKE_CATEGORIES.has(observation.category) && !isAutomation(observation.actor)) return urgency3;
+  if (FINISHED_WAKE_CATEGORIES.has(observation2.category) && !isAutomation(observation2.actor)) return urgency3;
   return "low";
 }
 function evidenceView(source, result) {
@@ -23184,21 +23470,21 @@ function deferredEvidence(source, kind, message, retryAt, now) {
 function jitter(ms) {
   return Math.round(ms * (0.9 + Math.random() * 0.2));
 }
-function itemPayload(observation, projection) {
-  const op = ITEM_OPS[observation.kind];
-  if (!op || observation.itemKey === "status" || observation.unit === "status") return void 0;
+function itemPayload(observation2, projection) {
+  const op = ITEM_OPS[observation2.kind];
+  if (!op || observation2.itemKey === "status" || observation2.unit === "status") return void 0;
   const content = projection ?? {};
   const truncated = Buffer.byteLength(JSON.stringify(content)) > MAX_ITEM_PROJECTION_BYTES;
   return {
     op,
-    key: observation.itemKey,
-    unit: observation.unit,
-    category: observation.category,
-    ...observation.version !== void 0 ? { version: observation.version } : {},
-    itemRevision: observation.revision,
-    ...observation.actor ? { actor: observation.actor } : {},
-    ...observation.occurredAt !== void 0 ? { occurredAt: observation.occurredAt } : {},
-    summary: observation.summary,
+    key: observation2.itemKey,
+    unit: observation2.unit,
+    category: observation2.category,
+    ...observation2.version !== void 0 ? { version: observation2.version } : {},
+    itemRevision: observation2.revision,
+    ...observation2.actor ? { actor: observation2.actor } : {},
+    ...observation2.occurredAt !== void 0 ? { occurredAt: observation2.occurredAt } : {},
+    summary: observation2.summary,
     projection: truncated ? {} : content,
     ...truncated ? { projectionTruncated: true } : {}
   };
@@ -23770,29 +24056,29 @@ var init_collector = __esm({
             return !before || activePolling && (subscription.active_until ?? 0) > (before.activeUntil ?? 0);
           });
           const awakened = /* @__PURE__ */ new Set();
-          for (const observation of observations) {
+          for (const observation2 of observations) {
             const observationId = ulid3(now);
             this.store.run(
               `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, actor, occurred_at, observed_at, summary_json, previous_json)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               observationId,
               group.id,
-              observation.itemKey,
-              observation.revision,
-              observation.kind,
-              observation.category,
-              observation.version,
-              observation.actor,
-              observation.occurredAt,
+              observation2.itemKey,
+              observation2.revision,
+              observation2.kind,
+              observation2.category,
+              observation2.version,
+              observation2.actor,
+              observation2.occurredAt,
               now,
-              JSON.stringify(observation.summary),
-              observation.previous ? JSON.stringify(observation.previous) : null
+              JSON.stringify(observation2.summary),
+              observation2.previous ? JSON.stringify(observation2.previous) : null
             );
-            const item = itemPayload(observation, diff.items.find((write) => write.key === observation.itemKey)?.projection ?? known.get(observation.itemKey)?.projection);
+            const item = itemPayload(observation2, diff.items.find((write) => write.key === observation2.itemKey)?.projection ?? known.get(observation2.itemKey)?.projection);
             if (item) {
               this.store.run("UPDATE observations SET item_json = ? WHERE id = ?", JSON.stringify(item), observationId);
               for (const { row } of subscriptions) {
-                if (row.delivery !== "structured" || row.structured_version !== 2 || !json3(row.changes_json, []).includes(observation.category)) continue;
+                if (row.delivery !== "structured" || row.structured_version !== 2 || !json3(row.changes_json, []).includes(observation2.category)) continue;
                 if (adapter.activePolling) awakened.add(row.id);
                 this.store.run(
                   `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
@@ -23810,14 +24096,14 @@ var init_collector = __esm({
               if (row.delivery !== "chat") continue;
               if (adapter.plugin && row.baselined_at === null) continue;
               const changes = json3(row.changes_json, []);
-              if (!changes.includes(observation.category)) continue;
+              if (!changes.includes(observation2.category)) continue;
               if (activePolling) awakened.add(row.id);
               const policy = json3(row.policy_json, {});
-              const configured = policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
-              const rated = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
-              const finishing = !!result.terminal && observation.category === "state" && observation.kind === "transition";
-              const urgency3 = this.finished(row.binding_id) ? finishing && rated !== "passive" ? "low" : finishedSessionUrgency(observation, rated) : rated;
-              if (observation.itemKey === "status" && observation.unit === "status" && observation.kind === "transition" && observation.summary.what === "status") {
+              const configured = policy.urgency?.[observation2.category] ?? observation2.urgency ?? adapter.urgency(observation2.category, observation2.summary, observation2.kind);
+              const rated = adapter.batchOwnChanges === false ? configured : ownChange(observation2, group.account, configured, adapter);
+              const finishing = !!result.terminal && observation2.category === "state" && observation2.kind === "transition";
+              const urgency3 = this.finished(row.binding_id) ? finishing && rated !== "passive" ? "low" : finishedSessionUrgency(observation2, rated) : rated;
+              if (observation2.itemKey === "status" && observation2.unit === "status" && observation2.kind === "transition" && observation2.summary.what === "status") {
                 this.store.run(
                   `UPDATE events SET state = 'superseded'
                WHERE subscription_id = ? AND state IN ('pending', 'queued', 'delivered', 'unacknowledged')
@@ -23825,7 +24111,7 @@ var init_collector = __esm({
                    AND kind = 'transition' AND json_extract(summary_json, '$.what') = 'status' AND revision < ?)`,
                   row.id,
                   group.id,
-                  observation.revision
+                  observation2.revision
                 );
               }
               this.store.run(
@@ -23834,7 +24120,7 @@ var init_collector = __esm({
                AND observation_id IN (SELECT id FROM observations WHERE group_id = ? AND item_key = ?)`,
                 row.id,
                 group.id,
-                observation.itemKey
+                observation2.itemKey
               );
               this.store.run(
                 `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
@@ -24069,19 +24355,19 @@ var init_collector = __esm({
           );
           if (!completes && !marker) continue;
           const changes = json3(subscription.changes_json, []);
-          const finished = (!terminalEvent || !completes) && marker ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : void 0;
+          const finished2 = (!terminalEvent || !completes) && marker ? finishedEvent(adapter, changes, terminal, current, result.finishedReport) : void 0;
           if (marker && !completes) this.store.run("UPDATE observations SET kind = 'finished-on-add-reported' WHERE id = ?", marker.id);
-          const event = completes && terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished;
+          const event = completes && terminalEvent && changes.includes(terminalEvent.category) ? terminalEvent : finished2;
           if (event) {
             const { category: category2, summary: summary2 } = event;
             const policy = json3(subscription.policy_json, {});
             const configured = policy.urgency?.[category2] ?? event.urgency ?? adapter.urgency(category2, summary2, "transition");
             const urgency3 = this.finished(subscription.binding_id) && configured !== "passive" ? "low" : configured;
-            const observation = ulid3(now);
+            const observation2 = ulid3(now);
             this.store.run(
               `INSERT INTO observations (id, group_id, item_key, revision, kind, category, version, observed_at, summary_json, subscription_id)
            VALUES (?, ?, ?, ?, 'transition', ?, ?, ?, ?, ?)`,
-              observation,
+              observation2,
               current.id,
               `terminal:${subscription.id}`,
               subscription.generation,
@@ -24097,7 +24383,7 @@ var init_collector = __esm({
               ulid3(now),
               subscription.id,
               subscription.generation,
-              observation,
+              observation2,
               urgency3,
               now
             );
@@ -24549,11 +24835,11 @@ var init_connectionAlerts = __esm({
           };
           const itemKey = `connection:${connection.id}:${bindingId}`;
           const revision = (this.store.get("SELECT max(revision) AS n FROM observations WHERE group_id = ? AND item_key = ?", carrier.group_id, itemKey)?.n ?? 0) + 1;
-          const observation = ulid3(now);
+          const observation2 = ulid3(now);
           this.store.run(
             `INSERT INTO observations (id, group_id, item_key, revision, kind, category, observed_at, summary_json, subscription_id)
          VALUES (?, ?, ?, ?, 'transition', 'connection', ?, ?, ?)`,
-            observation,
+            observation2,
             carrier.group_id,
             itemKey,
             revision,
@@ -24567,7 +24853,7 @@ var init_connectionAlerts = __esm({
             ulid3(now),
             carrier.id,
             carrier.generation,
-            observation,
+            observation2,
             kind === "recovered" ? "low" : "batched",
             now
           );
@@ -24864,8 +25150,8 @@ var init_delivery = __esm({
       async step(bindingId, mode, lane) {
         const link = this.links.get(bindingId);
         const binding = this.store.get("SELECT * FROM bindings WHERE id = ?", bindingId);
-        const finished = binding?.status === "done" && mode === "chat";
-        if (!link || !binding || binding.status !== "connected" && !finished || link.epoch !== binding.connection_epoch || (mode === "chat" ? binding.tier !== "message" : !link.structured)) return;
+        const finished2 = binding?.status === "done" && mode === "chat";
+        if (!link || !binding || binding.status !== "connected" && !finished2 || link.epoch !== binding.connection_epoch || (mode === "chat" ? binding.tier !== "message" : !link.structured)) return;
         const now = this.clock.now();
         const open = this.store.get("SELECT * FROM packets WHERE binding_id = ? AND delivery = ? AND state <> 'closed'", bindingId, mode);
         if (open) {
@@ -24880,7 +25166,7 @@ var init_delivery = __esm({
           return;
         }
         this.reconciledAt.set(lane, now);
-        const packet = this.assemble(bindingId, mode, now, link, finished);
+        const packet = this.assemble(bindingId, mode, now, link, finished2);
         if (packet) await this.send(link, packet);
       }
       dueEvents(bindingId, mode) {
@@ -24950,7 +25236,7 @@ var init_delivery = __esm({
         const payload = JSON.parse(event.evidence_json ?? "null");
         return payload && payload.events.length === 1 ? payload : void 0;
       }
-      assemble(bindingId, mode, now, link, finished = false) {
+      assemble(bindingId, mode, now, link, finished2 = false) {
         return this.store.tx(() => {
           let events = this.dueEvents(bindingId, mode).filter((event) => {
             const valid = (event.sub_state === "active" || event.sub_state === "completed") && event.sub_generation === event.generation;
@@ -24989,9 +25275,9 @@ var init_delivery = __esm({
           }
           events = this.coalesce(events);
           if (!events.length) return void 0;
-          if (finished && events.every((event) => event.urgency === "low")) return void 0;
+          if (finished2 && events.every((event) => event.urgency === "low")) return void 0;
           const firstOf = (urgency4) => Math.min(...events.filter((event) => event.urgency === urgency4).map((event) => event.created_at));
-          const due = events.some((event) => event.urgency === "immediate") || !finished && events.length >= BATCH_MAX_EVENTS || now - firstOf("batched") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS || !finished && now - firstOf("low") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS;
+          const due = events.some((event) => event.urgency === "immediate") || !finished2 && events.length >= BATCH_MAX_EVENTS || now - firstOf("batched") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS || !finished2 && now - firstOf("low") >= this.settings.batchSeconds * 1e3 - DELIVERY_INTERVAL_MS;
           if (!due) return void 0;
           const id4 = ulid3(now);
           const rendered = this.render(id4, events);
@@ -27522,8 +27808,8 @@ async function runConformance(dir, options = {}) {
         ..."cursor" in outcome && outcome.cursor ? { cursor: outcome.cursor } : {},
         ...outcome.outcome === "full" ? { lastFullAt: Date.now() } : {}
       }]));
-      const context = capabilities.itemContext ? boundItemContext(Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary ?? {} })) : [])) : {};
-      const second = await read({ items: items2, ...context, checkpoints, cache: result.cache, snapshotRequired: false });
+      const context2 = capabilities.itemContext ? boundItemContext(Object.entries(result.units).flatMap(([unit, outcome]) => "items" in outcome ? outcome.items.map((item) => ({ key: item.key, unit, projection: item.projection, summary: item.summary ?? {} })) : [])) : {};
+      const second = await read({ items: items2, ...context2, checkpoints, cache: result.cache, snapshotRequired: false });
       const secondProblem = !second || second.error ? second?.error ? `error ${second.error.code}: ${second.error.message}` : "no reply before the deadline" : readViolation(loaded, source, dueUnits, second.result, checkpoints);
       record2(`${label}: follow-up read with cache, checkpoints and known items`, secondProblem ? "fail" : "pass", secondProblem);
       if (source.evidence && !secondProblem) {
@@ -28266,7 +28552,7 @@ async function authorizeConnection(connection, id4, json4) {
   let finish = () => {
   };
   let ended = false;
-  const finished = new Promise((resolve2) => finish = resolve2);
+  const finished2 = new Promise((resolve2) => finish = resolve2);
   const show = (progress) => {
     const { step: step2 } = progress;
     if (json4) console.log(JSON.stringify(progress));
@@ -28298,7 +28584,7 @@ async function authorizeConnection(connection, id4, json4) {
     if (!ended) show({ id: started.id, authorization: started.authorization, step: { kind: "failed", message: "The daemon closed the connection" } });
   });
   try {
-    const last = await finished;
+    const last = await finished2;
     if (last.kind === "failed") process.exitCode = 1;
   } finally {
     process.off("SIGINT", cancel);
