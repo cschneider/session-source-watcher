@@ -92,6 +92,25 @@ Watches clean up after themselves:
   watching, but only another person's comments, reviews and state changes wake it; other
   changes wait for its next turn.
 
+### Branch merges and post-merge CI
+
+A branch watch silently records its starting tip. When the branch advances,
+the watcher looks for pull requests that GitHub says merged into that branch
+at an exact commit in the observed range. Direct pushes remain branch updates.
+The comparison and follow-up reads are bounded; a large update can report
+limited coverage instead of listing every merge.
+
+The watch follows each confirmed merge SHA independently, even when the next
+merge has already landed. It recognizes the GitHub status context
+`continuous-integration/jenkins/branch` when its numbered multibranch build link
+identifies the watched branch. Missing status means **Waiting for branch CI**;
+an unrelated passing check does not settle the merge build. GitHub's pending,
+success, failure and error are reported as GitHub's verdict, with the build
+link. The watcher never contacts the CI server. If no recognized terminal
+verdict arrives within 24 hours of observation, it reports **No branch CI
+verdict reported**. A settled merge does not stop the branch watch. Other CI
+publishers, artifact publication and deployments are outside this signal.
+
 ## A watch from start to finish
 
 ```mermaid

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Canonical, IconPart, ReadInput, ReadResult, ReadUnit, SourceAdapter, StatusItem, SourceStatus } from "../../core/source.js";
 import type { AccountRef } from "../../core/source.js";
 import { GitHubApi, GitHubError, githubBudgetKey } from "./api.js";
+import { advanceMergeBuilds, rememberBranchAdvance, type BranchRepository } from "./branchBuilds.js";
 
 interface BranchLocator {
   host: string;
@@ -68,11 +69,19 @@ export class GitHubBranchSource implements SourceAdapter<BranchLocator> {
     const head = items.get(ITEM)?.projection["head"];
     if (head === undefined) return undefined;
     if (head === null) return { state: "missing", label: "Branch missing", turn: "others", tone: "attention", icon: this.icon };
-    if (typeof head === "string") return { state: "present", label: "Branch present", summary: head, turn: "others", tone: "active", icon: this.icon };
+    if (typeof head === "string") {
+      const latest = [...items.values()]
+        .filter((item) => typeof item.summary["detail"] === "string" && typeof item.projection["mergedAt"] === "number")
+        .sort((a, b) => Number(b.projection["mergedAt"]) - Number(a.projection["mergedAt"]))[0];
+      const summary = latest ? `${latest.summary["what"]} · ${latest.summary["detail"]}` : head;
+      return { state: "present", label: "Branch present", summary, turn: "others", tone: "active", icon: this.icon };
+    }
     return undefined;
   }
 
-  urgency() { return "immediate" as const; }
+  urgency(_category: string, _summary: Record<string, string | number>, kind: string) {
+    return kind === "removed" ? "passive" : "immediate";
+  }
 
   async read(input: ReadInput<BranchLocator>): Promise<ReadResult> {
     const { locator, signal, cache } = input;
@@ -93,9 +102,11 @@ export class GitHubBranchSource implements SourceAdapter<BranchLocator> {
       }
       const head = exact[0]?.object.sha.toLowerCase() ?? null;
       const before = input.items.get(ITEM)?.projection["head"];
+      const repository: BranchRepository = { host, scope, branch };
       let what = "branch head";
       let link = url;
       let quote: string | undefined;
+      let rangeIncomplete = false;
       if (typeof before === "string" && head === null) {
         what = "branch deleted";
         link = `https://${host}/${scope}/commit/${before}`;
@@ -107,9 +118,15 @@ export class GitHubBranchSource implements SourceAdapter<BranchLocator> {
         link = `https://${host}/${scope}/compare/${before}...${head}`;
         result.calls = 2;
         try {
-          const compare = await this.api.get<{ status?: unknown }>(host, `${base}/compare/${before}...${head}?per_page=1`, { scope, signal });
+          const compare = await this.api.get<{ status?: unknown; commits?: unknown; total_commits?: unknown }>(
+            host, `${base}/compare/${before}...${head}?per_page=50`, { scope, signal },
+          );
           if (compare.body?.status === "behind" || compare.body?.status === "diverged") what = "branch force-pushed";
           else if (compare.body?.status !== "ahead") quote = "Could not determine whether this update was a force-push.";
+          else if (!rememberBranchAdvance(compare.body, head, input.now, result.cache)) {
+            rangeIncomplete = true;
+            quote = "Post-merge CI coverage is limited: the full commit range could not be queued.";
+          }
         } catch (error) {
           if (!(error instanceof GitHubError || error instanceof SyntaxError)) throw error;
           quote = "Could not determine whether this update was a force-push.";
@@ -119,10 +136,15 @@ export class GitHubBranchSource implements SourceAdapter<BranchLocator> {
           }
         }
       }
-      result.units[UNIT] = { outcome: "full", items: [{
+      const branchItem = {
         key: ITEM, category: CATEGORY, version: head ?? "missing", projection: { head }, transitionFields: ["head"],
         summary: { what, detail: head ?? "missing", url: link, ...(quote ? { quote } : {}) },
-      }] };
+      };
+      const builds = await advanceMergeBuilds(this.api, repository, input, result);
+      result.units[UNIT] = {
+        outcome: rangeIncomplete || builds.partial ? "partial" : "full",
+        items: [branchItem, ...builds.items],
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       result.error = { kind: error instanceof GitHubError ? error.kind : "server", message,

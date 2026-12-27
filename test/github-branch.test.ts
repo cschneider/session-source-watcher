@@ -41,7 +41,7 @@ it("persists a silent baseline and delivers exact head transitions without endin
         );
       }
       if (pathname.startsWith(`${root}/compare/`)) {
-        assert.equal(search, "?per_page=1");
+        assert.equal(search, "?per_page=50");
         return comparison === null ? Response.json({}, { status: 404 }) : Response.json({ status: comparison });
       }
       return Response.json({}, { status: 404 });
@@ -94,6 +94,93 @@ it("persists a silent baseline and delivers exact head transitions without endin
     assert.ok(events.some(({ summary }) => summary.what === "branch updated" &&
       summary.quote === "Could not determine whether this update was a force-push." &&
       summary.url === `https://github.com/example/project/commit/${nextSha}`));
+    const listed = await client.request<{ watches: WatchView[] }>("watch.list");
+    assert.equal(listed.watches.find(({ id }) => id === watch.id)?.state, "active");
+  } finally {
+    client.close();
+    if (h !== first) await h.cleanup();
+    await first.cleanup();
+  }
+});
+
+it("tracks two merged PRs by exact SHA, waits for late branch CI, and resumes after restart", async () => {
+  let head = firstSha;
+  let status = "success";
+  let targetBranch = "another-branch";
+  const requests: string[] = [];
+  const adapter = new GitHubBranchSource(new GitHubApi({
+    token: async () => "test",
+    fetch: async (target) => {
+      const { pathname } = new URL(String(target));
+      requests.push(pathname);
+      if (pathname === "/user") return Response.json({ login: "tester" });
+      if (pathname === `${root}/git/matching-refs/heads/release/Next`) return Response.json([ref("release/Next", head)]);
+      if (pathname === `${root}/compare/${firstSha}...${forcedSha}`) {
+        return Response.json({ status: "ahead", total_commits: 2, commits: [{ sha: nextSha }, { sha: forcedSha }] });
+      }
+      for (const [hash, number] of [[nextSha, 10], [forcedSha, 11]] as const) {
+        const commit = `${root}/commits/${hash}`;
+        if (pathname === `${commit}/pulls`) {
+          return Response.json([{
+            number, merge_commit_sha: hash, merged_at: `2026-01-0${number - 9}T00:00:00Z`,
+            base: { ref: "release/Next", repo: { full_name: "example/project" } },
+          }]);
+        }
+        if (pathname === `${commit}/status`) {
+          const statuses: { context: string; state: string; target_url?: string }[] = [
+            { context: "unrelated", state: "success" },
+          ];
+          if (hash === nextSha) {
+            statuses.push({
+              context: "continuous-integration/jenkins/branch", state: status,
+              target_url: `https://ci.example.test/job/project/job/${targetBranch}/42/display/redirect`,
+            });
+          }
+          return Response.json({ state: "success", total_count: statuses.length, statuses });
+        }
+      }
+      throw new Error(`Unexpected request ${pathname}`);
+    },
+  }));
+  const first = await startHarness(undefined, [adapter]);
+  let h = first;
+  let client = await FakeAdapter.connect(h.paths);
+  const poll = async (ms = 360_000) => {
+    h.clock.advance(ms);
+    await h.daemon.collect();
+  };
+  const events = async () => (await client.request<PendingView>("watch.pending")).events;
+  try {
+    const watch = await client.request<WatchView>("watch.add", { source: url });
+    await h.daemon.collect();
+    assert.deepEqual(await events(), []);
+    head = forcedSha;
+    await poll();
+    await poll();
+    const merges = (await events()).filter((event) => event.summary.detail === "Waiting for branch CI");
+    assert.deepEqual(merges.map((event) => event.summary.what).sort(), ["PR #10 merged", "PR #11 merged"]);
+    assert.ok(!(await events()).some((event) => event.summary.detail === "GitHub reports branch CI passed"));
+
+    targetBranch = "release%252FNext";
+    status = "pending";
+    await poll();
+    client.close();
+    await h.daemon.stop();
+    h = await startHarness({ dir: first.dir, clock: first.clock, source: first.source }, [adapter]);
+    client = await FakeAdapter.connect(h.paths);
+
+    status = "success";
+    await poll();
+    await poll();
+    const passed = (await events()).filter((event) => event.summary.detail === "GitHub reports branch CI passed");
+    assert.equal(passed.length, 1);
+    assert.equal(passed[0]?.summary.what, "PR #10 merged");
+    assert.equal(passed[0]?.summary.quote, `Merge commit ${nextSha}`);
+    assert.match(String(passed[0]?.summary.target), /\/42\/display\/redirect$/);
+    assert.ok(requests.includes(`${root}/commits/${forcedSha}/status`));
+    await poll(24 * 60 * 60_000);
+    assert.ok((await events()).some((event) => event.summary.what === "PR #11 merged" &&
+      event.summary.detail === "No branch CI verdict reported"));
     const listed = await client.request<{ watches: WatchView[] }>("watch.list");
     assert.equal(listed.watches.find(({ id }) => id === watch.id)?.state, "active");
   } finally {
