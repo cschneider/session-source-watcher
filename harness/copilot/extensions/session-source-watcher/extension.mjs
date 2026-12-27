@@ -203,7 +203,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.38" : "dev";
+    RELEASE = true ? "0.6.39" : "dev";
   }
 });
 
@@ -693,6 +693,13 @@ async function load(background = false) {
       head.append(actions);
       if (watch.status?.detail) head.append(el("div", watch.status.detail, "meta summary"));
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      if (watch.postMergeCI) {
+        const ci = watch.postMergeCI;
+        const line = el("div", "Post-merge CI: ", "meta summary");
+        line.append(ci.url ? link(ci.label, ci.url) : el("span", ci.label));
+        if (ci.sha && ci.branch) line.title = ci.branch + " \xB7 " + ci.sha;
+        head.append(line);
+      }
       if (watch.status?.progress) head.append(progressBar(watch.status.progress));
       if (watch.threadContext) {
         const context = el("div", undefined, "meta summary thread-context");
@@ -5169,7 +5176,8 @@ function describe(watch) {
   const signIn = watch.signIn ? ` \xB7 sign-in required: ${watch.signIn.hint}` : "";
   const name = watch.status?.title ? `${watch.status.title} (${watch.source.url})` : sourceName(watch.source);
   const progress = watch.status?.progress ? ` ${watch.status.progress.done}/${watch.status.progress.total}` : "";
-  return `${watch.label}: ${name}${status}${progress} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
+  const ci = watch.postMergeCI;
+  return `${watch.label}: ${name}${status}${progress} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}${ci ? ` \xB7 Post-merge CI: ${ci.label}${ci.url ? ` (${ci.url})` : ""}` : ""}`;
 }
 var watchArg, revisionArg, changesArg, TOOLS;
 var init_tools = __esm({
@@ -5200,7 +5208,8 @@ var init_tools = __esm({
               type: "object",
               properties: {
                 until: { type: "array", items: { type: "string" }, description: "Terminal states that end the watch; defaults depend on the source" },
-                expiresAt: { type: "string", description: "ISO time when the watch ends; default and maximum apply" }
+                expiresAt: { type: "string", description: "ISO time when the watch ends; default and maximum apply" },
+                postMergeCI: { type: "boolean", description: "Follow pull request CI after merge; defaults to true" }
               }
             }
           },
@@ -5230,7 +5239,9 @@ var init_tools = __esm({
         description: "Change a watch's categories, reason or policy.",
         parameters: {
           type: "object",
-          properties: { watch: watchArg, expectedRevision: revisionArg, changes: changesArg, reason: { type: "string" }, policy: { type: "object" } },
+          properties: { watch: watchArg, expectedRevision: revisionArg, changes: changesArg, reason: { type: "string" }, policy: { type: "object", properties: {
+            postMergeCI: { type: "boolean", description: "Follow pull request CI after merge; defaults to true" }
+          } } },
           required: ["watch"]
         },
         format: (result) => `Updated ${describe(result)}.`

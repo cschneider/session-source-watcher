@@ -4219,7 +4219,7 @@ var Connection = class {
 };
 
 // src/core/version.ts
-var RELEASE = true ? "0.6.38" : "dev";
+var RELEASE = true ? "0.6.39" : "dev";
 function olderRelease(a, b) {
   if (b === "dev") return false;
   if (!a) return true;
@@ -4398,7 +4398,8 @@ var policyInput = external_exports.object({
   cadenceS: external_exports.number().int().positive().optional(),
   until: external_exports.array(external_exports.string().min(1).max(50)).max(10).optional(),
   urgency: external_exports.record(external_exports.string(), urgency).optional(),
-  expiresAt: timestamp.optional()
+  expiresAt: timestamp.optional(),
+  postMergeCI: external_exports.boolean().optional().describe("Follow post-merge CI on pull requests; defaults to true")
 });
 var sourceInput = external_exports.union([
   external_exports.string().min(1).max(2e3),
@@ -4570,7 +4571,8 @@ var watchFields = {
       description: "Terminal states that stop the watch. Omit for source defaults on add; use [] to continue past terminal states."
     },
     urgency: { type: "object", additionalProperties: { type: "string", enum: ["immediate", "batched", "low", "passive"] } },
-    expiresAt: { type: "string", description: "ISO timestamp with timezone; watch expiry limits still apply." }
+    expiresAt: { type: "string", description: "ISO timestamp with timezone; watch expiry limits still apply." },
+    postMergeCI: { type: "boolean", description: "Follow post-merge CI on pull requests; defaults to true." }
   })
 };
 var tools = [

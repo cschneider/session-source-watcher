@@ -285,7 +285,7 @@ var RELEASE;
 var init_version = __esm({
   "src/core/version.ts"() {
     "use strict";
-    RELEASE = true ? "0.6.38" : "dev";
+    RELEASE = true ? "0.6.39" : "dev";
   }
 });
 
@@ -12719,6 +12719,7 @@ var init_protocol = __esm({
       status: sourceStatus.optional(),
       evidence: evidence.optional(),
       terminal: external_exports.string().min(1).max(50).optional(),
+      postMergeCIPending: external_exports.boolean().optional().describe("Built-in GitHub PR source: hold merge completion for subscriptions following CI"),
       terminalEvent: external_exports.object({ category, summary }).strict().optional(),
       finishedReport: external_exports.object({ category, summary, urgency: urgency.optional() }).strict().optional().describe("With terminal: how to report the finish to a watch added after the source had finished, such as a failed run with its failing jobs"),
       calls: external_exports.number().int().nonnegative().max(1e4).optional(),
@@ -12861,6 +12862,7 @@ var init_protocol = __esm({
           cache: external_exports.record(external_exports.string().max(200), text(4e3)),
           final: external_exports.boolean(),
           structured: external_exports.boolean(),
+          postMergeCI: external_exports.boolean().optional().describe("Built-in GitHub PR source: at least one active subscription follows CI after merge"),
           snapshotRequired: external_exports.boolean(),
           startedAt: epochMs2,
           cadenceS: external_exports.number().int().positive(),
@@ -18466,6 +18468,24 @@ var init_registry = __esm({
   }
 });
 
+// src/core/model.ts
+var POST_MERGE_CI_LABELS, POST_MERGE_CI_ITEM;
+var init_model = __esm({
+  "src/core/model.ts"() {
+    "use strict";
+    POST_MERGE_CI_LABELS = {
+      waiting: "Waiting for CI",
+      running: "Running",
+      passed: "Passed",
+      failed: "Failed",
+      unreported: "No post-merge CI reported",
+      unavailable: "Post-merge CI could not be verified",
+      skipped: "Skipped or neutral"
+    };
+    POST_MERGE_CI_ITEM = "post-merge-ci";
+  }
+});
+
 // src/sources/github/branchBuilds.ts
 function readCache(cache) {
   return candidatesSchema.parse(JSON.parse(cache[cacheKey] ?? "[]"));
@@ -18507,7 +18527,7 @@ function branchTarget(value, branch) {
   }
   return void 0;
 }
-async function readSignal(api, repository, hash2, signal, result, provider) {
+async function readMergeCISignal(api, repository, hash2, signal, result, provider, pinnedTarget, pinnedRuns = []) {
   const { host: host2, scope, branch } = repository;
   const options = { scope, signal };
   const base = `/repos/${scope}`;
@@ -18522,9 +18542,21 @@ async function readSignal(api, repository, hash2, signal, result, provider) {
       if (matches.length > 1) return { partial: true };
       const expected = matches[0];
       const target = branchTarget(expected?.target_url, branch);
-      if (expected && target) {
+      if (expected && target && (!pinnedTarget || pinnedTarget === target)) {
         const state = statusState.safeParse(expected.state);
         return state.success ? { signal: { state: state.data, target }, partial: false } : { partial: true };
+      }
+      if (pinnedTarget) {
+        result.calls++;
+        const history = await api.get(host2, `${base}/commits/${hash2}/statuses?per_page=100`, options);
+        const entries = statuses.shape.statuses.safeParse(history.body);
+        if (!entries.success) return { partial: true };
+        const pinned = entries.data.find((status) => status.context === context && branchTarget(status.target_url, branch) === pinnedTarget);
+        if (pinned) {
+          const state = statusState.safeParse(pinned.state);
+          return state.success ? { signal: { state: state.data, target: pinnedTarget }, partial: false } : { partial: true };
+        }
+        return { partial: !!history.next };
       }
     }
   }
@@ -18538,18 +18570,22 @@ async function readSignal(api, repository, hash2, signal, result, provider) {
       return { partial: true };
     }
     const exact = parsedRuns.data.workflow_runs.filter((run2) => run2.event === "push" && run2.head_branch === branch && run2.head_sha.toLowerCase() === hash2);
+    if (pinnedRuns.some((id4) => !exact.some((run2) => run2.id === id4))) return { partial: true };
     if (!exact.length) return { partial: partial2 };
-    const target = `https://${host2}/${scope}/actions/runs/${exact[0].id}`;
-    const observed = (state) => ({ signal: { state, target, actions: true }, partial: partial2 });
-    if (exact.some((run2) => run2.status !== "completed")) return observed("pending");
+    const observed = (state, id4) => ({
+      signal: { state, target: `https://${host2}/${scope}/actions/runs/${id4}`, actions: true, runIds: exact.map((run2) => run2.id) },
+      partial: partial2
+    });
+    const pending = exact.find((run2) => run2.status !== "completed");
+    if (pending) return observed("pending", pending.id);
     const failures = ["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"];
-    if (exact.some((run2) => failures.includes(run2.conclusion ?? ""))) {
-      return observed("failure");
+    const failed = exact.find((run2) => failures.includes(run2.conclusion ?? ""));
+    if (failed) return observed("failure", failed.id);
+    const passed = exact.find((run2) => run2.conclusion === "success");
+    if (passed && exact.every((run2) => ["success", "neutral", "skipped"].includes(run2.conclusion ?? ""))) {
+      return observed("success", passed.id);
     }
-    if (exact.some((run2) => run2.conclusion === "success") && exact.every((run2) => ["success", "neutral", "skipped"].includes(run2.conclusion ?? ""))) {
-      return observed("success");
-    }
-    return exact.every((run2) => ["neutral", "skipped"].includes(run2.conclusion ?? "")) ? observed("skipped") : { partial: true };
+    return exact.every((run2) => ["neutral", "skipped"].includes(run2.conclusion ?? "")) ? observed("skipped", exact[0].id) : { partial: true };
   } catch (error40) {
     if (error40 instanceof GitHubError && error40.kind === "not-found") return { partial: partial2 };
     if (error40 instanceof GitHubError && error40.kind === "denied") return { partial: true };
@@ -18607,7 +18643,7 @@ async function advanceMergeBuilds(api, repository, input, result) {
   const probe = result.cache[probeKey];
   if (probe && probe !== "done" && hasBudget(2)) {
     try {
-      const history = await readSignal(api, repository, probe, signal, result);
+      const history = await readMergeCISignal(api, repository, probe, signal, result);
       if (history.signal) rememberSignal(history.signal);
     } catch (error40) {
       if (error40 instanceof GitHubError && error40.kind === "rate-limit") {
@@ -18647,7 +18683,7 @@ async function advanceMergeBuilds(api, repository, input, result) {
       } else {
         const knownStatus = expected() && result.cache[historyProviderKey] === "status";
         const provider = candidate.phase === "pending" ? candidate.actions ? "actions" : "status" : knownStatus ? "status" : void 0;
-        const read = await readSignal(api, repository, candidate.sha, signal, result, provider);
+        const read = await readMergeCISignal(api, repository, candidate.sha, signal, result, provider);
         partial2 ||= read.partial;
         if (read.partial) continue;
         if (read.signal) {
@@ -18660,7 +18696,7 @@ async function advanceMergeBuilds(api, repository, input, result) {
         }
         if (!read.signal && candidate.phase !== "pending") candidate.phase = expected() ? "waiting" : "discovering";
         const since = candidate.pendingAt ?? candidate.confirmedAt ?? candidate.observedAt;
-        if (candidate.phase === "discovering" && !read.partial && now - since >= discoveryMs) candidate.phase = "no-signal";
+        if (candidate.phase === "discovering" && !read.partial && now - since >= mergeCIDiscoveryMs) candidate.phase = "no-signal";
       }
     } catch (error40) {
       readError(error40);
@@ -18674,7 +18710,7 @@ async function advanceMergeBuilds(api, repository, input, result) {
   result.cache[cacheKey] = JSON.stringify(retained);
   return { partial: partial2, items: retained.filter((candidate) => candidate.pr !== void 0).map((candidate) => observation(repository, candidate)) };
 }
-var cacheKey, maxTracked, readsPerPoll, attributionMs, verdictMs, discoveryMs, historyMs, historyKey, historyProviderKey, probeKey, context, sha, statusState, phase, candidatesSchema, commits, pulls, statuses, pushRuns;
+var cacheKey, maxTracked, readsPerPoll, attributionMs, verdictMs, mergeCIDiscoveryMs, historyMs, historyKey, historyProviderKey, probeKey, context, sha, statusState, phase, candidatesSchema, commits, pulls, statuses, pushRuns;
 var init_branchBuilds = __esm({
   "src/sources/github/branchBuilds.ts"() {
     "use strict";
@@ -18685,7 +18721,7 @@ var init_branchBuilds = __esm({
     readsPerPoll = 10;
     attributionMs = 60 * 6e4;
     verdictMs = 24 * 60 * 6e4;
-    discoveryMs = 30 * 6e4;
+    mergeCIDiscoveryMs = 30 * 6e4;
     historyMs = 7 * verdictMs;
     historyKey = "mergeBuilds.lastSignal";
     historyProviderKey = "mergeBuilds.lastProvider";
@@ -19864,8 +19900,10 @@ var MAX_PAGES3, OVERLAP_MS2, FULL_COMMENTS_EVERY_MS, TEXT_LIMIT, FAILING2, UNITS
 var init_pullRequest = __esm({
   "src/sources/github/pullRequest.ts"() {
     "use strict";
+    init_model();
     init_evidence();
     init_api();
+    init_branchBuilds();
     MAX_PAGES3 = 10;
     OVERLAP_MS2 = 6e4;
     FULL_COMMENTS_EVERY_MS = 36e5;
@@ -19877,7 +19915,8 @@ var init_pullRequest = __esm({
       { name: "comments.issue", category: "comments", model: "delta" },
       { name: "comments.review", category: "comments", model: "delta" },
       { name: "checks", category: "checks", model: "snapshot" },
-      { name: "statuses", category: "checks", model: "snapshot" }
+      { name: "statuses", category: "checks", model: "snapshot" },
+      { name: POST_MERGE_CI_ITEM, category: "checks", model: "snapshot" }
     ];
     REVIEW_STATES = {
       APPROVED: "approved",
@@ -20069,7 +20108,9 @@ var init_pullRequest = __esm({
         let headChanged = false;
         let headSha = str2(input.items.get("head")?.projection["sha"]);
         try {
-          const response = await this.api.get(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? void 0 : cache["state.v2"], signal });
+          const knownPR = input.items.get("pr")?.projection;
+          const refreshMerge = input.postMergeCI && knownPR?.["state"] === "merged" && !knownPR["mergeSha"];
+          const response = await this.api.get(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured || refreshMerge ? void 0 : cache["state.v2"], signal });
           if (response.status === 304) {
             units["state"] = { outcome: "unchanged" };
           } else {
@@ -20129,6 +20170,17 @@ var init_pullRequest = __esm({
           }
           nextDueS[unit] = nextS;
         };
+        if (input.dueUnits.includes(POST_MERGE_CI_ITEM)) {
+          const read = merged && input.postMergeCI ? await this.postMergeCI(input, result, prState) : void 0;
+          units[POST_MERGE_CI_ITEM] = read?.unit ?? { outcome: "unchanged" };
+          nextDueS[POST_MERGE_CI_ITEM] = read?.pending ? Math.min(input.cadenceS, 120) : input.cadenceS;
+          if (read) result.postMergeCIPending = read.pending;
+          stop = read?.stop;
+        }
+        if (merged && input.postMergeCI === false) {
+          const phase2 = input.items.get(POST_MERGE_CI_ITEM)?.projection["state"];
+          result.postMergeCIPending = !phase2 || phase2 === "waiting" || phase2 === "running";
+        }
         if (hinted("reviews")) {
           await run2("reviews", () => this.reviews(input, base, cache), input.cadenceS);
         }
@@ -20168,6 +20220,69 @@ var init_pullRequest = __esm({
         if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
         if (stop) result.error = { kind: stop.kind, message: stop.message, ...stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {} };
         return result;
+      }
+      async postMergeCI(input, result, pr) {
+        const previous = input.items.get(POST_MERGE_CI_ITEM)?.projection;
+        const lastState = previous?.["state"];
+        if (lastState && lastState !== "waiting" && lastState !== "running") return void 0;
+        const rawSha = str2(previous?.["sha"]) || str2(pr?.["merge_commit_sha"] ?? pr?.["mergeSha"]).toLowerCase();
+        const sha3 = /^[0-9a-f]{40}$/.test(rawSha) ? rawSha : "";
+        const branch = str2(previous?.["branch"]) || str2(pr?.["base"]?.["ref"] ?? pr?.["baseRef"]);
+        const since = Number(previous?.["since"] ?? input.now);
+        let state = lastState ?? "waiting";
+        let target = str2(previous?.["target"]);
+        let actions = previous?.["actions"] === true;
+        let runIds = Array.isArray(previous?.["runIds"]) ? previous["runIds"] : [];
+        let partial2 = !sha3 || !branch;
+        let stop;
+        const { host: host2, owner, repo, number: number4 } = input.locator;
+        const scope = `${owner}/${repo}`;
+        if (!partial2) {
+          try {
+            const provider = state === "running" ? actions ? "actions" : "status" : void 0;
+            const read = await readMergeCISignal(
+              this.api,
+              { host: host2, scope, branch },
+              sha3,
+              input.signal,
+              result,
+              provider,
+              provider === "status" ? target : void 0,
+              runIds
+            );
+            partial2 = read.partial;
+            if (!partial2 && read.signal) {
+              const signal = read.signal;
+              state = signal.state === "pending" ? "running" : signal.state === "success" ? "passed" : signal.state === "skipped" ? "skipped" : "failed";
+              target = signal.target;
+              actions = signal.actions === true;
+              runIds = signal.runIds ?? [];
+            }
+          } catch (error40) {
+            partial2 = true;
+            if (error40 instanceof GitHubError && (error40.kind === "auth" || error40.kind === "rate-limit")) stop = error40;
+          }
+        }
+        if (state === "waiting" && input.now - since >= mergeCIDiscoveryMs) {
+          state = partial2 ? "unavailable" : "unreported";
+        }
+        const label = POST_MERGE_CI_LABELS[state];
+        const pending = state === "waiting" || state === "running";
+        const item = {
+          key: POST_MERGE_CI_ITEM,
+          category: "checks",
+          projection: { state, since, sha: sha3, branch, target, actions, runIds },
+          transitionFields: ["state"],
+          urgency: state === "failed" ? "immediate" : pending ? "passive" : "batched",
+          summary: {
+            what: "Post-merge CI",
+            detail: label,
+            url: `https://${host2}/${scope}/pull/${number4}`,
+            ...sha3 && branch ? { quote: `${branch} \xB7 ${sha3}` } : {},
+            ...target ? { target } : {}
+          }
+        };
+        return { unit: { outcome: partial2 ? "partial" : "full", items: [item] }, pending, ...stop ? { stop } : {} };
       }
       async evidence(pr, input, stopped) {
         const snapshot = unavailablePullRequestEvidence(input.now);
@@ -20227,6 +20342,7 @@ var init_pullRequest = __esm({
               draft: pr["draft"] === true,
               title: text2(pr["title"]).slice(0, 200),
               baseRef: str2(base?.["ref"]),
+              ...merged ? { mergeSha: str2(pr["merge_commit_sha"]) } : {},
               headRef: str2(head?.["ref"])
             },
             transitionFields: ["state", "draft"],
@@ -20980,6 +21096,7 @@ var init_plugin = __esm({
     "use strict";
     init_diff();
     init_evidenceKinds();
+    init_model();
     init_source();
     init_version();
     init_paths();
@@ -21152,6 +21269,7 @@ var init_plugin = __esm({
           cadenceS: Number(params["cadenceS"]),
           now,
           structured: params["structured"] === true,
+          ...typeof params["postMergeCI"] === "boolean" ? { postMergeCI: params["postMergeCI"] } : {},
           snapshotRequired: params["snapshotRequired"] === true,
           startedAt: Number(params["startedAt"] ?? now),
           signal: context2.signal,
@@ -21198,7 +21316,7 @@ var init_plugin = __esm({
             after.set(item.key, { projection: item.projection, summary: item.summary });
             categoryOf.set(item.key, item.category);
           }
-          if (!partial2 && outcome.outcome === "partial" && result.terminal && !result.error) {
+          if (!partial2 && outcome.outcome === "partial" && result.terminal && !result.error && unit !== POST_MERGE_CI_ITEM) {
             units[unit] = { outcome: "delta", items: converted, cursor: input.checkpoints.get(unit)?.cursor ?? "final" };
             continue;
           }
@@ -21222,6 +21340,7 @@ var init_plugin = __esm({
           ...status ? { status } : {},
           ...evidence2 ? { evidence: evidence2 } : {},
           ...result.terminal ? { terminal: result.terminal } : {},
+          ...result.postMergeCIPending ? { postMergeCIPending: true } : {},
           ...result.terminalEvent ? { terminalEvent: { category: result.terminalEvent.category, summary: boundedSummary(result.terminalEvent.summary) } } : {},
           ...result.terminal ? this.finishedReport(adapter, after, categoryOf, status) : {},
           ...result.calls !== void 0 ? { calls: Math.min(1e4, result.calls) } : {},
@@ -21264,7 +21383,7 @@ var init_plugin = __esm({
           ...version2 ? { version: version2.slice(0, 200) } : {},
           summary: summary2,
           ...keep ? { keepOwnUrgency: true } : {},
-          ...itemUrgency ? { urgency: adapter.urgency(item.category, summary2, kind) } : {}
+          ...itemUrgency ? { urgency: item.key === POST_MERGE_CI_ITEM && item.urgency ? item.urgency : adapter.urgency(item.category, summary2, kind) } : {}
         };
       }
       /** github-accounts.json: scopes (`host`, `host/owner`, `host/owner/repo`) mapped to logins. */
@@ -22165,6 +22284,7 @@ var init_app = __esm({
   "src/daemon/app.ts"() {
     "use strict";
     init_ids();
+    init_model();
     init_connection();
     init_store();
     init_source();
@@ -22443,6 +22563,7 @@ var init_app = __esm({
         if (params.policy?.cadenceS !== void 0) policy.cadenceS = Math.max(adapter.defaults.minCadenceS, params.policy.cadenceS);
         policy.until = params.policy?.until ?? [...adapter.defaults.until];
         if (params.policy?.urgency) policy.urgency = params.policy.urgency;
+        if (params.policy?.postMergeCI !== void 0) policy.postMergeCI = params.policy.postMergeCI;
         const now = this.clock.now();
         let expiresAt = toMs(params.policy?.expiresAt);
         if (expiresAt !== void 0 && (!Number.isFinite(expiresAt) || expiresAt <= now)) throw refuse("expiresAt must be in the future.", ERR.params);
@@ -22586,6 +22707,7 @@ var init_app = __esm({
           const policy = json3(subscription.policy_json, {});
           const items2 = this.store.all("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id).filter((item) => !selected || selected.has(item.item_key));
           for (const item of items2) {
+            if (item.item_key === POST_MERGE_CI_ITEM && policy.postMergeCI === false) continue;
             const summary2 = json3(item.summary_json, {});
             const category2 = String(summary2["category"] ?? "");
             if (!category2 || !changes.includes(category2)) continue;
@@ -22836,6 +22958,7 @@ var init_app = __esm({
             if (params.policy.cadenceS !== void 0) policy.cadenceS = Math.max(adapter.defaults.minCadenceS, params.policy.cadenceS);
             if (params.policy.until) policy.until = params.policy.until;
             if (params.policy.urgency) policy.urgency = params.policy.urgency;
+            if (params.policy.postMergeCI !== void 0) policy.postMergeCI = params.policy.postMergeCI;
             const requested = toMs(params.policy.expiresAt);
             if (requested !== void 0) {
               const now = this.clock.now();
@@ -22860,6 +22983,7 @@ var init_app = __esm({
           if (subscription.state === "expired") this.reopenGroup(group.id, this.clock.now());
           this.refreshCadence(group.id);
           if (subscription.state === "expired" && subscription.delivery === "structured") this.scheduleWake(group.id, this.clock.now());
+          if (params.policy?.postMergeCI !== void 0 && subscription.state === "active") this.scheduleWake(group.id, this.clock.now());
           this.audit(actor, "watch.update", subscription.id, { changes, policy });
           return this.view(this.store.get("SELECT * FROM subscriptions WHERE id = ?", subscription.id));
         });
@@ -23055,15 +23179,19 @@ var init_app = __esm({
         const group = this.store.get("SELECT * FROM collection_groups WHERE id = ?", subscription.group_id);
         const firstReadPending = subscription.first_read_at === null && subscription.state === "active" && this.sources.has(group.source_type) && !!this.sources.get(group.source_type).plugin;
         const changes = json3(subscription.changes_json, []);
+        const policy = json3(subscription.policy_json, {});
         const latest = changes.length ? this.store.get(
           `SELECT observed_at, kind, category, summary_json FROM observations
        WHERE group_id = ? AND category IN (${changes.map(() => "?").join(",")})
          AND (subscription_id IS NULL OR subscription_id = ?)
+         AND (? OR item_key <> ?)
          AND kind IN ('created', 'updated', 'removed', 'transition')
        ORDER BY observed_at DESC, occurred_at DESC, id DESC LIMIT 1`,
           group.id,
           ...changes,
-          subscription.id
+          subscription.id,
+          policy.postMergeCI !== false ? 1 : 0,
+          POST_MERGE_CI_ITEM
         ) : void 0;
         const latestSummary = latest ? json3(latest.summary_json, {}) : void 0;
         const threadRoot = this.sources.has(group.source_type) && this.sources.get(group.source_type).evidenceKind?.kind === "thread" ? this.store.get(
@@ -23083,12 +23211,12 @@ var init_app = __esm({
           subscription.id
         );
         const pr = this.store.get("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
-        const headRef = pr ? String(json3(pr.projection_json, {})["headRef"] ?? "") || void 0 : void 0;
+        const prProjection = pr ? json3(pr.projection_json, {}) : void 0;
+        const headRef = String(prProjection?.["headRef"] ?? "") || void 0;
         const prSummary = pr ? json3(pr.summary_json, {}) : void 0;
         const headRepo = String(prSummary?.["headRepo"] ?? "") || void 0;
         const commitCount = prSummary?.["commitCount"];
         const lastRead = checkpoints.reduce((max, row) => row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max, null);
-        const policy = json3(subscription.policy_json, {});
         const stored = group.status_json ? safeStatus(json3(group.status_json, void 0)) : void 0;
         let icon = [];
         try {
@@ -23096,7 +23224,18 @@ var init_app = __esm({
         } catch {
           icon = [];
         }
-        const status = stored;
+        const merged = group.source_type === "github.pull_request" && prProjection?.["state"] === "merged";
+        const status = merged && stored?.state !== "merged" ? { state: "merged", label: "Merged", tone: "done", turn: "none", icon } : stored;
+        const ciRow = merged && policy.postMergeCI !== false ? this.store.get("SELECT projection_json FROM items WHERE group_id = ? AND item_key = ? AND removed = 0", group.id, POST_MERGE_CI_ITEM) : void 0;
+        const ci = ciRow ? json3(ciRow.projection_json, {}) : void 0;
+        const ciState = ci?.["state"];
+        const postMergeCI = typeof ciState === "string" && Object.hasOwn(POST_MERGE_CI_LABELS, ciState) ? {
+          state: ciState,
+          label: POST_MERGE_CI_LABELS[ciState],
+          ...typeof ci?.["sha"] === "string" && ci["sha"] ? { sha: ci["sha"] } : {},
+          ...typeof ci?.["branch"] === "string" && ci["branch"] ? { branch: ci["branch"] } : {},
+          ...typeof ci?.["target"] === "string" && ci["target"].startsWith("https://") ? { url: ci["target"] } : {}
+        } : void 0;
         const signIn = this.accountGap(group.source_type, group.account, group.budget_key);
         const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : void 0;
         let coverage = coverageText(checkpoints);
@@ -23154,6 +23293,7 @@ var init_app = __esm({
           headRef,
           headRepo,
           ...typeof commitCount === "number" ? { commitCount } : {},
+          ...postMergeCI ? { postMergeCI } : {},
           ...!firstReadPending && status ? { status } : {},
           icon: !firstReadPending && status?.icon.length ? [...status.icon] : icon
         };
@@ -23509,6 +23649,7 @@ var init_collector = __esm({
     init_evidence();
     init_evidenceKinds();
     init_ids();
+    init_model();
     init_source();
     init_connection();
     init_store();
@@ -23840,7 +23981,7 @@ var init_collector = __esm({
         );
         const snapshotRequired = subscriptions.some((subscription) => subscription.delivery === "structured" && subscription.evidence_fingerprint === null);
         const firstReadPending = adapter.plugin && subscriptions.some((subscription) => subscription.first_read_at === null);
-        const dueUnits = adapter.units.map((unit) => unit.name).filter((unit) => group.state === "final-sweep" || snapshotRequired || firstReadPending || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+        const dueUnits = adapter.units.map((unit) => unit.name).filter((unit) => group.state === "final-sweep" || snapshotRequired || firstReadPending || unit === "state" || unit === POST_MERGE_CI_ITEM || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
         if (!dueUnits.length) {
           const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
           return this.postpone(group, Math.max(now + 1e3, next));
@@ -23861,6 +24002,7 @@ var init_collector = __esm({
           cache: json3(group.cache_json, {}),
           final: group.state === "final-sweep",
           structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
+          ...adapter.type === "github.pull_request" ? { postMergeCI: subscriptions.some((subscription) => json3(subscription.policy_json, {}).postMergeCI !== false) } : {},
           snapshotRequired,
           cadenceS,
           now,
@@ -23934,8 +24076,9 @@ var init_collector = __esm({
       evaluateStatus(group, adapter, reported) {
         if (!adapter.status && !reported) return void 0;
         const incomplete = this.store.get(
-          "SELECT count(*) AS n FROM checkpoints WHERE group_id = ? AND (coverage <> 'complete' OR complete_through IS NULL)",
-          group.id
+          "SELECT count(*) AS n FROM checkpoints WHERE group_id = ? AND unit <> ? AND (coverage <> 'complete' OR complete_through IS NULL)",
+          group.id,
+          adapter.type === "github.pull_request" ? POST_MERGE_CI_ITEM : ""
         ).n;
         if (incomplete) return void 0;
         const items2 = new Map(
@@ -23984,6 +24127,7 @@ var init_collector = __esm({
         const observed = this.store.tx(() => {
           const current = this.store.get("SELECT * FROM collection_groups WHERE id = ?", group.id);
           const completePluginRead = !!adapter.plugin && !result.error && adapter.units.every(({ name: name3 }) => {
+            if (adapter.type === "github.pull_request" && name3 === POST_MERGE_CI_ITEM) return true;
             const outcome = result.units[name3]?.outcome;
             return outcome === "full" || outcome === "delta" || outcome === "unchanged";
           });
@@ -24079,6 +24223,7 @@ var init_collector = __esm({
               this.store.run("UPDATE observations SET item_json = ? WHERE id = ?", JSON.stringify(item), observationId);
               for (const { row } of subscriptions) {
                 if (row.delivery !== "structured" || row.structured_version !== 2 || !json3(row.changes_json, []).includes(observation2.category)) continue;
+                if (observation2.itemKey === POST_MERGE_CI_ITEM && json3(row.policy_json, {}).postMergeCI === false) continue;
                 if (adapter.activePolling) awakened.add(row.id);
                 this.store.run(
                   `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
@@ -24097,8 +24242,9 @@ var init_collector = __esm({
               if (adapter.plugin && row.baselined_at === null) continue;
               const changes = json3(row.changes_json, []);
               if (!changes.includes(observation2.category)) continue;
-              if (activePolling) awakened.add(row.id);
               const policy = json3(row.policy_json, {});
+              if (observation2.itemKey === POST_MERGE_CI_ITEM && policy.postMergeCI === false) continue;
+              if (activePolling) awakened.add(row.id);
               const configured = policy.urgency?.[observation2.category] ?? observation2.urgency ?? adapter.urgency(observation2.category, observation2.summary, observation2.kind);
               const rated = adapter.batchOwnChanges === false ? configured : ownChange(observation2, group.account, configured, adapter);
               const finishing = !!result.terminal && observation2.category === "state" && observation2.kind === "transition";
@@ -24315,13 +24461,13 @@ var init_collector = __esm({
           this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, group.id);
           return;
         }
-        this.completeTerminal(group.id, this.matchTerminal(subscriptions, terminal), affected);
+        this.completeTerminal(group.id, this.matchTerminal(subscriptions, terminal, result.postMergeCIPending), affected);
       }
       applyPluginTerminal(readGroup, current, adapter, result, complete2, subscriptions, affected, now) {
         const { terminal, terminalEvent } = result;
-        const matching = terminal ? this.matchTerminal(subscriptions, terminal) : [];
+        const matching = terminal ? this.matchTerminal(subscriptions, terminal, result.postMergeCIPending) : [];
         if (readGroup.state !== "final-sweep") {
-          if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
+          if (!result.error && terminal && (!result.postMergeCIPending && terminal !== current.terminal || matching.length)) {
             this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
             for (const subscription of subscriptions) {
               if (subscription.delivery !== "chat" || subscription.first_read_at !== null) continue;
@@ -24395,8 +24541,11 @@ var init_collector = __esm({
       finished(bindingId) {
         return this.store.get("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done";
       }
-      matchTerminal(subscriptions, terminal) {
-        return subscriptions.filter((subscription) => json3(subscription.policy_json, {}).until?.includes(terminal));
+      matchTerminal(subscriptions, terminal, postMergeCIPending = false) {
+        return subscriptions.filter((subscription) => {
+          const policy = json3(subscription.policy_json, {});
+          return policy.until?.includes(terminal) && (!postMergeCIPending || policy.postMergeCI === false);
+        });
       }
       completeTerminal(groupId, subscriptions, affected) {
         for (const subscription of subscriptions) {
@@ -25719,7 +25868,8 @@ var init_methods = __esm({
       cadenceS: external_exports2.number().int().positive().optional(),
       until: external_exports2.array(external_exports2.string().min(1).max(50)).max(10).optional(),
       urgency: external_exports2.record(external_exports2.string(), urgency2).optional(),
-      expiresAt: timestamp2.optional()
+      expiresAt: timestamp2.optional(),
+      postMergeCI: external_exports2.boolean().optional().describe("Follow post-merge CI on pull requests; defaults to true")
     });
     sourceInput = external_exports2.union([
       external_exports2.string().min(1).max(2e3),
@@ -26235,6 +26385,7 @@ var RESOLVE_MS, RECOGNIZE_MS, HINTS_MS, PluginError2, PluginSource;
 var init_adapter = __esm({
   "src/plugin/adapter.ts"() {
     "use strict";
+    init_model();
     init_evidenceKinds();
     init_jsonSchema();
     init_source();
@@ -26307,7 +26458,10 @@ var init_adapter = __esm({
       /** Stored projections and summaries of every known item, within ITEM_CONTEXT_LIMITS. */
       itemContext(items2) {
         const entries = [];
-        for (const item of items2.values()) {
+        const keys = this.type === "github.pull_request" ? /* @__PURE__ */ new Set(["pr", POST_MERGE_CI_ITEM, ...items2.keys()]) : items2.keys();
+        for (const key of keys) {
+          const item = items2.get(key);
+          if (!item) continue;
           const stored = item;
           if (stored.removed) continue;
           const summary2 = {};
@@ -26431,6 +26585,7 @@ var init_adapter = __esm({
             cache: input.cache,
             final: input.final,
             structured: input.structured ?? false,
+            ...input.postMergeCI !== void 0 ? { postMergeCI: input.postMergeCI } : {},
             snapshotRequired: input.snapshotRequired ?? false,
             startedAt: input.startedAt ?? input.now,
             cadenceS: Math.max(1, Math.round(input.cadenceS)),
@@ -26464,6 +26619,7 @@ var init_adapter = __esm({
           if (this.defaults.until.includes(reply.terminal)) result.terminal = reply.terminal;
           else this.host.log("warn", `terminal state ${reply.terminal} is not declared in defaults.until; ignored`);
         }
+        if (this.type === "github.pull_request" && reply.postMergeCIPending) result.postMergeCIPending = true;
         if (reply.terminalEvent) result.terminalEvent = reply.terminalEvent;
         if (reply.finishedReport) result.finishedReport = reply.finishedReport;
         if (reply.evidence !== void 0) {
@@ -28075,7 +28231,7 @@ Commands:
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
   read <url> [--json]                  Read typed evidence without adding a watch
-  add <url> [--session <id>] [--changes a,b] [--reason <text>]
+  add <url> [--session <id>] [--changes a,b] [--reason <text>] [--no-post-merge-ci]
   pause <watch> [--session <id>]       Pause a watch
   resume <watch> [--session <id>]      Resume a watch
   remove <watch> [--session <id>]      Remove a watch; agents cannot re-add it
@@ -28124,6 +28280,7 @@ function printWatches(result) {
     const expires = watch.expiresAt ? ` \xB7 expires ${watch.expiresAt}` : "";
     console.log(`      ${watch.changes.join(", ")} \xB7 ${origin}${until}${expires}`);
     console.log(`      coverage ${watch.coverage}`);
+    if (watch.postMergeCI) console.log(`      Post-merge CI: ${watch.postMergeCI.label}${watch.postMergeCI.url ? ` \xB7 ${watch.postMergeCI.url}` : ""}`);
   }
   for (const removed of result.removed) console.log(`removed: ${removed.source} (by ${removed.removedBy}, ${removed.removedAt ?? "?"})`);
 }
@@ -28408,6 +28565,7 @@ async function main(argv) {
       "older-than": { type: "string" },
       detach: { type: "boolean" },
       "no-idle-exit": { type: "boolean" },
+      "no-post-merge-ci": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" }
     }
@@ -28508,6 +28666,7 @@ async function main(argv) {
         const params = { session, source: argument };
         if (values.changes) params["changes"] = values.changes.split(",").map((change) => change.trim());
         if (values.reason) params["reason"] = values.reason;
+        if (values["no-post-merge-ci"]) params["policy"] = { postMergeCI: false };
         out(await connection.request("watch.add", params), (watch) => console.log(`Watching ${watch.label}: ${sourceName(watch.source)}`));
         break;
       }
