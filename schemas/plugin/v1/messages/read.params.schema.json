@@ -88,6 +88,10 @@
     "structured": {
       "type": "boolean"
     },
+    "postMergeCI": {
+      "description": "Built-in GitHub PR source: at least one active subscription follows CI after merge",
+      "type": "boolean"
+    },
     "snapshotRequired": {
       "type": "boolean"
     },

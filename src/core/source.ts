@@ -73,6 +73,8 @@ export interface ReadInput<L> {
   cadenceS: number;
   now: number;
   structured?: boolean;
+  /** At least one active PR watch wants CI follow-through once the PR merges. */
+  postMergeCI?: boolean;
   /** One-shot evidence read: do not modify an ongoing collection's normalization state. */
   direct?: boolean;
   /**
@@ -114,6 +116,8 @@ export interface ReadResult {
   /** Typed snapshot for structured watches; GitHub pull requests keep their own v1 form. */
   evidence?: PullRequestEvidence | KindSnapshot;
   terminal?: string | undefined;
+  /** The PR has merged, but watches that follow post-merge CI should keep collecting. */
+  postMergeCIPending?: boolean;
   /** Optional chat transition to queue atomically when this read confirms termination. */
   terminalEvent?: { category: string; summary: Record<string, string | number> };
   /**

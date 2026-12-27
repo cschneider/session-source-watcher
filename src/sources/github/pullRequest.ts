@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto";
-import type { Urgency } from "../../core/model.js";
+import { POST_MERGE_CI_ITEM, POST_MERGE_CI_LABELS, type PostMergeCIState, type Urgency } from "../../core/model.js";
 import { unavailablePullRequestEvidence, type EvidenceField, type PullRequestEvidence } from "../../core/evidence.js";
 import type { AccountRef, HintGroup, HintResult, IconPart, KnownItem, ObservedItem, ReadInput, ReadResult, ReadUnit, SourceAdapter, SourceStatus, StatusItem, UnitResult } from "../../core/source.js";
 import { GitHubApi, GitHubError, githubBudgetKey } from "./api.js";
+import { mergeCIDiscoveryMs, readMergeCISignal } from "./branchBuilds.js";
 
 export interface PullRequestLocator {
   host: string;
@@ -25,6 +26,7 @@ const UNITS: readonly ReadUnit[] = [
   { name: "comments.review", category: "comments", model: "delta" },
   { name: "checks", category: "checks", model: "snapshot" },
   { name: "statuses", category: "checks", model: "snapshot" },
+  { name: POST_MERGE_CI_ITEM, category: "checks", model: "snapshot" },
 ];
 
 const REVIEW_STATES: Record<string, string> = {
@@ -303,7 +305,9 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     let headSha = str(input.items.get("head")?.projection["sha"]);
     try {
       // Old validators can return 304 before an existing watch has collected the commit count.
-      const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured ? undefined : cache["state.v2"], signal });
+      const knownPR = input.items.get("pr")?.projection;
+      const refreshMerge = input.postMergeCI && knownPR?.["state"] === "merged" && !knownPR["mergeSha"];
+      const response = await this.api.get<Json>(locator.host, `${base}/pulls/${locator.number}`, { etag: input.structured || refreshMerge ? undefined : cache["state.v2"], signal });
       if (response.status === 304) {
         units["state"] = { outcome: "unchanged" };
       } else {
@@ -374,6 +378,22 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
       nextDueS[unit] = nextS;
     };
 
+    if (input.dueUnits.includes(POST_MERGE_CI_ITEM)) {
+      const read = merged && input.postMergeCI
+        ? await this.postMergeCI(input, result, prState) : undefined;
+      // Establish a baseline while open so the first CI observation after merge is a change.
+      units[POST_MERGE_CI_ITEM] = read?.unit ?? { outcome: "unchanged" };
+      nextDueS[POST_MERGE_CI_ITEM] = read?.pending ? Math.min(input.cadenceS, 120) : input.cadenceS;
+      if (read) result.postMergeCIPending = read.pending;
+      stop = read?.stop;
+    }
+    if (merged && input.postMergeCI === false) {
+      // A policy can change while a read is in flight. Only finish opted-out watches
+      // unless a prior read actually settled the CI result.
+      const phase = input.items.get(POST_MERGE_CI_ITEM)?.projection["state"];
+      result.postMergeCIPending = !phase || phase === "waiting" || phase === "running";
+    }
+
     if (hinted("reviews")) {
       await run("reviews", () => this.reviews(input, base, cache), input.cadenceS);
     }
@@ -416,6 +436,63 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
     if (this.api.rateLimit) result.rateLimit = this.api.rateLimit;
     if (stop) result.error = { kind: stop.kind, message: stop.message, ...(stop.retryAfterS ? { retryAfterS: stop.retryAfterS } : {}) };
     return result;
+  }
+
+  private async postMergeCI(input: ReadInput<PullRequestLocator>, result: ReadResult, pr: Json | undefined): Promise<{
+    unit: UnitResult; pending: boolean; stop?: GitHubError;
+  } | undefined> {
+    const previous = input.items.get(POST_MERGE_CI_ITEM)?.projection;
+    const lastState = previous?.["state"] as PostMergeCIState | undefined;
+    if (lastState && lastState !== "waiting" && lastState !== "running") return undefined;
+    const rawSha = str(previous?.["sha"]) || str(pr?.["merge_commit_sha"] ?? pr?.["mergeSha"]).toLowerCase();
+    const sha = /^[0-9a-f]{40}$/.test(rawSha) ? rawSha : "";
+    const branch = str(previous?.["branch"]) || str((pr?.["base"] as Json | undefined)?.["ref"] ?? pr?.["baseRef"]);
+    const since = Number(previous?.["since"] ?? input.now);
+    let state: PostMergeCIState = lastState ?? "waiting";
+    let target = str(previous?.["target"]);
+    let actions = previous?.["actions"] === true;
+    let runIds = Array.isArray(previous?.["runIds"]) ? previous["runIds"] as number[] : [];
+    let partial = !sha || !branch;
+    let stop: GitHubError | undefined;
+    const { host, owner, repo, number } = input.locator;
+    const scope = `${owner}/${repo}`;
+    if (!partial) {
+      try {
+        const provider = state === "running" ? (actions ? "actions" : "status") : undefined;
+        const read = await readMergeCISignal(this.api, { host, scope, branch }, sha,
+          input.signal, result, provider, provider === "status" ? target : undefined, runIds);
+        partial = read.partial;
+        if (!partial && read.signal) {
+          const signal = read.signal;
+          state = signal.state === "pending" ? "running" : signal.state === "success" ? "passed" :
+            signal.state === "skipped" ? "skipped" : "failed";
+          target = signal.target;
+          actions = signal.actions === true;
+          runIds = signal.runIds ?? [];
+        }
+      } catch (error) {
+        partial = true;
+        if (error instanceof GitHubError && (error.kind === "auth" || error.kind === "rate-limit")) stop = error;
+      }
+    }
+    if (state === "waiting" && input.now - since >= mergeCIDiscoveryMs) {
+      state = partial ? "unavailable" : "unreported";
+    }
+    const label = POST_MERGE_CI_LABELS[state];
+    const pending = state === "waiting" || state === "running";
+    const item: ObservedItem = {
+      key: POST_MERGE_CI_ITEM,
+      category: "checks",
+      projection: { state, since, sha, branch, target, actions, runIds },
+      transitionFields: ["state"],
+      urgency: state === "failed" ? "immediate" : pending ? "passive" : "batched",
+      summary: {
+        what: "Post-merge CI", detail: label, url: `https://${host}/${scope}/pull/${number}`,
+        ...(sha && branch ? { quote: `${branch} · ${sha}` } : {}),
+        ...(target ? { target } : {}),
+      },
+    };
+    return { unit: { outcome: partial ? "partial" : "full", items: [item] }, pending, ...(stop ? { stop } : {}) };
   }
 
   private async evidence(pr: Json, input: ReadInput<PullRequestLocator>, stopped?: GitHubError): Promise<{
@@ -492,6 +569,7 @@ export class GitHubPullRequestSource implements SourceAdapter<PullRequestLocator
           draft: pr["draft"] === true,
           title: text(pr["title"]).slice(0, 200),
           baseRef: str(base?.["ref"]),
+          ...(merged ? { mergeSha: str(pr["merge_commit_sha"]) } : {}),
           headRef: str(head?.["ref"]),
         },
         transitionFields: ["state", "draft"],

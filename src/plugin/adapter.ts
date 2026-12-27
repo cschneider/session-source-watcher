@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { POST_MERGE_CI_ITEM } from "../core/model.js";
 import { coreFields, unavailableSnapshot, validateSnapshot, type KindSnapshot } from "../core/evidenceKinds.js";
 import { validateJson } from "../core/jsonSchema.js";
 import type { Urgency } from "../core/model.js";
@@ -109,7 +110,12 @@ export class PluginSource implements SourceAdapter<unknown> {
   /** Stored projections and summaries of every known item, within ITEM_CONTEXT_LIMITS. */
   private itemContext(items: ReadInput<unknown>["items"]): { itemContext: unknown[]; itemContextComplete: boolean } {
     const entries: unknown[] = [];
-    for (const item of items.values()) {
+    // Large PRs can exhaust the context limit with reviews and comments. Preserve the
+    // authoritative merge identity and the pinned build before filling that budget.
+    const keys = this.type === "github.pull_request" ? new Set(["pr", POST_MERGE_CI_ITEM, ...items.keys()]) : items.keys();
+    for (const key of keys) {
+      const item = items.get(key);
+      if (!item) continue;
       const stored = item as typeof item & { summary?: Record<string, string | number>; removed?: boolean };
       if (stored.removed) continue;
       // Summaries stored by older daemons or built-in sources can exceed the protocol's bounds.
@@ -241,6 +247,7 @@ export class PluginSource implements SourceAdapter<unknown> {
         cache: input.cache,
         final: input.final,
         structured: input.structured ?? false,
+        ...(input.postMergeCI !== undefined ? { postMergeCI: input.postMergeCI } : {}),
         snapshotRequired: input.snapshotRequired ?? false,
         startedAt: input.startedAt ?? input.now,
         cadenceS: Math.max(1, Math.round(input.cadenceS)),
@@ -277,6 +284,7 @@ export class PluginSource implements SourceAdapter<unknown> {
       if (this.defaults.until.includes(reply.terminal)) result.terminal = reply.terminal;
       else this.host.log("warn", `terminal state ${reply.terminal} is not declared in defaults.until; ignored`);
     }
+    if (this.type === "github.pull_request" && reply.postMergeCIPending) result.postMergeCIPending = true;
     if (reply.terminalEvent) result.terminalEvent = reply.terminalEvent;
     if (reply.finishedReport) result.finishedReport = reply.finishedReport as NonNullable<ReadResult["finishedReport"]>;
     if (reply.evidence !== undefined) {

@@ -30,7 +30,7 @@ Commands:
   sessions                             Sessions known to the daemon
   list [--session <id>]                Watches of a session
   read <url> [--json]                  Read typed evidence without adding a watch
-  add <url> [--session <id>] [--changes a,b] [--reason <text>]
+  add <url> [--session <id>] [--changes a,b] [--reason <text>] [--no-post-merge-ci]
   pause <watch> [--session <id>]       Pause a watch
   resume <watch> [--session <id>]      Resume a watch
   remove <watch> [--session <id>]      Remove a watch; agents cannot re-add it
@@ -83,6 +83,7 @@ function printWatches(result: { watches: WatchView[]; removed: Array<{ source: s
     const expires = watch.expiresAt ? ` · expires ${watch.expiresAt}` : "";
     console.log(`      ${watch.changes.join(", ")} · ${origin}${until}${expires}`);
     console.log(`      coverage ${watch.coverage}`);
+    if (watch.postMergeCI) console.log(`      Post-merge CI: ${watch.postMergeCI.label}${watch.postMergeCI.url ? ` · ${watch.postMergeCI.url}` : ""}`);
   }
   for (const removed of result.removed) console.log(`removed: ${removed.source} (by ${removed.removedBy}, ${removed.removedAt ?? "?"})`);
 }
@@ -383,6 +384,7 @@ async function main(argv: string[]): Promise<void> {
       "older-than": { type: "string" },
       detach: { type: "boolean" },
       "no-idle-exit": { type: "boolean" },
+      "no-post-merge-ci": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" },
     },
@@ -489,6 +491,7 @@ async function main(argv: string[]): Promise<void> {
         const params: Record<string, unknown> = { session, source: argument };
         if (values.changes) params["changes"] = values.changes.split(",").map((change) => change.trim());
         if (values.reason) params["reason"] = values.reason;
+        if (values["no-post-merge-ci"]) params["policy"] = { postMergeCI: false };
         out(await connection.request("watch.add", params), (watch: WatchView) => console.log(`Watching ${watch.label}: ${sourceName(watch.source)}`));
         break;
       }

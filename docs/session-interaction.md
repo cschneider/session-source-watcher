@@ -82,15 +82,34 @@ that watching failed.
 
 Watches clean up after themselves:
 
-- A source can have a default completion condition (`until`), so a merged
-  pull request or a finished build ends its watch without a model turn.
-  Branch watches have no terminal state.
+- A source can have a default completion condition (`until`). A finished build
+  or a closed, unmerged pull request ends its watch without a model turn. A merged
+  pull request normally finishes after post-merge CI settles. Branch watches
+  have no terminal state.
 - Agent-created watches always have an expiry.
 - The agent removes watches it no longer needs, for example when the user
   abandons a change.
 - When the session is archived, its watches are suspended. A session marked done keeps
   watching, but only another person's comments, reviews and state changes wake it; other
   changes wait for its next turn.
+
+### Pull requests and post-merge CI
+
+A watched PR stays marked **Merged** and shows a separate **Post-merge CI**
+line. The watcher uses GitHub's merge SHA and target branch, never the PR
+head or the branch's current tip. It follows the matching numbered Jenkins
+branch status or the observed GitHub Actions `push` runs, and links to the
+build or run. PR checks and statuses for other branches do not count.
+
+Discovery lasts up to 30 minutes from the first observed merge. If GitHub
+reports no matching build, the result is **No post-merge CI reported**.
+Incomplete evidence is shown separately. Once CI reports that it is running,
+the watch follows it to a verdict, subject to the watch's normal expiry.
+The CI result stays visible after the watch ends. There is no additional
+branch subscription; artifact publication and deployment are separate.
+
+Set `policy.postMergeCI: false` on the PR watch, or use
+`ssw add <pr-url> --no-post-merge-ci`, to finish at merge without following CI.
 
 ### Branch merges and post-merge CI
 
@@ -156,11 +175,12 @@ sequenceDiagram
     Note over W: Own account, rated low, sent later
 
     G-->>W: Pull request merged
-    W->>H: Send message pk-2 (final)
+    W->>H: Send message pk-2 (merged)
     H->>S: Message starts a turn in this session
     H->>W: Confirm delivery of pk-2
-    Note over W: Completion condition met, w-7 completed
-    S-->>U: Merged, stopped watching
+    G-->>W: CI settles on the exact merge SHA
+    Note over W: PR card keeps the CI result, w-7 completed
+    S-->>U: Merged, post-merge CI settled
 ```
 
 ## Tools
@@ -206,6 +226,7 @@ never from a tool argument.
 
 - `until` ends the watch when the source reaches a terminal state. When
   omitted, the source type's default applies.
+- `postMergeCI: false` opts a single PR watch out of CI follow-through.
 - `expiresAt` is required for agent-created watches and bounded by policy.
 - `baseline: "current"` (the default) treats existing content as seen.
   `"assess"` delivers existing content once, for an explicit request such as

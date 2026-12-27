@@ -315,7 +315,8 @@ describe("GitHub pull-request source", () => {
       await received;
       assert.equal(adapter.delivered.length, 1);
       setReview("REVIEW_REQUIRED", "b".repeat(40));
-      const watch = await adapter.request<WatchView>("watch.add", { source: url, delivery: "structured", changes: ["state"] });
+      const watch = await adapter.request<WatchView>("watch.add", { source: url, delivery: "structured", changes: ["state"],
+        policy: { postMergeCI: false } });
       assert.equal(watch.structuredBaseline, "unverified");
       await assert.rejects(adapter.request("watch.add", { source: url }), /structured watch already exists/);
       await cycle();
@@ -713,6 +714,125 @@ describe("GitHub pull-request source", () => {
     assert.equal(constrained.nextDueS?.["checks"], 480);
     assert.equal(constrained.units["comments.issue"], undefined);
   });
+
+  it("follows late Jenkins CI for the exact merge and isolates the opt-out", async () => {
+    const github = source();
+    github.resolveAccount = async () => "me";
+    const first = await startHarness(undefined, [github]);
+    let h = first;
+    let client = await FakeAdapter.connect(h.paths);
+    const optedOut = await FakeAdapter.connect(h.paths, "other-session");
+    const args = { source: "https://github.com/octo/app/pull/7", changes: ["state"] };
+    const current = async (adapter: FakeAdapter) => (await adapter.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+    const merge = "b".repeat(40);
+    const build = "https://ci.example.com/job/app/job/main/42/";
+    const otherBuild = "https://ci.example.com/job/app/job/other/43/";
+    const newerBuild = "https://ci.example.com/job/app/job/main/44/";
+    const context = "continuous-integration/jenkins/branch";
+    const status = (state: string, target_url: string) => ({ context, state, target_url });
+    const report = (...statuses: ReturnType<typeof status>[]) => routes.set(`${repo}/commits/${merge}/status`, {
+      body: { total_count: statuses.length, statuses },
+    });
+    const tick = async (ms = 120_000) => {
+      h.clock.advance(ms);
+      await h.daemon.collect();
+      await h.daemon.collect();
+    };
+    try {
+      await client.request("watch.add", args);
+      await optedOut.request("watch.add", { ...args, changes: ["state", "checks"], policy: { postMergeCI: false } });
+      await h.daemon.collect();
+      assert.equal((await current(client)).postMergeCI, undefined);
+      assert.ok(!requests.some((path) => path.startsWith(`${repo}/actions/runs`)));
+      routes.set(`${repo}/pulls/7`, { body: pr({ state: "closed", merged: true, merge_commit_sha: merge }), etag: '"merged"' });
+      report(status("success", otherBuild));
+      await tick();
+      assert.equal((await current(client)).status?.label, "Merged");
+      assert.equal((await current(client)).state, "active");
+      assert.deepEqual((await current(client)).postMergeCI, {
+        state: "waiting", label: "Waiting for CI", sha: merge, branch: "main",
+      });
+      assert.equal((await current(optedOut)).state, "completed");
+      assert.equal((await current(optedOut)).postMergeCI, undefined);
+
+      report(status("pending", build));
+      await tick();
+      assert.equal((await current(client)).postMergeCI?.state, "running");
+      assert.equal((await current(client)).postMergeCI?.url, build);
+      client.close();
+      optedOut.close();
+      await first.daemon.stop();
+      h = await startHarness(first, [github]);
+      client = await FakeAdapter.connect(h.paths);
+
+      // The newest combined status has moved to a different numbered build. The
+      // original exact status is still available in the commit's status history.
+      report(status("success", newerBuild));
+      routes.set(`${repo}/commits/${merge}/statuses`, { body: [status("success", newerBuild), status("success", build)] });
+      await tick(31 * 60_000);
+      const final = await current(client);
+      assert.equal(final.state, "completed");
+      assert.equal(final.status?.label, "Merged");
+      assert.deepEqual(final.postMergeCI, { state: "passed", label: "Passed", sha: merge, branch: "main", url: build });
+      assert.equal(h.daemon.store.get<{ n: number }>("SELECT count(*) AS n FROM collection_groups")?.n, 1);
+    } finally {
+      client.close();
+      optedOut.close();
+      await h.cleanup();
+      if (h !== first) await first.cleanup();
+    }
+  });
+
+  for (const scenario of ["failure", "unreported", "unavailable", "closed"] as const) {
+    it(`finishes a PR watch with ${scenario} without treating green PR checks as CI`, async () => {
+      const github = source();
+      github.resolveAccount = async () => "me";
+      const h = await startHarness(undefined, [github]);
+      const client = await FakeAdapter.connect(h.paths);
+      const list = async () => (await client.request<{ watches: WatchView[] }>("watch.list")).watches[0]!;
+      const merge = "b".repeat(40);
+      const action = { id: 42, event: "push", head_branch: "main", head_sha: merge, status: "in_progress", conclusion: null };
+      const actions = (workflow_runs: unknown[]) => routes.set(`${repo}/actions/runs`, { body: { total_count: workflow_runs.length, workflow_runs } });
+      const unrelated = [{ ...action, id: 43, event: "pull_request", status: "completed", conclusion: "success" },
+        { ...action, id: 44, head_sha: sha, status: "completed", conclusion: "success" },
+        { ...action, id: 45, head_branch: "other", status: "completed", conclusion: "success" }];
+      try {
+        await client.request("watch.add", { source: "https://github.com/octo/app/pull/7" });
+        await h.daemon.collect();
+        routes.set(`${repo}/pulls/7`, { body: pr({ state: "closed", merged: scenario !== "closed", merge_commit_sha: merge }), etag: '"closed"' });
+        routes.set(`${repo}/commits/${merge}/status`, { body: { total_count: 0, statuses: [] } });
+        if (scenario === "unavailable") {
+          routes.set(`${repo}/actions/runs`, { status: 403, body: { message: "Resource not accessible" } });
+        } else {
+          actions(scenario === "failure" ? [...unrelated, action] : unrelated);
+        }
+        h.clock.advance(120_000);
+        await h.daemon.collect();
+        if (scenario === "failure") {
+          assert.equal((await list()).postMergeCI?.state, "running");
+          actions([...unrelated, { ...action, id: 46, status: "completed", conclusion: "success" }]);
+          h.clock.advance(120_000);
+          await h.daemon.collect();
+          assert.equal((await list()).postMergeCI?.state, "running");
+          actions([...unrelated, { ...action, status: "completed", conclusion: "failure" }]);
+        } else if (scenario !== "closed") {
+          assert.equal((await list()).postMergeCI?.state, "waiting");
+        }
+        h.clock.advance(scenario === "unreported" || scenario === "unavailable" ? 30 * 60_000 : 120_000);
+        await h.daemon.collect();
+        await h.daemon.collect();
+        const final = await list();
+        assert.equal(final.state, "completed");
+        assert.equal(final.status?.label, scenario === "closed" ? "Closed" : "Merged");
+        assert.equal(final.postMergeCI?.state, scenario === "closed" ? undefined : scenario === "failure" ? "failed" : scenario);
+        if (scenario === "failure") assert.equal(final.postMergeCI?.url, "https://github.com/octo/app/actions/runs/42");
+        if (scenario === "closed") assert.ok(!requests.some((path) => path.includes(merge)));
+      } finally {
+        client.close();
+        await h.cleanup();
+      }
+    });
+  }
 
   it("reads comments incrementally with an overlapping watermark", async () => {
     const s = source();

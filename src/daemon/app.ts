@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Clock } from "../core/clock.js";
 import { shortId, ulid } from "../core/ids.js";
-import type { SubscriptionPolicy, Urgency } from "../core/model.js";
+import { POST_MERGE_CI_ITEM, POST_MERGE_CI_LABELS, type PostMergeCIState, type SubscriptionPolicy, type Urgency } from "../core/model.js";
 import type { ItemWrite } from "../core/diff.js";
 import { ERR, MAX_FRAME_BYTES, RemoteError } from "../protocol/connection.js";
 import type {
@@ -374,6 +374,7 @@ export class App {
     if (params.policy?.cadenceS !== undefined) policy.cadenceS = Math.max(adapter.defaults.minCadenceS, params.policy.cadenceS);
     policy.until = params.policy?.until ?? [...adapter.defaults.until];
     if (params.policy?.urgency) policy.urgency = params.policy.urgency as Record<string, Urgency>;
+    if (params.policy?.postMergeCI !== undefined) policy.postMergeCI = params.policy.postMergeCI;
 
     const now = this.clock.now();
     let expiresAt = toMs(params.policy?.expiresAt);
@@ -533,6 +534,7 @@ export class App {
       const items = this.store.all<ItemRow>("SELECT * FROM items WHERE group_id = ? AND removed = 0", group.id)
         .filter((item) => !selected || selected.has(item.item_key));
       for (const item of items) {
+        if (item.item_key === POST_MERGE_CI_ITEM && policy.postMergeCI === false) continue;
         const summary = json<Record<string, string | number>>(item.summary_json, {});
         const category = String(summary["category"] ?? "");
         if (!category || !changes.includes(category)) continue;
@@ -777,6 +779,7 @@ export class App {
         if (params.policy.cadenceS !== undefined) policy.cadenceS = Math.max(adapter.defaults.minCadenceS, params.policy.cadenceS);
         if (params.policy.until) policy.until = params.policy.until;
         if (params.policy.urgency) policy.urgency = params.policy.urgency as Record<string, Urgency>;
+        if (params.policy.postMergeCI !== undefined) policy.postMergeCI = params.policy.postMergeCI;
         const requested = toMs(params.policy.expiresAt);
         if (requested !== undefined) {
           const now = this.clock.now();
@@ -802,6 +805,7 @@ export class App {
       if (subscription.state === "expired") this.reopenGroup(group.id, this.clock.now());
       this.refreshCadence(group.id);
       if (subscription.state === "expired" && subscription.delivery === "structured") this.scheduleWake(group.id, this.clock.now());
+      if (params.policy?.postMergeCI !== undefined && subscription.state === "active") this.scheduleWake(group.id, this.clock.now());
       this.audit(actor, "watch.update", subscription.id, { changes, policy });
       return this.view(this.store.get<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = ?", subscription.id)!);
     });
@@ -997,13 +1001,15 @@ export class App {
     const firstReadPending = subscription.first_read_at === null && subscription.state === "active" &&
       this.sources.has(group.source_type) && !!this.sources.get(group.source_type).plugin;
     const changes = json<string[]>(subscription.changes_json, []);
+    const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
     const latest = changes.length ? this.store.get<Pick<ObservationRow, "observed_at" | "kind" | "category" | "summary_json">>(
       `SELECT observed_at, kind, category, summary_json FROM observations
        WHERE group_id = ? AND category IN (${changes.map(() => "?").join(",")})
          AND (subscription_id IS NULL OR subscription_id = ?)
+         AND (? OR item_key <> ?)
          AND kind IN ('created', 'updated', 'removed', 'transition')
        ORDER BY observed_at DESC, occurred_at DESC, id DESC LIMIT 1`,
-      group.id, ...changes, subscription.id,
+      group.id, ...changes, subscription.id, policy.postMergeCI !== false ? 1 : 0, POST_MERGE_CI_ITEM,
     ) : undefined;
     const latestSummary = latest ? json<Record<string, string | number>>(latest.summary_json, {}) : undefined;
     const threadRoot = this.sources.has(group.source_type) && this.sources.get(group.source_type).evidenceKind?.kind === "thread"
@@ -1023,12 +1029,12 @@ export class App {
       subscription.id,
     )!;
     const pr = this.store.get<ItemRow>("SELECT * FROM items WHERE group_id = ? AND item_key = 'pr'", group.id);
-    const headRef = pr ? String(json<Record<string, unknown>>(pr.projection_json, {})["headRef"] ?? "") || undefined : undefined;
+    const prProjection = pr ? json<Record<string, unknown>>(pr.projection_json, {}) : undefined;
+    const headRef = String(prProjection?.["headRef"] ?? "") || undefined;
     const prSummary = pr ? json<Record<string, unknown>>(pr.summary_json, {}) : undefined;
     const headRepo = String(prSummary?.["headRepo"] ?? "") || undefined;
     const commitCount = prSummary?.["commitCount"];
     const lastRead = checkpoints.reduce<number | null>((max, row) => (row.complete_through !== null && (max === null || row.complete_through > max) ? row.complete_through : max), null);
-    const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
     // The status kept by the collector, which only changes after complete reads.
     const stored = group.status_json ? safeStatus(json<SourceStatus>(group.status_json, undefined as never)) : undefined;
     let icon: IconPart[] = [];
@@ -1037,7 +1043,22 @@ export class App {
     } catch {
       icon = [];
     }
-    const status = stored;
+    // The authoritative PR lifecycle stays visible even when a separate CI read has a gap.
+    const merged = group.source_type === "github.pull_request" && prProjection?.["state"] === "merged";
+    const status: SourceStatus | undefined = merged && stored?.state !== "merged"
+      ? { state: "merged", label: "Merged", tone: "done", turn: "none", icon } : stored;
+    const ciRow = merged && policy.postMergeCI !== false
+      ? this.store.get<Pick<ItemRow, "projection_json">>("SELECT projection_json FROM items WHERE group_id = ? AND item_key = ? AND removed = 0", group.id, POST_MERGE_CI_ITEM)
+      : undefined;
+    const ci = ciRow ? json<Record<string, unknown>>(ciRow.projection_json, {}) : undefined;
+    const ciState = ci?.["state"];
+    const postMergeCI: WatchView["postMergeCI"] = typeof ciState === "string" && Object.hasOwn(POST_MERGE_CI_LABELS, ciState) ? {
+      state: ciState as PostMergeCIState,
+      label: POST_MERGE_CI_LABELS[ciState as PostMergeCIState],
+      ...(typeof ci?.["sha"] === "string" && ci["sha"] ? { sha: ci["sha"] } : {}),
+      ...(typeof ci?.["branch"] === "string" && ci["branch"] ? { branch: ci["branch"] } : {}),
+      ...(typeof ci?.["target"] === "string" && ci["target"].startsWith("https://") ? { url: ci["target"] } : {}),
+    } : undefined;
     const signIn = this.accountGap(group.source_type, group.account, group.budget_key);
     const disabled = group.state !== "completed" ? this.sourceDisabled(group.source_type) : undefined;
     let coverage = coverageText(checkpoints);
@@ -1106,6 +1127,7 @@ export class App {
       headRef,
       headRepo,
       ...(typeof commitCount === "number" ? { commitCount } : {}),
+      ...(postMergeCI ? { postMergeCI } : {}),
       ...(!firstReadPending && status ? { status } : {}),
       icon: !firstReadPending && status?.icon.length ? [...status.icon] : icon,
     };
