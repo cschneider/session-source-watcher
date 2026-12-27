@@ -316,6 +316,13 @@ async function load(background = false) {
       head.append(actions);
       if (watch.status?.detail) head.append(el("div", watch.status.detail, "meta summary"));
       if (watch.status?.summary) head.append(el("div", watch.status.summary, "meta summary"));
+      if (watch.postMergeCI) {
+        const ci = watch.postMergeCI;
+        const line = el("div", "Post-merge CI: ", "meta summary");
+        line.append(ci.url ? link(ci.label, ci.url) : el("span", ci.label));
+        if (ci.sha && ci.branch) line.title = ci.branch + " · " + ci.sha;
+        head.append(line);
+      }
       if (watch.status?.progress) head.append(progressBar(watch.status.progress));
       if (watch.threadContext) {
         const context = el("div", undefined, "meta summary thread-context");
