@@ -52,7 +52,10 @@ const watches = [
     latestUpdate: { kind: "updated", url: "javascript:void(0)", observedAt, summary: { what: "<b>Literal fixture text</b>" } },
   }),
   watch("completed-issue", "github.issue", "issues/43", { state: "completed", status: completed, icon: completed.icon }),
-  watch("pr", "github.pull_request", "pull/17", { state: "completed", status: { label: "Merged", tone: "done" } }),
+  watch("pr", "github.pull_request", "pull/17", { state: "completed", status: { label: "Merged", tone: "done" },
+    postMergeCI: { state: "passed", label: "Passed", branch: "main", sha: head, url: `${repo}/actions/runs/42` } }),
+  watch("running-pr", "github.pull_request", "pull/18", { status: { label: "Merged", tone: "done" },
+    postMergeCI: { state: "running", label: "Running", branch: "main", sha: head } }),
 ];
 const removed = new Map();
 const calls = [];
@@ -129,6 +132,12 @@ try {
   const completedIcon = completedRow.locator('[title="github issue · Done"] svg');
   assert.equal(await completedIcon.locator("path").getAttribute("d"), "M5 8l2 2 4-4");
   assert.equal(await completedIcon.evaluate((svg) => getComputedStyle(svg).stroke), "rgb(26, 127, 55)");
+  const mergedRow = view.locator("details.row").filter({ hasText: "pull/17" });
+  await mergedRow.getByText("Merged", { exact: true }).waitFor();
+  assert.equal(await mergedRow.getByRole("link", { name: "Passed", exact: true }).getAttribute("href"), `${repo}/actions/runs/42`);
+  const runningRow = view.locator("details.row").filter({ hasText: "pull/18" });
+  await runningRow.getByText("Merged", { exact: true }).waitFor();
+  await runningRow.getByText("Post-merge CI: Running", { exact: true }).waitFor();
 
   const branchRow = view.locator("details.row").filter({ hasText: "release/Next" });
   for (const [width, scheme] of [[240, "light"], [240, "dark"], [320, "light"], [440, "light"], [900, "light"]]) {

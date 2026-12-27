@@ -36,7 +36,21 @@ export interface SubscriptionPolicy {
   cadenceS?: number;
   until?: string[];
   urgency?: Record<string, Urgency>;
+  postMergeCI?: boolean;
 }
+
+export const POST_MERGE_CI_LABELS = {
+  waiting: "Waiting for CI",
+  running: "Running",
+  passed: "Passed",
+  failed: "Failed",
+  unreported: "No post-merge CI reported",
+  unavailable: "Post-merge CI could not be verified",
+  skipped: "Skipped or neutral",
+} as const;
+
+export type PostMergeCIState = keyof typeof POST_MERGE_CI_LABELS;
+export const POST_MERGE_CI_ITEM = "post-merge-ci";
 
 /** Terminal event states: the event needs nothing more from the session. */
 export const CLOSED_EVENT_STATES: readonly EventState[] = [

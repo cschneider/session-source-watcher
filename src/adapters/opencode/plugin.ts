@@ -45,6 +45,7 @@ const watchFields = {
       description: "Terminal states that stop the watch. Omit for source defaults on add; use [] to continue past terminal states." },
     urgency: { type: "object", additionalProperties: { type: "string", enum: ["immediate", "batched", "low", "passive"] } },
     expiresAt: { type: "string", description: "ISO timestamp with timezone; watch expiry limits still apply." },
+    postMergeCI: { type: "boolean", description: "Follow post-merge CI on pull requests; defaults to true." },
   }),
 };
 const tools = [

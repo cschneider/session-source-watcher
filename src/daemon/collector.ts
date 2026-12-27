@@ -4,7 +4,7 @@ import { diffRead, fingerprint, type DiffObservation, type KnownItemState } from
 import { PR_EVIDENCE_UNITS, type PullRequestEvidence } from "../core/evidence.js";
 import { coreFields, isKindSnapshot, settled, snapshotFingerprintInput, type KindSnapshot } from "../core/evidenceKinds.js";
 import { ulid } from "../core/ids.js";
-import type { SubscriptionPolicy, Urgency } from "../core/model.js";
+import { POST_MERGE_CI_ITEM, type SubscriptionPolicy, type Urgency } from "../core/model.js";
 import { safeStatus, type Checkpoint, type ReadInput, type ReadResult, type SourceAdapter, type SourceStatus } from "../core/source.js";
 import { ERR, MAX_FRAME_BYTES, RemoteError } from "../protocol/connection.js";
 import type { SourceEvidence, StructuredDelivery, StructuredItem, WatchAddParams } from "../protocol/methods.js";
@@ -409,7 +409,8 @@ export class Collector {
     const firstReadPending = adapter.plugin && subscriptions.some((subscription) => subscription.first_read_at === null);
     const dueUnits = adapter.units
       .map((unit) => unit.name)
-      .filter((unit) => group.state === "final-sweep" || snapshotRequired || firstReadPending || unit === "state" || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
+      .filter((unit) => group.state === "final-sweep" || snapshotRequired || firstReadPending || unit === "state" ||
+        unit === POST_MERGE_CI_ITEM || (checkpoints.get(unit)?.nextDueAt ?? 0) <= now);
     if (!dueUnits.length) {
       // Woken before any unit is due: nothing to read, so wait for the earliest unit.
       const next = Math.min(...adapter.units.map((unit) => checkpoints.get(unit.name)?.nextDueAt ?? now));
@@ -432,6 +433,8 @@ export class Collector {
       cache: json<Record<string, string>>(group.cache_json, {}),
       final: group.state === "final-sweep",
       structured: subscriptions.some((subscription) => subscription.delivery === "structured"),
+      ...(adapter.type === "github.pull_request" ? { postMergeCI: subscriptions.some((subscription) =>
+        json<SubscriptionPolicy>(subscription.policy_json, {}).postMergeCI !== false) } : {}),
       snapshotRequired,
       cadenceS,
       now,
@@ -511,8 +514,8 @@ export class Collector {
   private evaluateStatus(group: GroupRow, adapter: SourceAdapter, reported: SourceStatus | undefined): (DiffObservation & { urgency?: Urgency }) | undefined {
     if (!adapter.status && !reported) return undefined;
     const incomplete = this.store.get<{ n: number }>(
-      "SELECT count(*) AS n FROM checkpoints WHERE group_id = ? AND (coverage <> 'complete' OR complete_through IS NULL)",
-      group.id,
+      "SELECT count(*) AS n FROM checkpoints WHERE group_id = ? AND unit <> ? AND (coverage <> 'complete' OR complete_through IS NULL)",
+      group.id, adapter.type === "github.pull_request" ? POST_MERGE_CI_ITEM : "",
     )!.n;
     if (incomplete) return undefined;
     const items = new Map(
@@ -563,6 +566,7 @@ export class Collector {
     const observed = this.store.tx(() => {
       const current = this.store.get<GroupRow>("SELECT * FROM collection_groups WHERE id = ?", group.id)!;
       const completePluginRead = !!adapter.plugin && !result.error && adapter.units.every(({ name }) => {
+        if (adapter.type === "github.pull_request" && name === POST_MERGE_CI_ITEM) return true;
         const outcome = result.units[name]?.outcome;
         return outcome === "full" || outcome === "delta" || outcome === "unchanged";
       });
@@ -672,6 +676,7 @@ export class Collector {
           // Kind-based structured watches receive item changes as immutable item events.
           for (const { row } of subscriptions) {
             if (row.delivery !== "structured" || row.structured_version !== 2 || !json<string[]>(row.changes_json, []).includes(observation.category)) continue;
+            if (observation.itemKey === POST_MERGE_CI_ITEM && json<SubscriptionPolicy>(row.policy_json, {}).postMergeCI === false) continue;
             if (adapter.activePolling) awakened.add(row.id);
             this.store.run(
               `INSERT INTO events (id, subscription_id, generation, observation_id, urgency, state, created_at)
@@ -686,8 +691,9 @@ export class Collector {
           if (adapter.plugin && row.baselined_at === null) continue;
           const changes = json<string[]>(row.changes_json, []);
           if (!changes.includes(observation.category)) continue;
-          if (activePolling) awakened.add(row.id);
           const policy = json<SubscriptionPolicy>(row.policy_json, {});
+          if (observation.itemKey === POST_MERGE_CI_ITEM && policy.postMergeCI === false) continue;
+          if (activePolling) awakened.add(row.id);
           const configured = policy.urgency?.[observation.category] ?? observation.urgency ?? adapter.urgency(observation.category, observation.summary, observation.kind);
           const rated = adapter.batchOwnChanges === false ? configured : ownChange(observation, group.account, configured, adapter);
           // The change that finishes the source does not wake a finished session either.
@@ -899,16 +905,16 @@ export class Collector {
     // After the final sweep, or in an active group whose terminal state is already
     // known (a member with a different condition keeps it read), matching
     // subscriptions complete, including ones added later.
-    this.completeTerminal(group.id, this.matchTerminal(subscriptions, terminal), affected);
+    this.completeTerminal(group.id, this.matchTerminal(subscriptions, terminal, result.postMergeCIPending), affected);
   }
 
   private applyPluginTerminal(readGroup: GroupRow, current: GroupRow, adapter: SourceAdapter, result: ReadResult,
     complete: boolean, subscriptions: SubscriptionRow[], affected: Set<string>, now: number): void {
     const { terminal, terminalEvent } = result;
-    const matching = terminal ? this.matchTerminal(subscriptions, terminal) : [];
+    const matching = terminal ? this.matchTerminal(subscriptions, terminal, result.postMergeCIPending) : [];
 
     if (readGroup.state !== "final-sweep") {
-      if (!result.error && terminal && (terminal !== current.terminal || matching.length)) {
+      if (!result.error && terminal && ((!result.postMergeCIPending && terminal !== current.terminal) || matching.length)) {
         this.store.run("UPDATE collection_groups SET terminal = ?, state = 'final-sweep' WHERE id = ?", terminal, current.id);
         // Watches whose first read finds the source already finished: the final read reports the
         // finish once, also to watches that keep following it with until: [].
@@ -977,8 +983,11 @@ export class Collector {
     return this.store.get<{ status: string }>("SELECT status FROM bindings WHERE id = ?", bindingId)?.status === "done";
   }
 
-  private matchTerminal(subscriptions: SubscriptionRow[], terminal: string): SubscriptionRow[] {
-    return subscriptions.filter((subscription) => json<SubscriptionPolicy>(subscription.policy_json, {}).until?.includes(terminal));
+  private matchTerminal(subscriptions: SubscriptionRow[], terminal: string, postMergeCIPending = false): SubscriptionRow[] {
+    return subscriptions.filter((subscription) => {
+      const policy = json<SubscriptionPolicy>(subscription.policy_json, {});
+      return policy.until?.includes(terminal) && (!postMergeCIPending || policy.postMergeCI === false);
+    });
   }
 
   private completeTerminal(groupId: string, subscriptions: SubscriptionRow[], affected: Set<string>): void {

@@ -25,7 +25,8 @@ function describe(watch: WatchView): string {
   const signIn = watch.signIn ? ` · sign-in required: ${watch.signIn.hint}` : "";
   const name = watch.status?.title ? `${watch.status.title} (${watch.source.url})` : sourceName(watch.source);
   const progress = watch.status?.progress ? ` ${watch.status.progress.done}/${watch.status.progress.total}` : "";
-  return `${watch.label}: ${name}${status}${progress} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}`;
+  const ci = watch.postMergeCI;
+  return `${watch.label}: ${name}${status}${progress} (${watch.changes.join(", ")}) ${watch.state}${until}${delivery}${signIn}${ci ? ` · Post-merge CI: ${ci.label}${ci.url ? ` (${ci.url})` : ""}` : ""}`;
 }
 
 export const TOOLS: readonly ToolSpec[] = [
@@ -47,6 +48,7 @@ export const TOOLS: readonly ToolSpec[] = [
           properties: {
             until: { type: "array", items: { type: "string" }, description: "Terminal states that end the watch; defaults depend on the source" },
             expiresAt: { type: "string", description: "ISO time when the watch ends; default and maximum apply" },
+            postMergeCI: { type: "boolean", description: "Follow pull request CI after merge; defaults to true" },
           },
         },
       },
@@ -77,7 +79,9 @@ export const TOOLS: readonly ToolSpec[] = [
     description: "Change a watch's categories, reason or policy.",
     parameters: {
       type: "object",
-      properties: { watch: watchArg, expectedRevision: revisionArg, changes: changesArg, reason: { type: "string" }, policy: { type: "object" } },
+      properties: { watch: watchArg, expectedRevision: revisionArg, changes: changesArg, reason: { type: "string" }, policy: { type: "object", properties: {
+        postMergeCI: { type: "boolean", description: "Follow pull request CI after merge; defaults to true" },
+      } } },
       required: ["watch"],
     },
     format: (result) => `Updated ${describe(result as WatchView)}.`,

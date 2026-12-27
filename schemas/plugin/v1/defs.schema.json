@@ -789,6 +789,10 @@
           "minLength": 1,
           "maxLength": 50
         },
+        "postMergeCIPending": {
+          "description": "Built-in GitHub PR source: hold merge completion for subscriptions following CI",
+          "type": "boolean"
+        },
         "terminalEvent": {
           "type": "object",
           "properties": {

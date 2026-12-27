@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { classify, fingerprint } from "../../core/diff.js";
 import { isKindSnapshot, changeFromPullRequest, unavailableSnapshot } from "../../core/evidenceKinds.js";
 import type { PullRequestEvidence } from "../../core/evidence.js";
-import type { Urgency } from "../../core/model.js";
+import { POST_MERGE_CI_ITEM, type Urgency } from "../../core/model.js";
 import {
   safeStatus, type AccountRef, type Checkpoint, type KnownItem, type ObservedItem, type ReadInput, type ReadResult, type SourceAdapter,
   type StatusItem, type UnitResult,
@@ -297,6 +297,7 @@ export class GitHubPlugin implements InProcessPlugin {
       cadenceS: Number(params["cadenceS"]),
       now,
       structured: params["structured"] === true,
+      ...(typeof params["postMergeCI"] === "boolean" ? { postMergeCI: params["postMergeCI"] } : {}),
       snapshotRequired: params["snapshotRequired"] === true,
       startedAt: Number(params["startedAt"] ?? now),
       signal: context.signal,
@@ -350,7 +351,7 @@ export class GitHubPlugin implements InProcessPlugin {
         after.set(item.key, { projection: item.projection, summary: item.summary });
         categoryOf.set(item.key, item.category);
       }
-      if (!partial && outcome.outcome === "partial" && result.terminal && !result.error) {
+      if (!partial && outcome.outcome === "partial" && result.terminal && !result.error && unit !== POST_MERGE_CI_ITEM) {
         // A finished source whose unit GitHub never lists completely (a run's job count that
         // never matches): what was read is final. A delta keeps unread items and lets the
         // daemon confirm the finish, as the GitHub source always did.
@@ -381,6 +382,7 @@ export class GitHubPlugin implements InProcessPlugin {
       ...(status ? { status } : {}),
       ...(evidence ? { evidence } : {}),
       ...(result.terminal ? { terminal: result.terminal } : {}),
+      ...(result.postMergeCIPending ? { postMergeCIPending: true } : {}),
       ...(result.terminalEvent ? { terminalEvent: { category: result.terminalEvent.category, summary: boundedSummary(result.terminalEvent.summary) } } : {}),
       ...(result.terminal ? this.finishedReport(adapter, after, categoryOf, status) : {}),
       ...(result.calls !== undefined ? { calls: Math.min(10_000, result.calls) } : {}),
@@ -428,7 +430,8 @@ export class GitHubPlugin implements InProcessPlugin {
       ...(version ? { version: version.slice(0, 200) } : {}),
       summary,
       ...(keep ? { keepOwnUrgency: true } : {}),
-      ...(itemUrgency ? { urgency: adapter.urgency(item.category, summary, kind) } : {}),
+      ...(itemUrgency ? { urgency: item.key === POST_MERGE_CI_ITEM && item.urgency
+        ? item.urgency : adapter.urgency(item.category, summary, kind) } : {}),
     };
   }
 

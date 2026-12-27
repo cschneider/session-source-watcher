@@ -14,7 +14,7 @@ const maxTracked = 100;
 const readsPerPoll = 10;
 const attributionMs = 60 * 60_000;
 const verdictMs = 24 * 60 * 60_000;
-const discoveryMs = 30 * 60_000;
+export const mergeCIDiscoveryMs = 30 * 60_000;
 const historyMs = 7 * verdictMs;
 const historyKey = "mergeBuilds.lastSignal";
 const historyProviderKey = "mergeBuilds.lastProvider";
@@ -57,7 +57,7 @@ const pushRuns = z.object({
     conclusion: z.string().nullable(),
   })),
 });
-type Signal = { state: z.infer<typeof statusState> | "skipped"; target: string; actions?: boolean };
+type Signal = { state: z.infer<typeof statusState> | "skipped"; target: string; actions?: boolean; runIds?: number[] };
 type Provider = "status" | "actions";
 
 function readCache(cache: Record<string, string>): Candidate[] {
@@ -110,9 +110,9 @@ function branchTarget(value: string | null | undefined, branch: string): string 
   return undefined;
 }
 
-async function readSignal(
+export async function readMergeCISignal(
   api: GitHubApi, repository: BranchRepository, hash: string, signal: AbortSignal, result: ReadResult,
-  provider?: Provider,
+  provider?: Provider, pinnedTarget?: string, pinnedRuns: readonly number[] = [],
 ): Promise<{ signal?: Signal; partial: boolean }> {
   const { host, scope, branch } = repository;
   const options = { scope, signal };
@@ -128,9 +128,24 @@ async function readSignal(
       if (matches.length > 1) return { partial: true };
       const expected = matches[0];
       const target = branchTarget(expected?.target_url, branch);
-      if (expected && target) {
+      if (expected && target && (!pinnedTarget || pinnedTarget === target)) {
         const state = statusState.safeParse(expected.state);
         return state.success ? { signal: { state: state.data, target }, partial: false } : { partial: true };
+      }
+      if (pinnedTarget) {
+        // The combined endpoint hides older entries for a context. Another branch can publish
+        // that same context on the SHA while the pinned Jenkins build is still running.
+        result.calls++;
+        const history = await api.get<unknown>(host, `${base}/commits/${hash}/statuses?per_page=100`, options);
+        const entries = statuses.shape.statuses.safeParse(history.body);
+        if (!entries.success) return { partial: true };
+        const pinned = entries.data.find((status) => status.context === context &&
+          branchTarget(status.target_url, branch) === pinnedTarget);
+        if (pinned) {
+          const state = statusState.safeParse(pinned.state);
+          return state.success ? { signal: { state: state.data, target: pinnedTarget }, partial: false } : { partial: true };
+        }
+        return { partial: !!history.next };
       }
     }
   }
@@ -145,20 +160,22 @@ async function readSignal(
     }
     const exact = parsedRuns.data.workflow_runs.filter((run) => run.event === "push" &&
       run.head_branch === branch && run.head_sha.toLowerCase() === hash);
+    if (pinnedRuns.some((id) => !exact.some((run) => run.id === id))) return { partial: true };
     if (!exact.length) return { partial };
-    const target = `https://${host}/${scope}/actions/runs/${exact[0]!.id}`;
-    const observed = (state: Signal["state"]) => ({ signal: { state, target, actions: true }, partial });
-    if (exact.some((run) => run.status !== "completed")) return observed("pending");
+    const observed = (state: Signal["state"], id: number) => ({
+      signal: { state, target: `https://${host}/${scope}/actions/runs/${id}`, actions: true, runIds: exact.map((run) => run.id) }, partial,
+    });
+    const pending = exact.find((run) => run.status !== "completed");
+    if (pending) return observed("pending", pending.id);
     const failures = ["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"];
-    if (exact.some((run) => failures.includes(run.conclusion ?? ""))) {
-      return observed("failure");
-    }
-    if (exact.some((run) => run.conclusion === "success") &&
-        exact.every((run) => ["success", "neutral", "skipped"].includes(run.conclusion ?? ""))) {
-      return observed("success");
+    const failed = exact.find((run) => failures.includes(run.conclusion ?? ""));
+    if (failed) return observed("failure", failed.id);
+    const passed = exact.find((run) => run.conclusion === "success");
+    if (passed && exact.every((run) => ["success", "neutral", "skipped"].includes(run.conclusion ?? ""))) {
+      return observed("success", passed.id);
     }
     // A skipped or neutral run is evidence of a configured workflow, not a passing build.
-    return exact.every((run) => ["neutral", "skipped"].includes(run.conclusion ?? "")) ? observed("skipped") : { partial: true };
+    return exact.every((run) => ["neutral", "skipped"].includes(run.conclusion ?? "")) ? observed("skipped", exact[0]!.id) : { partial: true };
   } catch (error) {
     // Some repositories and servers do not expose Actions. Keep the status observation.
     if (error instanceof GitHubError && error.kind === "not-found") return { partial };
@@ -222,7 +239,7 @@ export async function advanceMergeBuilds(
   const probe = result.cache[probeKey];
   if (probe && probe !== "done" && hasBudget(2)) {
     try {
-      const history = await readSignal(api, repository, probe, signal, result);
+      const history = await readMergeCISignal(api, repository, probe, signal, result);
       if (history.signal) rememberSignal(history.signal);
     } catch (error) {
       // History is advisory. Failure to seed it must not prevent the branch baseline.
@@ -267,7 +284,7 @@ export async function advanceMergeBuilds(
         const knownStatus = expected() && result.cache[historyProviderKey] === "status";
         const provider = candidate.phase === "pending" ? (candidate.actions ? "actions" : "status") :
           knownStatus ? "status" : undefined;
-        const read = await readSignal(api, repository, candidate.sha, signal, result, provider);
+        const read = await readMergeCISignal(api, repository, candidate.sha, signal, result, provider);
         partial ||= read.partial;
         if (read.partial) continue;
         if (read.signal) {
@@ -280,7 +297,7 @@ export async function advanceMergeBuilds(
         }
         if (!read.signal && candidate.phase !== "pending") candidate.phase = expected() ? "waiting" : "discovering";
         const since = candidate.pendingAt ?? candidate.confirmedAt ?? candidate.observedAt;
-        if (candidate.phase === "discovering" && !read.partial && now - since >= discoveryMs) candidate.phase = "no-signal";
+        if (candidate.phase === "discovering" && !read.partial && now - since >= mergeCIDiscoveryMs) candidate.phase = "no-signal";
       }
     } catch (error) {
       readError(error);

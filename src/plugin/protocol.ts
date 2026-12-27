@@ -217,6 +217,7 @@ export const readResult = def("ReadResult", z.object({
   status: sourceStatus.optional(),
   evidence: evidence.optional(),
   terminal: z.string().min(1).max(50).optional(),
+  postMergeCIPending: z.boolean().optional().describe("Built-in GitHub PR source: hold merge completion for subscriptions following CI"),
   terminalEvent: z.object({ category, summary }).strict().optional(),
   finishedReport: z.object({ category, summary, urgency: urgency.optional() }).strict().optional()
     .describe("With terminal: how to report the finish to a watch added after the source had finished, such as a failed run with its failing jobs"),
@@ -396,6 +397,7 @@ export const METHODS: readonly MethodDefinition[] = [
       cache: z.record(z.string().max(200), text(4000)),
       final: z.boolean(),
       structured: z.boolean(),
+      postMergeCI: z.boolean().optional().describe("Built-in GitHub PR source: at least one active subscription follows CI after merge"),
       snapshotRequired: z.boolean(),
       startedAt: epochMs,
       cadenceS: z.number().int().positive(),

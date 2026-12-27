@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { IconPart, ReadResult, SourceStatus } from "../core/source.js";
+import type { PostMergeCIState } from "../core/model.js";
 import type { PullRequestEvidence } from "../core/evidence.js";
 import type { KindSnapshot } from "../core/evidenceKinds.js";
 import { z } from "zod";
@@ -54,6 +55,7 @@ export const policyInput = z.object({
   until: z.array(z.string().min(1).max(50)).max(10).optional(),
   urgency: z.record(z.string(), urgency).optional(),
   expiresAt: timestamp.optional(),
+  postMergeCI: z.boolean().optional().describe("Follow post-merge CI on pull requests; defaults to true"),
 });
 
 export const sourceInput = z.union([
@@ -286,6 +288,8 @@ export interface WatchView {
   headRepo?: string | undefined;
   /** Total commits reported by the provider for this pull request, when known. */
   commitCount?: number;
+  /** Separate from the PR's merged lifecycle status. */
+  postMergeCI?: { state: PostMergeCIState; label: string; sha?: string; branch?: string; url?: string };
   /** Display state reported by the source, validated by the daemon. */
   status?: SourceStatus | undefined;
   /** Icon of the current status, or of the source type before the first read. */
